@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHelpCommand } from "../../src/commands/general/help.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
+import { createAddCommand } from "../../src/commands/owner/add.js";
 import { createWhitelistCommand } from "../../src/commands/owner/whitelist.js";
 import { normalizeInboundMessage } from "../../src/core/normalizer.js";
 import { CommandRegistry } from "../../src/core/registry.js";
@@ -20,6 +21,7 @@ describe("CommandRouter (Slice 1 DM interactions)", () => {
     registry = new CommandRegistry();
     registry.register(pingCommand);
     registry.register(createHelpCommand(registry));
+    registry.register(createAddCommand(db));
     registry.register(createWhitelistCommand(db));
 
     router = new CommandRouter({
@@ -75,6 +77,25 @@ describe("CommandRouter (Slice 1 DM interactions)", () => {
     const prevCount = replies.length;
     await router.dispatch(makeCtx("628555666777@s.whatsapp.net", "!wl del 628555666777"));
     expect(replies[prevCount]?.text).toMatch(/khusus owner/i);
+  });
+
+  it("allows Owner to whitelist numbers via .add (including 08xx and spaced +62 formats) and blocks non-owners", async () => {
+    // Owner adds local 08xx number with note via .add
+    await router.dispatch(makeCtx(`${ownerNumber}@s.whatsapp.net`, ".add 081299998888 Teman Kerja"));
+    expect(replies.at(-1)?.text).toContain("6281299998888");
+    expect(replies.at(-1)?.text).toContain("Teman Kerja");
+
+    // Newly whitelisted user can now execute .ping
+    await router.dispatch(makeCtx("6281299998888@s.whatsapp.net", ".ping"));
+    expect(replies.at(-1)?.text).toMatch(/pong/i);
+
+    // Non-owner whitelisted user cannot run .add
+    await router.dispatch(makeCtx("6281299998888@s.whatsapp.net", ".add 628777666555"));
+    expect(replies.at(-1)?.text).toMatch(/khusus owner/i);
+
+    // Owner typing a group name before Slice 2 receives clean Slice 2 hint
+    await router.dispatch(makeCtx(`${ownerNumber}@s.whatsapp.net`, ".add Grup Keluarga"));
+    expect(replies.at(-1)?.text).toMatch(/Slice 2/i);
   });
 
   it("rejects duplicate command aliases at registration time", () => {

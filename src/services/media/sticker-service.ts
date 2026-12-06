@@ -24,7 +24,7 @@ const MAX_STATIC_STICKER_BYTES = 98 * 1024; // < 100 KB official WA limit
 const MAX_ANIMATED_STICKER_BYTES = 490 * 1024; // < 500 KB official WA limit
 const MAX_PIXEL_DIMENSION = 4_096;
 const MAX_STICKER_DURATION_SEC = 8;
-const MAX_SOUND_DURATION_SEC = 8;
+export const MAX_SOUND_DURATION_SEC = 9.9;
 
 interface ExecProcessResult {
   readonly code: number | null;
@@ -266,17 +266,23 @@ export class StickerService {
     meta: StickerExifMetadata,
     maxSeconds: number = MAX_STICKER_DURATION_SEC,
   ): Promise<number> {
-    // Profil adaptif berdasarkan durasi klip agar video panjang (6-8 detik) langsung lolos < 490 KB dalam 1x pass
+    // Profil adaptif berdasarkan durasi klip agar durasi penuh (termasuk 9.9 detik) tetap terjaga < 490 KB tanpa dipotong pendek
     const profiles =
-      maxSeconds > 5
+      maxSeconds > 8
         ? [
-            { fps: 10, q: 36, dim: 448, dur: maxSeconds },
-            { fps: 8, q: 24, dim: 384, dur: Math.min(maxSeconds, 6) },
+            { fps: 9, q: 34, dim: 448, dur: maxSeconds },
+            { fps: 8, q: 22, dim: 384, dur: maxSeconds },
+            { fps: 6, q: 16, dim: 352, dur: maxSeconds },
           ]
-        : [
-            { fps: 12, q: 48, dim: 512, dur: maxSeconds },
-            { fps: 10, q: 30, dim: 448, dur: maxSeconds },
-          ];
+        : maxSeconds > 5
+          ? [
+              { fps: 10, q: 36, dim: 448, dur: maxSeconds },
+              { fps: 8, q: 24, dim: 384, dur: maxSeconds },
+            ]
+          : [
+              { fps: 12, q: 48, dim: 512, dur: maxSeconds },
+              { fps: 10, q: 30, dim: 448, dur: maxSeconds },
+            ];
     const rawWebpPath = `${outPath}.anim.webp`;
 
     try {
@@ -370,7 +376,7 @@ export class StickerService {
     }
 
     const probe = await probeMediaFile(outPath).catch(() => null);
-    return Math.max(1, Math.min(maxSeconds, Math.round(probe?.durationSec || 3)));
+    return Math.max(1, Math.min(Math.ceil(maxSeconds), Math.round(probe?.durationSec || 3)));
   }
 
   public async createSticker(params: {
@@ -929,7 +935,8 @@ export class StickerService {
           );
         }
 
-        const clipSec = Math.min(MAX_SOUND_DURATION_SEC, Math.max(1, Math.ceil(probe.durationSec || 5)));
+        const rawDur = probe.durationSec > 0 ? probe.durationSec : 5;
+        const clipSec = Number(Math.min(MAX_SOUND_DURATION_SEC, Math.max(1, rawDur)).toFixed(2));
         const [, audioSeconds] = await Promise.all([
           this.renderAnimatedWebpWithExif(params.videoPath, stickerPath, meta, clipSec),
           this.transcodeAudioToOpus(params.videoPath, audioPath, clipSec),
@@ -1005,7 +1012,12 @@ export class StickerService {
             fs.writeFileSync(stickerPath, withExif);
           } else if (params.visualKind === "video") {
             isAnimated = true;
-            await this.renderAnimatedWebpWithExif(params.visualPath, stickerPath, meta);
+            await this.renderAnimatedWebpWithExif(
+              params.visualPath,
+              stickerPath,
+              meta,
+              MAX_SOUND_DURATION_SEC,
+            );
           } else {
             await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta);
           }

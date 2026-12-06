@@ -21,6 +21,7 @@ import { createYtaCommand } from "./commands/downloader/yta.js";
 import { createHelpCommand } from "./commands/general/help.js";
 import { createInfoCommand } from "./commands/general/info.js";
 import { pingCommand } from "./commands/general/ping.js";
+import { createAddCommand } from "./commands/owner/add.js";
 import { createHealthCommand } from "./commands/owner/health.js";
 import { createLogExportCommand } from "./commands/owner/logexport.js";
 import { createLogsCommand } from "./commands/owner/logs.js";
@@ -141,9 +142,9 @@ async function main(): Promise<void> {
       getConnectionStatus: () => connection.getConnectionStatus(),
     }),
   );
-  registry.register(
-    createWhitelistCommand(store, (pnJid) => connection.resolveLidForPn(pnJid), audit),
-  );
+  const lidResolver = (pnJid: string) => connection.resolveLidForPn(pnJid);
+  registry.register(createAddCommand(store, lidResolver, audit, defaultPrefix));
+  registry.register(createWhitelistCommand(store, lidResolver, audit));
   registry.register(createLogsCommand(audit, defaultPrefix));
   registry.register(createLogExportCommand(audit, tmpRoot, defaultPrefix));
   registry.register(createHealthCommand(healthService, audit, defaultPrefix));

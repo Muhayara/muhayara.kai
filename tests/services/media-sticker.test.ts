@@ -9,7 +9,11 @@ import {
   ensureSoundStickerProtoPatched,
   type StickerMessageWithAudio,
 } from "../../src/services/media/audio-sticker-proto.js";
-import type { ConvertedStickerOutput, StickerReverseMode } from "../../src/services/media/sticker-service.js";
+import {
+  MAX_SOUND_DURATION_SEC,
+  type ConvertedStickerOutput,
+  type StickerReverseMode,
+} from "../../src/services/media/sticker-service.js";
 import {
   assembleWebpChunks,
   compositeRgbaFrameOntoCanvas,
@@ -278,6 +282,7 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
   });
 
   it("routes .toimg on animated stickers to GIF, Sound Stickers to lightweight MP4 video, and .toimg mp3 to MP3", async () => {
+    expect(MAX_SOUND_DURATION_SEC).toBe(9.9);
     const sentMedia: OutboundMediaPayload[] = [];
     const fakeStickerService = {
       async convertStickerMedia(params: {

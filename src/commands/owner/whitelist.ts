@@ -24,9 +24,9 @@ export function createWhitelistCommand(
       if (!sub || sub === "help") {
         const usageLines = [
           "🔐 *Manajemen Whitelist User*",
-          "• Tambah: `!wl add 6281234567890 [catatan]`",
-          "• Hapus: `!wl del 6281234567890`",
-          "• Daftar: `!wl list`",
+          "• Tambah cepat: `.add 6281234567890 [catatan]` (atau `.wl add <nomor>`)",
+          "• Hapus: `.wl del 6281234567890`",
+          "• Daftar: `.wl list`",
         ];
         await ctx.reply(usageLines.join("\n"));
         return;
