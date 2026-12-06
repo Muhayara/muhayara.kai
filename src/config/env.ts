@@ -1,0 +1,97 @@
+import "dotenv/config";
+import { z } from "zod";
+import { extractDigits } from "../utils/jid.js";
+
+const LogLevelSchema = z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]);
+const AccessModeSchema = z.enum(["whitelist", "owner", "everyone"]);
+
+export type LogLevel = z.infer<typeof LogLevelSchema>;
+export type AccessMode = z.infer<typeof AccessModeSchema>;
+
+export interface AppEnv {
+  readonly botName: string;
+  readonly prefixes: readonly string[];
+  readonly ownerNumbers: readonly string[];
+  readonly pairingNumber: string | null;
+  readonly accessMode: AccessMode;
+  readonly dmOnly: boolean;
+  readonly logLevel: LogLevel;
+  readonly dbPath: string;
+  readonly authDir: string;
+}
+
+const RawEnvSchema = z.object({
+  BOT_NAME: z.string().trim().min(1).default("SoraBot"),
+  PREFIXES: z.string().default(".,!,/"),
+  OWNER_NUMBERS: z.string().min(1, "OWNER_NUMBERS wajib diisi di .env"),
+  PAIRING_NUMBER: z.string().optional().default(""),
+  ACCESS_MODE: AccessModeSchema.default("whitelist"),
+  DM_ONLY: z
+    .string()
+    .optional()
+    .default("true")
+    .transform((v) => !["false", "0", "no", "off"].includes(v.trim().toLowerCase())),
+  LOG_LEVEL: LogLevelSchema.default("info"),
+  DB_PATH: z.string().trim().min(1).default("./data/bot.db"),
+  AUTH_DIR: z.string().trim().min(1).default("./data/auth"),
+});
+
+function parsePhoneList(raw: string): string[] {
+  const seen = new Set<string>();
+  for (const part of raw.split(",")) {
+    const digits = extractDigits(part);
+    if (digits.length >= 8 && digits.length <= 16) {
+      seen.add(digits);
+    }
+  }
+  return [...seen];
+}
+
+export function parseEnv(raw: Record<string, string | undefined> = process.env): AppEnv {
+  const parsed = RawEnvSchema.safeParse(raw);
+  if (!parsed.success) {
+    const details = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+    throw new Error(`Invalid environment configuration (OWNER_NUMBERS / .env): ${details}`);
+  }
+
+  const data = parsed.data;
+  const ownerNumbers = parsePhoneList(data.OWNER_NUMBERS);
+  if (ownerNumbers.length === 0) {
+    throw new Error(
+      "Invalid OWNER_NUMBERS: masukkan minimal satu nomor telepon valid (8-16 digit, contoh: 6281234567890).",
+    );
+  }
+
+  const rawPairingDigits = extractDigits(data.PAIRING_NUMBER);
+  let pairingNumber: string | null = null;
+  if (data.PAIRING_NUMBER.trim().length > 0) {
+    if (rawPairingDigits.length < 8 || rawPairingDigits.length > 16) {
+      throw new Error("Invalid PAIRING_NUMBER: harus berupa 8-16 digit nomor internasional tanpa '+'.");
+    }
+    pairingNumber = rawPairingDigits;
+  }
+
+  const uniquePrefixes = [
+    ...new Set(
+      data.PREFIXES.split(",")
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0),
+    ),
+  ].sort((a, b) => b.length - a.length);
+
+  if (uniquePrefixes.length === 0) {
+    throw new Error("Invalid PREFIXES: minimal satu prefix harus diatur.");
+  }
+
+  return {
+    botName: data.BOT_NAME,
+    prefixes: uniquePrefixes,
+    ownerNumbers,
+    pairingNumber,
+    accessMode: data.ACCESS_MODE,
+    dmOnly: data.DM_ONLY,
+    logLevel: data.LOG_LEVEL,
+    dbPath: data.DB_PATH,
+    authDir: data.AUTH_DIR,
+  };
+}

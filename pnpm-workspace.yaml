@@ -1,0 +1,9 @@
+allowBuilds:
+  '@whiskeysockets/baileys': false
+  esbuild: true
+  protobufjs: false
+minimumReleaseAgeExclude:
+  - '@whiskeysockets/baileys-core@0.6.0'
+  - '@whiskeysockets/baileys@7.1.0'
+  - libsignal@7.0.0
+  - protococktail@1.1029496320.1

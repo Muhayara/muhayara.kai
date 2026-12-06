@@ -1,0 +1,127 @@
+import { LRUCache } from "lru-cache";
+import type { Logger } from "pino";
+import type { AccessMode } from "../config/env.js";
+import type { BotDatabase } from "../services/db/store.js";
+import type { CommandRegistry } from "./registry.js";
+import type { BotContext } from "./types.js";
+
+export interface CommandRouterOptions {
+  readonly prefixes: readonly string[];
+  readonly accessMode: AccessMode;
+  readonly registry: CommandRegistry;
+  readonly store: BotDatabase;
+  readonly logger?: Logger;
+  readonly antiSpamMaxPerWindow?: number;
+  readonly antiSpamWindowMs?: number;
+}
+
+export class CommandRouter {
+  private readonly sortedPrefixes: readonly string[];
+  private readonly accessMode: AccessMode;
+  private readonly registry: CommandRegistry;
+  private readonly store: BotDatabase;
+  private readonly logger?: Logger;
+  private readonly antiSpamMax: number;
+  private readonly antiSpamWindowMs: number;
+
+  private readonly cooldownMap = new LRUCache<string, number>({ max: 5_000, ttl: 1000 * 60 * 10 });
+  private readonly spamWindowMap = new LRUCache<string, number[]>({ max: 2_000, ttl: 1000 * 60 });
+
+  constructor(options: CommandRouterOptions) {
+    this.sortedPrefixes = [...options.prefixes].sort((a, b) => b.length - a.length);
+    this.accessMode = options.accessMode;
+    this.registry = options.registry;
+    this.store = options.store;
+    this.logger = options.logger;
+    this.antiSpamMax = options.antiSpamMaxPerWindow ?? 8;
+    this.antiSpamWindowMs = options.antiSpamWindowMs ?? 10_000;
+  }
+
+  public async dispatch(ctx: BotContext): Promise<void> {
+    if (!ctx.text) return;
+
+    const matchedPrefix = this.sortedPrefixes.find((p) => ctx.text.startsWith(p));
+    if (!matchedPrefix) return;
+
+    const withoutPrefix = ctx.text.slice(matchedPrefix.length).trim();
+    if (!withoutPrefix) return;
+
+    const parts = withoutPrefix.split(/\s+/);
+    const trigger = parts[0]?.toLowerCase() ?? "";
+    if (!trigger) return;
+
+    const command = this.registry.get(trigger);
+    if (!command) return;
+
+    // 1. Access Mode Gate (strangers are ignored silently on WA, logged locally for visibility)
+    if (this.accessMode === "owner" && !ctx.isOwner) {
+      this.logger?.info(
+        { cmd: command.name, senderId: ctx.senderId, senderPn: ctx.senderPn, senderLid: ctx.senderLid },
+        "Command diabaikan (mode owner): pengirim bukan Owner.",
+      );
+      return;
+    }
+    if (this.accessMode === "whitelist" && !ctx.isOwner && !ctx.isWhitelisted) {
+      this.logger?.info(
+        { cmd: command.name, senderId: ctx.senderId, senderPn: ctx.senderPn, senderLid: ctx.senderLid },
+        "Command diabaikan (mode whitelist): pengirim belum ada di OWNER_NUMBERS atau whitelist.",
+      );
+      return;
+    }
+
+    // 2. Anti-Spam Sliding Window (applies to non-owners on valid command triggers only)
+    const now = Date.now();
+    if (!ctx.isOwner) {
+      const timestamps = (this.spamWindowMap.get(ctx.senderId) ?? []).filter(
+        (ts) => now - ts < this.antiSpamWindowMs,
+      );
+      if (timestamps.length >= this.antiSpamMax) {
+        this.logger?.warn({ senderId: ctx.senderId, cmd: command.name }, "Rate-limited oleh anti-spam.");
+        return;
+      }
+      timestamps.push(now);
+      this.spamWindowMap.set(ctx.senderId, timestamps);
+    }
+
+    // 3. Command Permission Gate
+    const requiredPerm = command.permission ?? "whitelist";
+    if (requiredPerm === "owner" && !ctx.isOwner) {
+      await ctx.reply("⛔ Perintah ini khusus Owner.");
+      return;
+    }
+    if (requiredPerm === "whitelist" && !ctx.isOwner && !ctx.isWhitelisted && this.accessMode !== "everyone") {
+      return;
+    }
+
+    // 4. Per-Command Cooldown
+    const cooldownMs = command.cooldownMs ?? 1_500;
+    if (!ctx.isOwner && cooldownMs > 0) {
+      const cdKey = `${ctx.senderId}:${command.name}`;
+      const expiresAt = this.cooldownMap.get(cdKey) ?? 0;
+      if (now < expiresAt) {
+        const waitSec = Math.ceil((expiresAt - now) / 1000);
+        await ctx.reply(`⏳ Tunggu ${waitSec} detik sebelum memakai perintah ini lagi.`);
+        return;
+      }
+      this.cooldownMap.set(cdKey, now + cooldownMs);
+    }
+
+    // 5. Safe Execution
+    const args = parts.slice(1);
+    const rawArgs = withoutPrefix.slice(trigger.length).trim();
+    const startedAt = Date.now();
+
+    try {
+      await command.run(ctx, args, rawArgs);
+      this.store.incrementCommandStat(command.name);
+      this.logger?.info(
+        { cmd: command.name, sender: ctx.senderId, durationMs: Date.now() - startedAt },
+        "Command selesai",
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger?.error({ cmd: command.name, sender: ctx.senderId, err: message }, "Command gagal");
+      await ctx.reply("⚠️ Terjadi kesalahan saat menjalankan perintah.").catch(() => {});
+    }
+  }
+}
