@@ -12,6 +12,7 @@ import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
 import * as QRCodeNamespace from "qrcode";
 import type { AppEnv } from "../config/env.js";
+import type { AuditService } from "../services/audit/audit-service.js";
 import type { BotDatabase } from "../services/db/store.js";
 import { isLidJid, isPnJid, normalizeUserJid, toPnJid } from "../utils/jid.js";
 import type { AuthProvider, LoadedAuthState } from "./auth/auth-provider.js";
@@ -76,6 +77,7 @@ export interface ConnectionManagerDeps {
   readonly intake: IntakeFilter;
   readonly router: CommandRouter;
   readonly logger: Logger;
+  readonly audit?: AuditService;
 }
 
 export class ConnectionManager {
@@ -410,6 +412,16 @@ export class ConnectionManager {
               "✅ Terhubung ke WhatsApp! Bot siap menerima pesan personal (DM).",
             );
 
+            this.deps.audit?.record({
+              actorId: "system",
+              actorName: "ConnectionManager",
+              action: "SYSTEM",
+              target: "wa.connection.open",
+              status: "ok",
+              severity: "info",
+              detail: { botUser: meJid, reconnects: this.totalReconnects },
+            });
+
             void this.warmupOwnerAndWhitelistLids();
           }
 
@@ -418,6 +430,15 @@ export class ConnectionManager {
             const statusCode = extractDisconnectStatusCode(lastDisconnect?.error);
 
             if (statusCode === DisconnectReason.loggedOut) {
+              this.deps.audit?.record({
+                actorId: "system",
+                actorName: "ConnectionManager",
+                action: "SYSTEM",
+                target: "wa.connection.logged_out",
+                status: "blocked",
+                severity: "alert",
+                detail: { statusCode: 401 },
+              });
               this.deps.logger.fatal(
                 { statusCode },
                 "Sesi WhatsApp logout (401). Hapus isi folder AUTH_DIR jika ingin scan ulang.",
@@ -426,6 +447,15 @@ export class ConnectionManager {
             }
 
             if (statusCode === DisconnectReason.connectionReplaced) {
+              this.deps.audit?.record({
+                actorId: "system",
+                actorName: "ConnectionManager",
+                action: "SYSTEM",
+                target: "wa.connection.replaced",
+                status: "blocked",
+                severity: "alert",
+                detail: { statusCode: 440 },
+              });
               this.deps.logger.fatal(
                 { statusCode },
                 "Koneksi digantikan oleh sesi lain (440). Menghentikan reconnect otomatis demi mencegah loop.",

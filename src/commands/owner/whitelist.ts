@@ -1,4 +1,5 @@
 import type { Command } from "../../core/types.js";
+import type { AuditService } from "../../services/audit/audit-service.js";
 import type { BotDatabase } from "../../services/db/store.js";
 import { jidToDigits, toPnJid } from "../../utils/jid.js";
 
@@ -7,6 +8,7 @@ export type LidResolverFn = (pnJid: string) => Promise<string | null>;
 export function createWhitelistCommand(
   store: BotDatabase,
   resolveLidForPn?: LidResolverFn,
+  audit?: AuditService,
 ): Command {
   return {
     name: "wl",
@@ -74,6 +76,16 @@ export function createWhitelistCommand(
         });
 
         const digits = jidToDigits(saved.pn);
+        audit?.record({
+          actorId: ctx.senderId,
+          actorName: ctx.pushName,
+          action: "ROLE_CHANGE",
+          target: digits,
+          status: "ok",
+          severity: "info",
+          detail: { op: "whitelist_add", lid: saved.lid, note: saved.note },
+        });
+
         const noteInfo = saved.note ? `\n• Catatan: ${saved.note}` : "";
         const lidInfo = saved.lid ? `\n• LID: \`${saved.lid}\`` : "";
         await ctx.reply(`✅ Nomor *${digits}* berhasil ditambahkan ke whitelist.${noteInfo}${lidInfo}`);
@@ -94,6 +106,16 @@ export function createWhitelistCommand(
           await ctx.reply(`ℹ️ Nomor *${digits}* tidak ditemukan di daftar whitelist.`);
           return;
         }
+
+        audit?.record({
+          actorId: ctx.senderId,
+          actorName: ctx.pushName,
+          action: "ROLE_CHANGE",
+          target: digits,
+          status: "ok",
+          severity: "info",
+          detail: { op: "whitelist_remove" },
+        });
 
         await ctx.reply(`🗑️ Nomor *${digits}* telah dihapus dari whitelist.`);
         return;

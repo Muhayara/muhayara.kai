@@ -24,7 +24,19 @@ export interface AppEnv {
   readonly redditProxySecret: string;
   readonly maxMediaMb: number;
   readonly downloadConcurrency: number;
+  readonly geminiApiKey: string;
+  readonly geminiModel: string;
+  readonly stickerPackName: string;
+  readonly stickerAuthor: string;
+  readonly enableSoundSticker: boolean;
 }
+
+const parseBoolFlag = (defaultVal: "true" | "false") =>
+  z
+    .string()
+    .optional()
+    .default(defaultVal)
+    .transform((v) => !["false", "0", "no", "off"].includes(v.trim().toLowerCase()));
 
 const RawEnvSchema = z.object({
   BOT_NAME: z.string().trim().min(1).default("SoraBot"),
@@ -32,11 +44,7 @@ const RawEnvSchema = z.object({
   OWNER_NUMBERS: z.string().min(1, "OWNER_NUMBERS wajib diisi di .env"),
   PAIRING_NUMBER: z.string().optional().default(""),
   ACCESS_MODE: AccessModeSchema.default("whitelist"),
-  DM_ONLY: z
-    .string()
-    .optional()
-    .default("true")
-    .transform((v) => !["false", "0", "no", "off"].includes(v.trim().toLowerCase())),
+  DM_ONLY: parseBoolFlag("true"),
   LOG_LEVEL: LogLevelSchema.default("info"),
   DB_PATH: z.string().trim().min(1).default("./data/bot.db"),
   AUTH_DIR: z.string().trim().min(1).default("./data/auth"),
@@ -46,6 +54,11 @@ const RawEnvSchema = z.object({
   REDDIT_PROXY_SECRET: z.string().optional().default(""),
   MAX_MEDIA_MB: z.coerce.number().int().min(5).max(2000).default(200),
   DOWNLOAD_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
+  GEMINI_API_KEY: z.string().optional().default(""),
+  GEMINI_MODEL: z.string().trim().min(1).default("gemini-4-hydrogen"),
+  STICKER_PACK_NAME: z.string().trim().min(1).default("Muhayara.Kai"),
+  STICKER_AUTHOR: z.string().trim().min(1).default("Kai"),
+  ENABLE_SOUND_STICKER: parseBoolFlag("true"),
 });
 
 function parsePhoneList(raw: string): string[] {
@@ -111,5 +124,10 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     redditProxySecret: data.REDDIT_PROXY_SECRET.trim(),
     maxMediaMb: data.MAX_MEDIA_MB,
     downloadConcurrency: data.DOWNLOAD_CONCURRENCY,
+    geminiApiKey: data.GEMINI_API_KEY.trim(),
+    geminiModel: data.GEMINI_MODEL.trim(),
+    stickerPackName: data.STICKER_PACK_NAME,
+    stickerAuthor: data.STICKER_AUTHOR,
+    enableSoundSticker: data.ENABLE_SOUND_STICKER,
   };
 }

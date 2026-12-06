@@ -25,14 +25,83 @@ export interface DownloadStatRow {
   readonly lastUsedAt: number;
 }
 
+export type AuditSeverity = "info" | "warning" | "error" | "alert";
+export type AuditStatus = "ok" | "denied" | "failed" | "limited" | "blocked";
+
+export interface AuditLogInsert {
+  readonly tsMs?: number;
+  readonly actorId: string;
+  readonly actorName?: string;
+  readonly action: string;
+  readonly target?: string;
+  readonly status: AuditStatus;
+  readonly severity?: AuditSeverity;
+  readonly detailJson?: string;
+}
+
+export interface AuditLogRow {
+  readonly id: number;
+  readonly tsMs: number;
+  readonly actorId: string;
+  readonly actorName: string;
+  readonly action: string;
+  readonly target: string;
+  readonly status: AuditStatus;
+  readonly severity: AuditSeverity;
+  readonly detailJson: string;
+}
+
+export interface AuditLogQueryFilter {
+  readonly actions?: readonly string[];
+  readonly statuses?: readonly AuditStatus[];
+  readonly severities?: readonly AuditSeverity[];
+  readonly actorQuery?: string;
+  readonly sinceMs?: number;
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
+export interface AuditSummary24h {
+  readonly total: number;
+  readonly byStatus: Readonly<Record<string, number>>;
+  readonly bySeverity: Readonly<Record<string, number>>;
+  readonly byAction: Readonly<Record<string, number>>;
+}
+
+export interface AiSessionRow {
+  readonly chatId: string;
+  readonly lastInteractionId: string;
+  readonly model: string;
+  readonly turnsCount: number;
+  readonly updatedAt: number;
+}
+
+export interface DatabaseIntegrityStatus {
+  readonly ok: boolean;
+  readonly message: string;
+  readonly journalMode: string;
+  readonly dbSizeBytes: number;
+  readonly walSizeBytes: number;
+  readonly tableCounts: {
+    readonly whitelistedUsers: number;
+    readonly jidMappings: number;
+    readonly commandStats: number;
+    readonly downloadStats: number;
+    readonly auditLogs: number;
+    readonly aiSessions: number;
+  };
+}
+
 const UNSAFE_ANDROID_FUSE_PREFIXES = ["/sdcard", "/storage/emulated", "/mnt/sdcard"];
 
 export class BotDatabase {
   private readonly sqlite: DatabaseSync;
+  private readonly resolvedDbPath: string | null;
 
   constructor(dbPath: string, logger?: Logger) {
     if (dbPath !== ":memory:") {
       const resolved = path.resolve(dbPath);
+      this.resolvedDbPath = resolved;
       if (UNSAFE_ANDROID_FUSE_PREFIXES.some((prefix) => resolved.startsWith(prefix))) {
         logger?.warn(
           { dbPath: resolved },
@@ -42,6 +111,7 @@ export class BotDatabase {
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
       this.sqlite = new DatabaseSync(resolved);
     } else {
+      this.resolvedDbPath = null;
       this.sqlite = new DatabaseSync(":memory:");
     }
 
@@ -92,7 +162,49 @@ export class BotDatabase {
         last_used_at INTEGER NOT NULL,
         PRIMARY KEY (user_id, platform)
       );
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts_ms INTEGER NOT NULL,
+        actor_id TEXT NOT NULL,
+        actor_name TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL,
+        target TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'info',
+        detail_json TEXT NOT NULL DEFAULT '{}'
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(ts_ms DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_action_status ON audit_logs(action, status, ts_ms DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_ts ON audit_logs(actor_id, ts_ms DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_severity_ts ON audit_logs(severity, ts_ms DESC);
+
+      CREATE TABLE IF NOT EXISTS ai_sessions (
+        chat_id TEXT PRIMARY KEY,
+        last_interaction_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        turns_count INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL
+      );
     `);
+  }
+
+  public getSetting(key: string): string | null {
+    const row = this.sqlite
+      .prepare(`SELECT value FROM settings WHERE key = ? LIMIT 1`)
+      .get(key) as { value?: string } | undefined;
+    return typeof row?.value === "string" ? row.value : null;
+  }
+
+  public setSetting(key: string, value: string): void {
+    this.sqlite
+      .prepare(
+        `INSERT INTO settings (key, value)
+         VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(key, value);
   }
 
   public upsertJidMapping(rawLid: string, rawPn: string): void {
@@ -276,6 +388,271 @@ export class BotDatabase {
          ORDER BY count DESC, platform ASC`,
       )
       .all(userId) as unknown as DownloadStatRow[];
+  }
+
+  // --- AAA / RFC 5424 Audit Log Persistence ---
+
+  public insertAuditLog(entry: AuditLogInsert): number {
+    const tsMs = entry.tsMs ?? Date.now();
+    const res = this.sqlite
+      .prepare(
+        `INSERT INTO audit_logs (ts_ms, actor_id, actor_name, action, target, status, severity, detail_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        tsMs,
+        entry.actorId,
+        entry.actorName ?? "",
+        entry.action,
+        entry.target ?? "",
+        entry.status,
+        entry.severity ?? "info",
+        entry.detailJson ?? "{}",
+      );
+    return Number(res.lastInsertRowid);
+  }
+
+  public queryAuditLogs(filter: AuditLogQueryFilter = {}): {
+    readonly rows: AuditLogRow[];
+    readonly total: number;
+  } {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (filter.actions && filter.actions.length > 0) {
+      const placeholders = filter.actions.map(() => "?").join(", ");
+      clauses.push(`action IN (${placeholders})`);
+      params.push(...filter.actions);
+    }
+
+    if (filter.statuses && filter.statuses.length > 0) {
+      const placeholders = filter.statuses.map(() => "?").join(", ");
+      clauses.push(`status IN (${placeholders})`);
+      params.push(...filter.statuses);
+    }
+
+    if (filter.severities && filter.severities.length > 0) {
+      const placeholders = filter.severities.map(() => "?").join(", ");
+      clauses.push(`severity IN (${placeholders})`);
+      params.push(...filter.severities);
+    }
+
+    if (filter.actorQuery && filter.actorQuery.trim().length > 0) {
+      const q = `%${filter.actorQuery.trim()}%`;
+      clauses.push(`(actor_id LIKE ? OR actor_name LIKE ?)`);
+      params.push(q, q);
+    }
+
+    if (typeof filter.sinceMs === "number" && Number.isFinite(filter.sinceMs)) {
+      clauses.push(`ts_ms >= ?`);
+      params.push(Math.floor(filter.sinceMs));
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const countRow = this.sqlite
+      .prepare(`SELECT COUNT(*) AS total FROM audit_logs ${whereSql}`)
+      .get(...params) as { total?: number | bigint } | undefined;
+    const total = Number(countRow?.total ?? 0);
+
+    const limit = Math.min(Math.max(filter.limit ?? 15, 1), 5_000);
+    const offset = Math.max(filter.offset ?? 0, 0);
+
+    const rows = this.sqlite
+      .prepare(
+        `SELECT
+           id,
+           ts_ms AS tsMs,
+           actor_id AS actorId,
+           actor_name AS actorName,
+           action,
+           target,
+           status,
+           severity,
+           detail_json AS detailJson
+         FROM audit_logs
+         ${whereSql}
+         ORDER BY ts_ms DESC, id DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, limit, offset) as unknown as AuditLogRow[];
+
+    return { rows, total };
+  }
+
+  public getAuditSummary24h(sinceMs: number = Date.now() - 24 * 60 * 60 * 1000): AuditSummary24h {
+    const totalRow = this.sqlite
+      .prepare(`SELECT COUNT(*) AS total FROM audit_logs WHERE ts_ms >= ?`)
+      .get(sinceMs) as { total?: number | bigint } | undefined;
+
+    const statusRows = this.sqlite
+      .prepare(`SELECT status, COUNT(*) AS cnt FROM audit_logs WHERE ts_ms >= ? GROUP BY status`)
+      .all(sinceMs) as Array<{ status: string; cnt: number | bigint }>;
+
+    const severityRows = this.sqlite
+      .prepare(`SELECT severity, COUNT(*) AS cnt FROM audit_logs WHERE ts_ms >= ? GROUP BY severity`)
+      .all(sinceMs) as Array<{ severity: string; cnt: number | bigint }>;
+
+    const actionRows = this.sqlite
+      .prepare(`SELECT action, COUNT(*) AS cnt FROM audit_logs WHERE ts_ms >= ? GROUP BY action`)
+      .all(sinceMs) as Array<{ action: string; cnt: number | bigint }>;
+
+    const byStatus: Record<string, number> = {};
+    for (const r of statusRows) byStatus[r.status] = Number(r.cnt);
+
+    const bySeverity: Record<string, number> = {};
+    for (const r of severityRows) bySeverity[r.severity] = Number(r.cnt);
+
+    const byAction: Record<string, number> = {};
+    for (const r of actionRows) byAction[r.action] = Number(r.cnt);
+
+    return {
+      total: Number(totalRow?.total ?? 0),
+      byStatus,
+      bySeverity,
+      byAction,
+    };
+  }
+
+  public countRecentDeniedAttempts(actorId: string, sinceMs: number): number {
+    const row = this.sqlite
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM audit_logs
+         WHERE actor_id = ?
+           AND ts_ms >= ?
+           AND (action = 'ACCESS_DENIED' OR status = 'denied')`,
+      )
+      .get(actorId, sinceMs) as { cnt?: number | bigint } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  public purgeOldAuditLogs(retentionDays: number = 90): number {
+    const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+    const res = this.sqlite.prepare(`DELETE FROM audit_logs WHERE ts_ms < ?`).run(cutoffMs);
+    return Number(res.changes);
+  }
+
+  // --- AI Sessions (Gemini Interactions API) ---
+
+  public getAiSession(chatId: string): AiSessionRow | null {
+    const row = this.sqlite
+      .prepare(
+        `SELECT
+           chat_id AS chatId,
+           last_interaction_id AS lastInteractionId,
+           model,
+           turns_count AS turnsCount,
+           updated_at AS updatedAt
+         FROM ai_sessions
+         WHERE chat_id = ?
+         LIMIT 1`,
+      )
+      .get(chatId) as unknown as AiSessionRow | undefined;
+    return row ?? null;
+  }
+
+  public upsertAiSession(params: {
+    readonly chatId: string;
+    readonly lastInteractionId: string;
+    readonly model: string;
+  }): AiSessionRow {
+    const now = Date.now();
+    this.sqlite
+      .prepare(
+        `INSERT INTO ai_sessions (chat_id, last_interaction_id, model, turns_count, updated_at)
+         VALUES (?, ?, ?, 1, ?)
+         ON CONFLICT(chat_id) DO UPDATE SET
+           last_interaction_id = excluded.last_interaction_id,
+           model = excluded.model,
+           turns_count = ai_sessions.turns_count + 1,
+           updated_at = excluded.updated_at`,
+      )
+      .run(params.chatId, params.lastInteractionId, params.model, now);
+
+    return this.getAiSession(params.chatId)!;
+  }
+
+  public clearAiSession(chatId: string): boolean {
+    const res = this.sqlite.prepare(`DELETE FROM ai_sessions WHERE chat_id = ?`).run(chatId);
+    return Number(res.changes) > 0;
+  }
+
+  public purgeStaleAiSessions(maxAgeMs: number = 7 * 24 * 60 * 60 * 1000): number {
+    const cutoff = Date.now() - maxAgeMs;
+    const res = this.sqlite.prepare(`DELETE FROM ai_sessions WHERE updated_at < ?`).run(cutoff);
+    return Number(res.changes);
+  }
+
+  // --- Operational Integrity & Telemetry ---
+
+  private countRowsInTable(
+    tableName:
+      | "whitelisted_users"
+      | "jid_mappings"
+      | "command_stats"
+      | "download_stats"
+      | "audit_logs"
+      | "ai_sessions",
+  ): number {
+    const row = this.sqlite
+      .prepare(`SELECT COUNT(*) AS total FROM ${tableName}`)
+      .get() as { total?: number | bigint } | undefined;
+    return Number(row?.total ?? 0);
+  }
+
+  public checkIntegrity(): DatabaseIntegrityStatus {
+    let ok = false;
+    let message = "unknown";
+    let journalMode = "unknown";
+
+    try {
+      const qc = this.sqlite.prepare(`PRAGMA quick_check(1)`).get() as Record<string, unknown> | undefined;
+      const val = qc ? String(Object.values(qc)[0] ?? "") : "";
+      ok = val.toLowerCase() === "ok";
+      message = val || "empty";
+    } catch (err) {
+      ok = false;
+      message = err instanceof Error ? err.message : String(err);
+    }
+
+    try {
+      const jm = this.sqlite.prepare(`PRAGMA journal_mode`).get() as Record<string, unknown> | undefined;
+      journalMode = jm ? String(Object.values(jm)[0] ?? "unknown") : "unknown";
+    } catch {
+      journalMode = "error";
+    }
+
+    let dbSizeBytes = 0;
+    let walSizeBytes = 0;
+    if (this.resolvedDbPath) {
+      try {
+        if (fs.existsSync(this.resolvedDbPath)) {
+          dbSizeBytes = fs.statSync(this.resolvedDbPath).size;
+        }
+        const walPath = `${this.resolvedDbPath}-wal`;
+        if (fs.existsSync(walPath)) {
+          walSizeBytes = fs.statSync(walPath).size;
+        }
+      } catch {
+        // Ignore stat errors
+      }
+    }
+
+    return {
+      ok,
+      message,
+      journalMode,
+      dbSizeBytes,
+      walSizeBytes,
+      tableCounts: {
+        whitelistedUsers: this.countRowsInTable("whitelisted_users"),
+        jidMappings: this.countRowsInTable("jid_mappings"),
+        commandStats: this.countRowsInTable("command_stats"),
+        downloadStats: this.countRowsInTable("download_stats"),
+        auditLogs: this.countRowsInTable("audit_logs"),
+        aiSessions: this.countRowsInTable("ai_sessions"),
+      },
+    };
   }
 
   public checkpointAndClose(): void {

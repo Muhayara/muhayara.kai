@@ -1,0 +1,487 @@
+import fs from "node:fs";
+import path from "node:path";
+import { LRUCache } from "lru-cache";
+import type { Logger } from "pino";
+import { jidToDigits } from "../../utils/jid.js";
+import type {
+  AuditLogQueryFilter,
+  AuditLogRow,
+  AuditSeverity,
+  AuditStatus,
+  BotDatabase,
+} from "../db/store.js";
+
+export type AuditAction =
+  | "COMMAND"
+  | "ACCESS_DENIED"
+  | "RATE_LIMITED"
+  | "SECURITY_ALERT"
+  | "ROLE_CHANGE"
+  | "DOWNLOAD"
+  | "STICKER"
+  | "SOUND_STICKER"
+  | "AI_QUERY"
+  | "AI_MODEL"
+  | "CLEANUP"
+  | "SYSTEM";
+
+export interface RecordAuditParams {
+  readonly actorId: string;
+  readonly actorName?: string;
+  readonly action: AuditAction | string;
+  readonly target?: string;
+  readonly status: AuditStatus;
+  readonly severity?: AuditSeverity;
+  readonly detail?: Readonly<Record<string, unknown>>;
+  readonly tsMs?: number;
+}
+
+export interface AuditServiceOptions {
+  readonly store: BotDatabase;
+  readonly logger?: Logger;
+  readonly notifyOwner?: (message: string) => Promise<void>;
+  readonly deniedAlertThreshold?: number;
+  readonly deniedWindowMs?: number;
+  readonly alertCooldownMs?: number;
+  readonly retentionDays?: number;
+}
+
+const SENSITIVE_KEY_PATTERN = /(key|secret|token|cookie|password|authorization)/i;
+const FORMULA_PREFIXES = new Set(["=", "+", "-", "@", "\t", "\r"]);
+
+export function sanitizeUrlDomain(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return "invalid-url";
+  }
+}
+
+export function sanitizeAuditDetail(
+  detail?: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  if (!detail) return {};
+  const clean: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(detail)) {
+    if (SENSITIVE_KEY_PATTERN.test(key)) {
+      clean[key] = "[REDACTED]";
+      continue;
+    }
+    if (typeof val === "string") {
+      clean[key] = val.length > 280 ? `${val.slice(0, 277)}...` : val;
+    } else if (typeof val === "number" || typeof val === "boolean" || val === null) {
+      clean[key] = val;
+    } else if (Array.isArray(val)) {
+      clean[key] = val.slice(0, 10).map((item) => (typeof item === "string" ? item.slice(0, 120) : item));
+    }
+  }
+  return clean;
+}
+
+export function escapeCsvCell(raw: unknown): string {
+  let str = raw === null || raw === undefined ? "" : String(raw);
+  str = str.replace(/\r\n/g, " ").replace(/[\r\n]/g, " ");
+  if (str.length > 0 && FORMULA_PREFIXES.has(str[0]!)) {
+    str = `'${str}`;
+  }
+  const escaped = str.replace(/"/g, '""');
+  return `"${escaped}"`;
+}
+
+export function formatJakartaTimestamp(tsMs: number): string {
+  try {
+    return new Intl.DateTimeFormat("id-ID", {
+      timeZone: "Asia/Jakarta",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    })
+      .format(new Date(tsMs))
+      .replace(/\./g, ":");
+  } catch {
+    return new Date(tsMs).toISOString();
+  }
+}
+
+export function getStartOfTodayJakartaMs(nowMs: number = Date.now()): number {
+  // WIB = UTC+7 tanpa DST sepanjang tahun
+  const wibOffsetMs = 7 * 60 * 60 * 1000;
+  const shifted = new Date(nowMs + wibOffsetMs);
+  shifted.setUTCHours(0, 0, 0, 0);
+  return shifted.getTime() - wibOffsetMs;
+}
+
+export function resolveAuditFilterPreset(
+  filterToken: string,
+  extraArg?: string,
+  nowMs: number = Date.now(),
+): { readonly label: string; readonly filter: AuditLogQueryFilter } | null {
+  const key = (filterToken || "all").trim().toLowerCase();
+
+  switch (key) {
+    case "all":
+    case "semua":
+      return { label: "Semua Aktivitas", filter: {} };
+    case "denied":
+    case "ditolak":
+      return {
+        label: "Akses Ditolak (AAA)",
+        filter: { statuses: ["denied"] },
+      };
+    case "error":
+    case "err":
+    case "gagal":
+      return {
+        label: "Error & Masalah Kritis",
+        filter: { severities: ["error", "alert"] },
+      };
+    case "warn":
+    case "warning":
+      return {
+        label: "Warning, Error & Alert",
+        filter: { severities: ["warning", "error", "alert"] },
+      };
+    case "security":
+    case "sec":
+    case "keamanan":
+      return {
+        label: "Keamanan & Intrusi",
+        filter: { actions: ["ACCESS_DENIED", "SECURITY_ALERT", "RATE_LIMITED"] },
+      };
+    case "dl":
+    case "download":
+      return {
+        label: "Aktivitas Downloader",
+        filter: { actions: ["DOWNLOAD"] },
+      };
+    case "ai":
+      return {
+        label: "Aktivitas AI & Vision",
+        filter: { actions: ["AI_QUERY", "AI_MODEL"] },
+      };
+    case "sticker":
+    case "media":
+      return {
+        label: "Sticker & Sound Sticker",
+        filter: { actions: ["STICKER", "SOUND_STICKER"] },
+      };
+    case "admin":
+    case "owner":
+      return {
+        label: "Perubahan Admin / Whitelist",
+        filter: { actions: ["ROLE_CHANGE", "CLEANUP", "AI_MODEL"] },
+      };
+    case "system":
+    case "sys":
+      return {
+        label: "Event Sistem & Koneksi",
+        filter: { actions: ["SYSTEM"] },
+      };
+    case "limit":
+      return {
+        label: "Rate-Limit / Anti-Spam",
+        filter: { actions: ["RATE_LIMITED"], statuses: ["limited"] },
+      };
+    case "today":
+    case "hariini":
+      return {
+        label: "Hari Ini (Sejak 00:00 WIB)",
+        filter: { sinceMs: getStartOfTodayJakartaMs(nowMs) },
+      };
+    case "user": {
+      const target = (extraArg ?? "").trim();
+      if (!target) return null;
+      const digits = jidToDigits(target);
+      return {
+        label: `User "${digits || target}"`,
+        filter: { actorQuery: digits || target },
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+export class AuditService {
+  private readonly store: BotDatabase;
+  private readonly logger?: Logger;
+  private notifyOwnerFn?: (message: string) => Promise<void>;
+  private readonly deniedAlertThreshold: number;
+  private readonly deniedWindowMs: number;
+  private readonly alertCooldownMs: number;
+  private readonly retentionDays: number;
+
+  private readonly alertCooldownByActor = new LRUCache<string, number>({
+    max: 1_000,
+    ttl: 1000 * 60 * 60 * 2,
+  });
+
+  constructor(options: AuditServiceOptions) {
+    this.store = options.store;
+    this.logger = options.logger;
+    this.notifyOwnerFn = options.notifyOwner;
+    this.deniedAlertThreshold = options.deniedAlertThreshold ?? 5;
+    this.deniedWindowMs = options.deniedWindowMs ?? 10 * 60 * 1000;
+    this.alertCooldownMs = options.alertCooldownMs ?? 30 * 60 * 1000;
+    this.retentionDays = options.retentionDays ?? 90;
+  }
+
+  public setOwnerNotifier(fn: (message: string) => Promise<void>): void {
+    this.notifyOwnerFn = fn;
+  }
+
+  public purgeExpired(): number {
+    try {
+      return this.store.purgeOldAuditLogs(this.retentionDays);
+    } catch (err) {
+      this.logger?.warn({ err: String(err) }, "Gagal memangkas audit_logs lama");
+      return 0;
+    }
+  }
+
+  public record(params: RecordAuditParams): number | null {
+    try {
+      const tsMs = params.tsMs ?? Date.now();
+      const severity: AuditSeverity =
+        params.severity ??
+        (params.status === "failed"
+          ? "error"
+          : params.status === "denied" || params.status === "limited"
+            ? "warning"
+            : params.status === "blocked"
+              ? "alert"
+              : "info");
+
+      const cleanDetail = sanitizeAuditDetail(params.detail);
+      const id = this.store.insertAuditLog({
+        tsMs,
+        actorId: params.actorId,
+        actorName: (params.actorName ?? "").trim().slice(0, 80),
+        action: params.action,
+        target: (params.target ?? "").trim().slice(0, 140),
+        status: params.status,
+        severity,
+        detailJson: JSON.stringify(cleanDetail),
+      });
+
+      return id;
+    } catch (err) {
+      this.logger?.error({ err: String(err), action: params.action }, "Gagal menyimpan audit log");
+      return null;
+    }
+  }
+
+  public logAccessDenied(params: {
+    readonly actorId: string;
+    readonly actorName?: string;
+    readonly target: string;
+    readonly reason: string;
+    readonly nowMs?: number;
+  }): void {
+    const nowMs = params.nowMs ?? Date.now();
+    this.record({
+      tsMs: nowMs,
+      actorId: params.actorId,
+      actorName: params.actorName,
+      action: "ACCESS_DENIED",
+      target: params.target,
+      status: "denied",
+      severity: "warning",
+      detail: { reason: params.reason },
+    });
+
+    this.evaluateIntrusionAlert(params.actorId, params.actorName ?? "Unknown", params.target, nowMs);
+  }
+
+  private evaluateIntrusionAlert(
+    actorId: string,
+    actorName: string,
+    lastTarget: string,
+    nowMs: number,
+  ): void {
+    try {
+      const lastAlertAt = this.alertCooldownByActor.get(actorId) ?? 0;
+      if (nowMs - lastAlertAt < this.alertCooldownMs) {
+        return;
+      }
+
+      const recentDenied = this.store.countRecentDeniedAttempts(
+        actorId,
+        nowMs - this.deniedWindowMs,
+      );
+      if (recentDenied < this.deniedAlertThreshold) {
+        return;
+      }
+
+      this.alertCooldownByActor.set(actorId, nowMs);
+
+      this.record({
+        tsMs: nowMs,
+        actorId,
+        actorName,
+        action: "SECURITY_ALERT",
+        target: lastTarget,
+        status: "blocked",
+        severity: "alert",
+        detail: {
+          deniedCount: recentDenied,
+          windowMinutes: Math.round(this.deniedWindowMs / 60_000),
+        },
+      });
+
+      if (this.notifyOwnerFn) {
+        const actorDisplay = jidToDigits(actorId) || actorId;
+        const winMin = Math.round(this.deniedWindowMs / 60_000);
+        const cdMin = Math.round(this.alertCooldownMs / 60_000);
+        const alertMsg = [
+          "🚨 *PERINGATAN KEAMANAN OTOMATIS (AAA)*",
+          "Terdeteksi percobaan akses tanpa izin berulang ke bot Anda!",
+          "",
+          `• *Pelaku:* \`${actorDisplay}\` (_${actorName || "Tanpa Nama"}_)`,
+          `• *JID Mentah:* \`${actorId}\``,
+          `• *Percobaan Ditolak:* ${recentDenied}x dalam ${winMin} menit terakhir`,
+          `• *Target Terakhir:* \`${lastTarget}\``,
+          `• *Waktu:* ${formatJakartaTimestamp(nowMs)} WIB`,
+          `• *Status Proteksi:* Tetap diblokir/diabaikan otomatis (cooldown notifikasi ${cdMin}m)`,
+        ].join("\n");
+
+        void this.notifyOwnerFn(alertMsg).catch((err: unknown) => {
+          this.logger?.warn({ err: String(err) }, "Gagal mengirim WhatsApp Security Alert ke Owner");
+        });
+      }
+    } catch (err) {
+      this.logger?.warn({ err: String(err) }, "Gagal mengevaluasi ambang Security Alert");
+    }
+  }
+
+  public query(filter: AuditLogQueryFilter = {}): {
+    readonly rows: AuditLogRow[];
+    readonly total: number;
+  } {
+    return this.store.queryAuditLogs(filter);
+  }
+
+  public formatExecutiveReport24h(nowMs: number = Date.now()): string {
+    const sinceMs = nowMs - 24 * 60 * 60 * 1000;
+    const summary = this.store.getAuditSummary24h(sinceMs);
+    const recentProblems = this.store.queryAuditLogs({
+      severities: ["error", "alert"],
+      sinceMs,
+      limit: 5,
+    });
+
+    const okCount = summary.byStatus["ok"] ?? 0;
+    const deniedCount = summary.byStatus["denied"] ?? 0;
+    const failedCount = summary.byStatus["failed"] ?? 0;
+    const limitedCount = summary.byStatus["limited"] ?? 0;
+    const blockedCount = summary.byStatus["blocked"] ?? 0;
+
+    const infoSev = summary.bySeverity["info"] ?? 0;
+    const warnSev = summary.bySeverity["warning"] ?? 0;
+    const errSev = summary.bySeverity["error"] ?? 0;
+    const alertSev = summary.bySeverity["alert"] ?? 0;
+
+    const lines: string[] = [
+      "📊 *LAPORAN AUDIT & MASALAH (24 JAM TERAKHIR)*",
+      `_Standar RFC 5424 Syslog / AAA Accounting_`,
+      "",
+      `📈 *Total Event Tercatat:* *${summary.total}* kejadian`,
+      "",
+      "🚦 *Distribusi Severity (Tingkat Keparahan)*",
+      `• 🚨 Alert (Kritis/Intrusi): *${alertSev}*`,
+      `• ❌ Error (Kegagalan Sistem/Provider): *${errSev}*`,
+      `• ⚠️ Warning (Ditolak/Rate-Limit): *${warnSev}*`,
+      `• ℹ️ Info (Operasional Normal): *${infoSev}*`,
+      "",
+      "🔐 *Status Otorisasi & Eksekusi (AAA)*",
+      `• ✅ Berhasil (\`ok\`): *${okCount}*`,
+      `• ⛔ Akses Ditolak (\`denied\`): *${deniedCount}*`,
+      `• ❌ Eksekusi Gagal (\`failed\`): *${failedCount}*`,
+      `• ⏳ Kena Anti-Spam (\`limited\`): *${limitedCount}*`,
+      `• 🛡️ Security Block (\`blocked\`): *${blockedCount}*`,
+      "",
+      "🧩 *Rincian per Modul*",
+      `• Command Umum: *${summary.byAction["COMMAND"] ?? 0}*`,
+      `• Downloader: *${summary.byAction["DOWNLOAD"] ?? 0}*`,
+      `• AI & Vision: *${(summary.byAction["AI_QUERY"] ?? 0) + (summary.byAction["AI_MODEL"] ?? 0)}*`,
+      `• Sticker & Sound: *${(summary.byAction["STICKER"] ?? 0) + (summary.byAction["SOUND_STICKER"] ?? 0)}*`,
+      `• Perubahan Admin/WL: *${summary.byAction["ROLE_CHANGE"] ?? 0}*`,
+      `• Event Sistem/Koneksi: *${summary.byAction["SYSTEM"] ?? 0}*`,
+    ];
+
+    lines.push("", "🩺 *5 Masalah / Insiden Terbaru (24 Jam)*");
+    if (recentProblems.rows.length === 0) {
+      lines.push("• _Tidak ada error atau insiden keamanan dalam 24 jam terakhir._ ✨");
+    } else {
+      for (const row of recentProblems.rows) {
+        const icon = row.severity === "alert" ? "🚨" : "❌";
+        const actor = jidToDigits(row.actorId) || row.actorId;
+        let errNote = "";
+        try {
+          const parsed = JSON.parse(row.detailJson) as Record<string, unknown>;
+          if (typeof parsed.err === "string") errNote = ` — _${parsed.err.slice(0, 90)}_`;
+          else if (typeof parsed.reason === "string") errNote = ` — _${parsed.reason}_`;
+        } catch {
+          // Ignore invalid JSON
+        }
+        lines.push(
+          `• ${icon} [${formatJakartaTimestamp(row.tsMs)}] *${row.action}* \`${row.target || "-"}\` oleh \`${actor}\`${errNote}`,
+        );
+      }
+    }
+
+    return lines.join("\n");
+  }
+
+  public exportCsvToFile(params: {
+    readonly destPath: string;
+    readonly filter?: AuditLogQueryFilter;
+    readonly maxRows?: number;
+  }): { readonly rowCount: number; readonly totalMatched: number } {
+    fs.mkdirSync(path.dirname(params.destPath), { recursive: true });
+    const limit = Math.min(Math.max(params.maxRows ?? 500, 1), 5_000);
+    const { rows, total } = this.store.queryAuditLogs({
+      ...params.filter,
+      limit,
+      offset: 0,
+    });
+
+    const header = [
+      "id",
+      "timestamp_wib",
+      "timestamp_iso",
+      "severity",
+      "action",
+      "status",
+      "actor_id",
+      "actor_name",
+      "target",
+      "detail_json",
+    ].join(",");
+
+    const csvLines = rows.map((r) =>
+      [
+        escapeCsvCell(r.id),
+        escapeCsvCell(formatJakartaTimestamp(r.tsMs)),
+        escapeCsvCell(new Date(r.tsMs).toISOString()),
+        escapeCsvCell(r.severity),
+        escapeCsvCell(r.action),
+        escapeCsvCell(r.status),
+        escapeCsvCell(r.actorId),
+        escapeCsvCell(r.actorName),
+        escapeCsvCell(r.target),
+        escapeCsvCell(r.detailJson),
+      ].join(","),
+    );
+
+    // UTF-8 BOM agar Excel/LibreOffice membaca karakter UTF-8 dengan benar
+    const content = `\uFEFF${header}\n${csvLines.join("\n")}\n`;
+    fs.writeFileSync(params.destPath, content, "utf8");
+    return { rowCount: rows.length, totalMatched: total };
+  }
+}

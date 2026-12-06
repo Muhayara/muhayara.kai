@@ -1,16 +1,25 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createAiCommand } from "./commands/ai/ai.js";
+import { createAiModelCommand } from "./commands/ai/aimodel.js";
 import { createDlCommand } from "./commands/downloader/dl.js";
 import { createIgCommand } from "./commands/downloader/ig.js";
 import { createMystatsCommand } from "./commands/downloader/mystats.js";
 import { createRedditCommand } from "./commands/downloader/reddit.js";
+import { createTikTokCommand } from "./commands/downloader/tt.js";
 import { createXCommand } from "./commands/downloader/x.js";
 import { createYtCommand } from "./commands/downloader/yt.js";
 import { createYtaCommand } from "./commands/downloader/yta.js";
 import { createHelpCommand } from "./commands/general/help.js";
 import { createInfoCommand } from "./commands/general/info.js";
 import { pingCommand } from "./commands/general/ping.js";
+import { createHealthCommand } from "./commands/owner/health.js";
+import { createLogExportCommand } from "./commands/owner/logexport.js";
+import { createLogsCommand } from "./commands/owner/logs.js";
 import { createWhitelistCommand } from "./commands/owner/whitelist.js";
+import { createSoundStickerCommand } from "./commands/media/soundsticker.js";
+import { createStickerCommand } from "./commands/media/sticker.js";
+import { createToImgCommand } from "./commands/media/toimg.js";
 import { parseEnv } from "./config/env.js";
 import { MultiFileAuthProvider } from "./core/auth/multifile-auth-provider.js";
 import { ConnectionManager } from "./core/connection.js";
@@ -18,14 +27,21 @@ import { IntakeFilter } from "./core/intake.js";
 import { CommandRegistry } from "./core/registry.js";
 import { CommandRouter } from "./core/router.js";
 import { Sender } from "./core/sender.js";
+import { AiService } from "./services/ai/ai-service.js";
+import { AuditService } from "./services/audit/audit-service.js";
 import { BotDatabase } from "./services/db/store.js";
 import { DownloaderService } from "./services/downloader/downloader-service.js";
+import { HealthService } from "./services/health/health-service.js";
+import { ensureSoundStickerProtoPatched } from "./services/media/audio-sticker-proto.js";
+import { StickerService } from "./services/media/sticker-service.js";
+import { toPnJid } from "./utils/jid.js";
 import { createLogger } from "./utils/logger.js";
 
-function resetTempDir(baseDir: string): void {
+function resetTempDir(baseDir: string): string {
   const tmpDir = path.resolve(baseDir, "tmp");
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
+  return tmpDir;
 }
 
 async function main(): Promise<void> {
@@ -34,10 +50,18 @@ async function main(): Promise<void> {
   const logger = createLogger(env.logLevel);
 
   const dataRoot = path.dirname(path.resolve(env.dbPath));
-  resetTempDir(dataRoot);
+  const tmpRoot = resetTempDir(dataRoot);
   fs.mkdirSync(path.resolve(env.cookiesDir), { recursive: true });
 
+  if (env.enableSoundSticker) {
+    ensureSoundStickerProtoPatched();
+  }
+
   const store = new BotDatabase(env.dbPath, logger);
+  const audit = new AuditService({ store, logger });
+  audit.purgeExpired();
+  store.purgeStaleAiSessions();
+
   const intake = new IntakeFilter({
     dmOnly: env.dmOnly,
     botStartedAtMs: startedAtMs,
@@ -49,6 +73,7 @@ async function main(): Promise<void> {
     accessMode: env.accessMode,
     registry,
     store,
+    audit,
     logger,
   });
 
@@ -61,14 +86,39 @@ async function main(): Promise<void> {
       intake,
       router,
       logger,
+      audit,
     },
-    (getSocket) => new Sender(getSocket, intake, logger),
+    (getSocket) => new Sender(getSocket, intake, logger, tmpRoot),
   );
 
-  const downloader = new DownloaderService(env, store, logger);
+  // Sambungkan Auto Security Alert AAA ke WhatsApp Owner utama
+  const primaryOwnerJid = toPnJid(env.ownerNumbers[0] ?? "");
+  if (primaryOwnerJid) {
+    audit.setOwnerNotifier(async (alertText) => {
+      await connection.sender.reply(primaryOwnerJid, alertText);
+    });
+  }
+
+  const downloader = new DownloaderService(env, store, logger, audit);
+  const stickerService = new StickerService(env, logger, audit);
+  const aiService = new AiService(env, store, logger, audit);
+  const healthService = new HealthService({
+    env,
+    store,
+    tmpRoot,
+    getConnectionStatus: () => connection.getConnectionStatus(),
+    getActiveAiModel: () => aiService.getActiveModel(),
+    getQueues: () => [
+      ...connection.sender.getQueueStats(),
+      downloader.getQueueStats(),
+      stickerService.getQueueStats(),
+      aiService.getQueueStats(),
+    ],
+  });
+
   const defaultPrefix = env.prefixes[0] ?? ".";
 
-  // General & Owner Commands
+  // 1. General & Owner Commands
   registry.register(pingCommand);
   registry.register(
     createInfoCommand({
@@ -84,11 +134,15 @@ async function main(): Promise<void> {
     }),
   );
   registry.register(
-    createWhitelistCommand(store, (pnJid) => connection.resolveLidForPn(pnJid)),
+    createWhitelistCommand(store, (pnJid) => connection.resolveLidForPn(pnJid), audit),
   );
+  registry.register(createLogsCommand(audit, defaultPrefix));
+  registry.register(createLogExportCommand(audit, tmpRoot, defaultPrefix));
+  registry.register(createHealthCommand(healthService, audit, defaultPrefix));
 
-  // Multi-Platform Downloader Commands (ported & hardened from muhayara_kai_bot)
+  // 2. Multi-Platform Downloader Commands (TikTok, IG, YouTube, X/Twitter, Reddit)
   registry.register(createDlCommand(downloader));
+  registry.register(createTikTokCommand(downloader, defaultPrefix));
   registry.register(createIgCommand(downloader));
   registry.register(createYtCommand(downloader, defaultPrefix));
   registry.register(createYtaCommand(downloader));
@@ -96,13 +150,37 @@ async function main(): Promise<void> {
   registry.register(createRedditCommand(downloader));
   registry.register(createMystatsCommand(store));
 
-  // Help Command (registered last so all commands appear in menu)
+  // 3. Sticker Maker & WhatsApp Beta Sound Sticker Commands
+  registry.register(createStickerCommand(stickerService, defaultPrefix));
+  registry.register(createToImgCommand(stickerService, defaultPrefix));
+  registry.register(createSoundStickerCommand(stickerService, env.enableSoundSticker, defaultPrefix));
+
+  // 4. AI Assistant & Vision Commands (Gemini Interactions API)
+  registry.register(createAiCommand(aiService, defaultPrefix));
+  registry.register(createAiModelCommand(aiService, defaultPrefix));
+
+  // 5. Help Command (registered last so all commands appear in menu)
   registry.register(
     createHelpCommand(registry, {
       botName: env.botName,
       defaultPrefix,
     }),
   );
+
+  audit.record({
+    actorId: "system",
+    actorName: env.botName,
+    action: "SYSTEM",
+    target: "bot.startup",
+    status: "ok",
+    severity: "info",
+    detail: {
+      commandsCount: registry.listAll().length,
+      accessMode: env.accessMode,
+      dmOnly: env.dmOnly,
+      aiModel: aiService.getActiveModel(),
+    },
+  });
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -111,6 +189,15 @@ async function main(): Promise<void> {
 
     logger.info({ signal }, "Menerima sinyal berhenti, menutup koneksi dan menyimpan WAL SQLite...");
     try {
+      audit.record({
+        actorId: "system",
+        actorName: env.botName,
+        action: "SYSTEM",
+        target: "bot.shutdown",
+        status: "ok",
+        severity: "info",
+        detail: { signal },
+      });
       await connection.sender.drain(8_000);
       await connection.stop();
       store.checkpointAndClose();
@@ -133,8 +220,10 @@ async function main(): Promise<void> {
       prefixes: env.prefixes,
       ownersCount: env.ownerNumbers.length,
       commandsCount: registry.listAll().length,
+      aiModel: aiService.getActiveModel(),
+      soundSticker: env.enableSoundSticker,
     },
-    "🚀 Memulai bot WhatsApp (Personal Chat + Multi-Platform Downloader)...",
+    "🚀 Memulai bot WhatsApp (AAA Audit + Health + Downloader + Sound Sticker + Gemini 4 AI)...",
   );
 
   await connection.start();

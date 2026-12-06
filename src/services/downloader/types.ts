@@ -1,10 +1,11 @@
-export type DownloadPlatform = "ig" | "yt" | "x" | "reddit";
+export type DownloadPlatform = "ig" | "yt" | "x" | "reddit" | "tiktok";
 
 export const PLATFORM_LABELS: Record<DownloadPlatform, string> = {
   ig: "Instagram",
   yt: "YouTube",
   x: "Twitter/X",
   reddit: "Reddit",
+  tiktok: "TikTok",
 };
 
 export interface DownloadedMediaFile {

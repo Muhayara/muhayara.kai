@@ -12,6 +12,7 @@ export const PLATFORM_ALLOWED_DOMAINS: Record<DownloadPlatform, readonly string[
   yt: ["youtube.com", "youtu.be"],
   x: ["x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com"],
   reddit: ["reddit.com", "redd.it"],
+  tiktok: ["tiktok.com", "vm.tiktok.com", "vt.tiktok.com"],
 };
 
 export const DEFAULT_HTTP_HEADERS: Readonly<Record<string, string>> = {
@@ -50,7 +51,7 @@ export function isAllowedPlatformUrl(rawUrl: string, platform: DownloadPlatform)
 }
 
 export function detectPlatformFromUrl(rawUrl: string): DownloadPlatform | null {
-  for (const platform of ["ig", "yt", "x", "reddit"] as const) {
+  for (const platform of ["ig", "yt", "x", "reddit", "tiktok"] as const) {
     if (isAllowedPlatformUrl(rawUrl, platform)) {
       return platform;
     }

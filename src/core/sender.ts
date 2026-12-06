@@ -1,16 +1,35 @@
-import type { AnyMessageContent, proto, WAMessage, WASocket } from "@whiskeysockets/baileys";
+import crypto from "node:crypto";
+import { once } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  downloadContentFromMessage,
+  generateMessageIDV2,
+  type AnyMessageContent,
+  type DownloadableMessage,
+  type MediaType,
+  type proto,
+  type WAMessage,
+  type WASocket,
+} from "@whiskeysockets/baileys";
 import { LRUCache } from "lru-cache";
 import PQueue from "p-queue";
 import type { Logger } from "pino";
+import type { QueueSnapshot } from "../services/health/health-service.js";
+import { uploadAndBuildSoundSticker } from "../services/media/audio-sticker-proto.js";
 import type { IntakeFilter } from "./intake.js";
 import type {
+  DownloadedInboundMedia,
+  InboundMediaDescriptor,
   MessageResponder,
   OutboundMediaPayload,
   RawInboundMessage,
   RawMessageKey,
+  SoundStickerOutboundPayload,
 } from "./types.js";
 
 const MAX_TEXT_CHUNK = 3_800;
+const DEFAULT_MAX_INBOUND_MEDIA_BYTES = 35 * 1024 * 1024; // 35 MB guard for inbound media
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -70,7 +89,59 @@ function toBaileysMediaContent(media: OutboundMediaPayload): AnyMessageContent {
         mimetype: media.mimetype,
         ...(media.caption ? { caption: media.caption } : {}),
       };
+    case "sticker":
+      return {
+        sticker: { url: media.filePath },
+        isAnimated: Boolean(media.isAnimated),
+      };
   }
+}
+
+function inferInboundExtension(media: InboundMediaDescriptor): string {
+  const mime = media.mimetype.toLowerCase();
+  if (media.kind === "sticker" || mime.includes("webp")) return ".webp";
+  if (mime.includes("png")) return ".png";
+  if (mime.includes("gif")) return ".gif";
+  if (mime.includes("jpeg") || mime.includes("jpg")) return ".jpg";
+  if (mime.includes("mp4")) return media.kind === "audio" ? ".m4a" : ".mp4";
+  if (mime.includes("webm")) return ".webm";
+  if (mime.includes("ogg") || mime.includes("opus")) return ".ogg";
+  if (mime.includes("mpeg") || mime.includes("mp3")) return ".mp3";
+  if (mime.includes("wav")) return ".wav";
+  if (media.fileName) {
+    const ext = path.extname(media.fileName);
+    if (ext && ext.length <= 6) return ext;
+  }
+  return ".bin";
+}
+
+function toBaileysMediaType(kind: InboundMediaDescriptor["kind"]): MediaType {
+  switch (kind) {
+    case "image":
+      return "image";
+    case "video":
+      return "video";
+    case "sticker":
+      return "sticker";
+    case "audio":
+      return "audio";
+    case "document":
+      return "document";
+  }
+}
+
+function buildQuotedContextInfo(
+  chatId: string,
+  quotedRaw?: RawInboundMessage,
+): proto.IContextInfo | null {
+  const qKey = quotedRaw?.key;
+  if (!qKey?.id || !quotedRaw?.message) return null;
+  const participant = qKey.participant ?? (qKey.fromMe ? undefined : (qKey.remoteJid ?? chatId));
+  return {
+    stanzaId: qKey.id,
+    ...(participant ? { participant } : {}),
+    quotedMessage: quotedRaw.message as proto.IMessage,
+  };
 }
 
 export class Sender implements MessageResponder {
@@ -95,11 +166,84 @@ export class Sender implements MessageResponder {
     private readonly getSocket: () => WASocket | null,
     private readonly intake: IntakeFilter,
     private readonly logger: Logger,
-  ) {}
+    private readonly tmpRoot: string = path.resolve("./data/tmp"),
+  ) {
+    fs.mkdirSync(this.tmpRoot, { recursive: true });
+  }
+
+  public getQueueStats(): readonly QueueSnapshot[] {
+    return [
+      {
+        name: "Text",
+        running: this.textQueue.pending,
+        queued: this.textQueue.size,
+      },
+      {
+        name: "Media",
+        running: this.mediaQueue.pending,
+        queued: this.mediaQueue.size,
+      },
+    ];
+  }
 
   public getCachedSentMessage(id: string | undefined | null): proto.IMessage | undefined {
     if (!id) return undefined;
     return this.sentProtoCache.get(id);
+  }
+
+  public async downloadMedia(
+    media: InboundMediaDescriptor,
+    maxBytes: number = DEFAULT_MAX_INBOUND_MEDIA_BYTES,
+  ): Promise<DownloadedInboundMedia> {
+    if (media.fileLengthBytes !== null && media.fileLengthBytes > maxBytes) {
+      throw new Error(
+        `Ukuran media masuk (${(media.fileLengthBytes / (1024 * 1024)).toFixed(1)} MB) melebihi batas ${(maxBytes / (1024 * 1024)).toFixed(0)} MB.`,
+      );
+    }
+
+    const sock = this.getSocket();
+    const downloadable = media.rawMediaMessage as unknown as DownloadableMessage;
+    const mediaType = toBaileysMediaType(media.kind);
+
+    const stream = sock?.downloadContentFromMessage
+      ? await sock.downloadContentFromMessage(downloadable, mediaType)
+      : await downloadContentFromMessage(downloadable, mediaType);
+
+    fs.mkdirSync(this.tmpRoot, { recursive: true });
+    const ext = inferInboundExtension(media);
+    const token = crypto.randomBytes(6).toString("hex");
+    const filePath = path.join(this.tmpRoot, `in_${media.kind}_${token}${ext}`);
+    const out = fs.createWriteStream(filePath);
+
+    let totalWritten = 0;
+    try {
+      for await (const chunk of stream) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+        totalWritten += buf.length;
+        if (totalWritten > maxBytes) {
+          stream.destroy();
+          throw new Error(
+            `Stream media masuk melebihi batas ${(maxBytes / (1024 * 1024)).toFixed(0)} MB.`,
+          );
+        }
+        if (!out.write(buf)) {
+          await once(out, "drain");
+        }
+      }
+      out.end();
+      await once(out, "finish");
+    } catch (err) {
+      out.destroy();
+      fs.rmSync(filePath, { force: true });
+      throw err;
+    }
+
+    return {
+      filePath,
+      cleanup: () => {
+        fs.rmSync(filePath, { force: true });
+      },
+    };
   }
 
   public async reply(
@@ -179,6 +323,47 @@ export class Sender implements MessageResponder {
         }
       }
       return id;
+    });
+
+    return typeof sentId === "string" ? sentId : undefined;
+  }
+
+  public async sendSoundSticker(
+    chatId: string,
+    payload: SoundStickerOutboundPayload,
+    quotedRaw?: RawInboundMessage,
+  ): Promise<string | undefined> {
+    const sentId = await this.mediaQueue.add(async () => {
+      const sock = this.getSocket();
+      if (!sock) {
+        this.logger.warn({ chatId }, "Tidak dapat mengirim Sound Sticker: socket belum aktif.");
+        return undefined;
+      }
+
+      await sleep(randomJitter(220, 520));
+      const contextInfo = buildQuotedContextInfo(chatId, quotedRaw);
+      const messageProto = await uploadAndBuildSoundSticker({
+        sock,
+        stickerFilePath: payload.stickerFilePath,
+        audioFilePath: payload.audioFilePath,
+        audioSeconds: payload.audioSeconds,
+        isAnimated: payload.isAnimated,
+        contextInfo,
+        logger: this.logger,
+      });
+
+      const msgId = generateMessageIDV2(sock.user?.id);
+      this.intake.markBotSent(msgId);
+      this.sentProtoCache.set(msgId, messageProto);
+
+      await sock.relayMessage(chatId, messageProto, {
+        messageId: msgId,
+        additionalAttributes: {
+          mediatype: "sticker",
+        },
+      });
+
+      return msgId;
     });
 
     return typeof sentId === "string" ? sentId : undefined;

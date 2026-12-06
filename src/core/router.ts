@@ -1,6 +1,7 @@
 import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
 import type { AccessMode } from "../config/env.js";
+import type { AuditService } from "../services/audit/audit-service.js";
 import type { BotDatabase } from "../services/db/store.js";
 import type { CommandRegistry } from "./registry.js";
 import type { BotContext } from "./types.js";
@@ -10,6 +11,7 @@ export interface CommandRouterOptions {
   readonly accessMode: AccessMode;
   readonly registry: CommandRegistry;
   readonly store: BotDatabase;
+  readonly audit?: AuditService;
   readonly logger?: Logger;
   readonly antiSpamMaxPerWindow?: number;
   readonly antiSpamWindowMs?: number;
@@ -20,6 +22,7 @@ export class CommandRouter {
   private readonly accessMode: AccessMode;
   private readonly registry: CommandRegistry;
   private readonly store: BotDatabase;
+  private readonly audit?: AuditService;
   private readonly logger?: Logger;
   private readonly antiSpamMax: number;
   private readonly antiSpamWindowMs: number;
@@ -32,6 +35,7 @@ export class CommandRouter {
     this.accessMode = options.accessMode;
     this.registry = options.registry;
     this.store = options.store;
+    this.audit = options.audit;
     this.logger = options.logger;
     this.antiSpamMax = options.antiSpamMaxPerWindow ?? 8;
     this.antiSpamWindowMs = options.antiSpamWindowMs ?? 10_000;
@@ -53,12 +57,20 @@ export class CommandRouter {
     const command = this.registry.get(trigger);
     if (!command) return;
 
-    // 1. Access Mode Gate (strangers are ignored silently on WA, logged locally for visibility)
+    const cmdLabel = `${matchedPrefix}${command.name}`;
+
+    // 1. Access Mode Gate (strangers are ignored silently on WA, logged in AAA audit + triggers owner alert on 5x/10m)
     if (this.accessMode === "owner" && !ctx.isOwner) {
       this.logger?.info(
         { cmd: command.name, senderId: ctx.senderId, senderPn: ctx.senderPn, senderLid: ctx.senderLid },
         "Command diabaikan (mode owner): pengirim bukan Owner.",
       );
+      this.audit?.logAccessDenied({
+        actorId: ctx.senderId,
+        actorName: ctx.pushName,
+        target: cmdLabel,
+        reason: "mode_owner",
+      });
       return;
     }
     if (this.accessMode === "whitelist" && !ctx.isOwner && !ctx.isWhitelisted) {
@@ -66,6 +78,12 @@ export class CommandRouter {
         { cmd: command.name, senderId: ctx.senderId, senderPn: ctx.senderPn, senderLid: ctx.senderLid },
         "Command diabaikan (mode whitelist): pengirim belum ada di OWNER_NUMBERS atau whitelist.",
       );
+      this.audit?.logAccessDenied({
+        actorId: ctx.senderId,
+        actorName: ctx.pushName,
+        target: cmdLabel,
+        reason: "not_whitelisted",
+      });
       return;
     }
 
@@ -77,6 +95,15 @@ export class CommandRouter {
       );
       if (timestamps.length >= this.antiSpamMax) {
         this.logger?.warn({ senderId: ctx.senderId, cmd: command.name }, "Rate-limited oleh anti-spam.");
+        this.audit?.record({
+          actorId: ctx.senderId,
+          actorName: ctx.pushName,
+          action: "RATE_LIMITED",
+          target: cmdLabel,
+          status: "limited",
+          severity: "warning",
+          detail: { windowMs: this.antiSpamWindowMs, maxHits: this.antiSpamMax },
+        });
         return;
       }
       timestamps.push(now);
@@ -86,10 +113,22 @@ export class CommandRouter {
     // 3. Command Permission Gate
     const requiredPerm = command.permission ?? "whitelist";
     if (requiredPerm === "owner" && !ctx.isOwner) {
+      this.audit?.logAccessDenied({
+        actorId: ctx.senderId,
+        actorName: ctx.pushName,
+        target: cmdLabel,
+        reason: "owner_only_command",
+      });
       await ctx.reply("⛔ Perintah ini khusus Owner.");
       return;
     }
     if (requiredPerm === "whitelist" && !ctx.isOwner && !ctx.isWhitelisted && this.accessMode !== "everyone") {
+      this.audit?.logAccessDenied({
+        actorId: ctx.senderId,
+        actorName: ctx.pushName,
+        target: cmdLabel,
+        reason: "whitelist_only_command",
+      });
       return;
     }
 
@@ -113,13 +152,33 @@ export class CommandRouter {
 
     try {
       await command.run(ctx, args, rawArgs);
+      const durationMs = Date.now() - startedAt;
       this.store.incrementCommandStat(command.name);
+      this.audit?.record({
+        actorId: ctx.senderId,
+        actorName: ctx.pushName,
+        action: "COMMAND",
+        target: cmdLabel,
+        status: "ok",
+        severity: "info",
+        detail: { durationMs, category: command.category },
+      });
       this.logger?.info(
-        { cmd: command.name, sender: ctx.senderId, durationMs: Date.now() - startedAt },
+        { cmd: command.name, sender: ctx.senderId, durationMs },
         "Command selesai",
       );
     } catch (err) {
+      const durationMs = Date.now() - startedAt;
       const message = err instanceof Error ? err.message : String(err);
+      this.audit?.record({
+        actorId: ctx.senderId,
+        actorName: ctx.pushName,
+        action: "COMMAND",
+        target: cmdLabel,
+        status: "failed",
+        severity: "error",
+        detail: { durationMs, category: command.category, err: message },
+      });
       this.logger?.error({ cmd: command.name, sender: ctx.senderId, err: message }, "Command gagal");
       await ctx.reply("⚠️ Terjadi kesalahan saat menjalankan perintah.").catch(() => {});
     }

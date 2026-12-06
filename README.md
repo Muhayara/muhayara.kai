@@ -1,22 +1,30 @@
 # Muhayara.Kai (`wa-bot`)
 
-Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7** (`7.1.0`) yang dirancang ringan untuk berjalan di Linux PC maupun HP Android root (Linux ARM64 / chroot, tanpa Docker dan tanpa Termux).
+Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7** (`7.1.0`) yang dirancang ringan, aman, dan hemat RAM untuk berjalan di Linux PC maupun HP Android root (Linux ARM64 / chroot, tanpa Docker dan tanpa Termux).
 
 ## Fitur Aktif
-- **Core Aman Anti-Ban:** Login **QR Terminal** / **Pairing Code**, `markOnlineOnConnect: false` (offline saat idle), dukungan identitas dual `@s.whatsapp.net` + `@lid`, `DM_ONLY=true`, dan `ACCESS_MODE=whitelist`.
+- **Core Aman Anti-Ban:** Login **QR Terminal** / **Pairing Code**, `markOnlineOnConnect: false` (offline saat idle), identitas dual `@s.whatsapp.net` + `@lid`, `DM_ONLY=true`, dan `ACCESS_MODE=whitelist`.
 - **Database `node:sqlite` Bawaan Node.js (`>= 22.13.0`):** Mode WAL tanpa kompilasi C++ (`node-gyp`).
-- **Command Umum & Owner:** `ping`, `help`, `info` (18 metrik sistem & bot, khusus Owner & Whitelist), `wl` (kelola whitelist).
-- **Multi-Platform Downloader:** Unduh langsung ke WhatsApp (streaming dari disk, tanpa perantara pihak ketiga seperti Gofile; file > 100 MB otomatis dikirim sebagai Dokumen WA) untuk:
+- **Audit Log Standar Syslog/AAA & Auto Security Alert (`.logs`, `.logexport`):**
+  - Pencatatan terstruktur berbasis severity RFC 5424 (`info`, `warning`, `error`, `alert`), retensi otomatis 90 hari, laporan masalah 24 jam (`.logs stats`), ekspor dokumen `.csv` anti-Formula-Injection (`.logexport`), serta **notifikasi peringatan otomatis ke WA Owner** jika ada percobaan akses ilegal berulang (`5x / 10 menit`).
+- **Health Check Operasional Menyeluruh (`.health`, `.health clean`):**
+  - Memeriksa koneksi WA, `creds.json`, integritas SQLite (`PRAGMA quick_check`), ketersediaan `yt-dlp` / `ffmpeg` / `ffprobe` + encoder (`libwebp`, `libwebp_anim`, `libopus`, `libmp3lame`), API keys, masa berlaku file cookie, antrean proses, pembersih file temp gantung, dan telemetri 24 jam.
+- **Multi-Platform Downloader Tanpa Watermark:** Unduh langsung ke WhatsApp (streaming dari disk, file > 100 MB otomatis dikirim sebagai Dokumen WA):
+  - **TikTok** (`.tt`, `.tiktok`): Video HD tanpa watermark, foto slideshow, & ekstraksi audio MP3 (`.tt audio <link>`) + fallback `yt-dlp`
   - **Instagram** (`.ig`): Cascade RapidAPI + Meta Anycast CDN fallback + fallback `yt-dlp`
-  - **YouTube** (`.yt`, `.yta`): Analisa pilihan kualitas interaktif (`360p`–`1080p` / `MP3`) maupun mode cepat
+  - **YouTube** (`.yt`, `.yta`): Analisa pilihan resolusi interaktif (`360p`–`1080p` / `MP3`) maupun mode cepat
   - **Twitter / X** (`.x`): Video bitrate tertinggi, multi-foto, dan GIF via FixTweet + fallback `yt-dlp`
   - **Reddit** (`.reddit`): Video `v.redd.it` dengan audio (merge via `ffmpeg`), galeri foto, GIF
   - **Auto-Detect & Statistik:** `.dl <link>` dan `.mystats`
+- **Sticker Maker & WhatsApp Beta Sound Sticker (`.s`, `.toimg`, `.ssound`):**
+  - Pembuatan stiker statis (`<= 100 KB`) & animasi (`<= 500 KB`) lengkap dengan metadata RIFF EXIF pack/author, konversi stiker ke PNG (`.toimg`), serta **Stiker Bersuara (WhatsApp Beta Sound Sticker)** dari video pendek maupun penggabungan stiker/gambar + Voice Note/audio (`.ssound`).
+- **AI Assistant & Vision Terbaru (`.ai`, `.aimodel`):**
+  - Berbasis SDK resmi `@google/genai` (`Interactions API` `v1`) dengan default `gemini-4-hydrogen`, mendukung percakapan berlanjut (*stateful multi-turn*), analisa foto/gambar (*Vision*), rangkuman pesan yang di-reply, dan pergantian model secara live (`.aimodel`).
 
 ## Persyaratan Sistem
 - **Node.js** `>= 22.13.0`
 - **pnpm** (atau `npm`)
-- **System binaries (untuk Downloader):** `yt-dlp` dan `ffmpeg`
+- **System binaries:** `ffmpeg` (dengan `libwebp` & `libopus`) dan `yt-dlp`
 
 ## Cara Menjalankan
 1. Install dependensi:
@@ -27,7 +35,7 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
    ```bash
    cp .env.example .env
    ```
-   Isi `OWNER_NUMBERS` dengan nomor WhatsApp Owner (format internasional tanpa `+`, misal `62812xxxxxxx`). Kosongkan `PAIRING_NUMBER` untuk scan QR, atau isi dengan nomor cadangan bot untuk login via Pairing Code.
+   Isi `OWNER_NUMBERS` dengan nomor WhatsApp Owner (format internasional tanpa `+`, misal `62812xxxxxxx`), dan isi `GEMINI_API_KEY` dari Google AI Studio untuk mengaktifkan fitur `.ai`.
 3. Verifikasi & jalankan:
    ```bash
    pnpm typecheck

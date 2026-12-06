@@ -7,7 +7,13 @@ import {
   normalizeUserJid,
   toPnJid,
 } from "../utils/jid.js";
-import type { BotContext, MessageResponder, QuotedContext, RawInboundMessage } from "./types.js";
+import type {
+  BotContext,
+  InboundMediaDescriptor,
+  MessageResponder,
+  QuotedContext,
+  RawInboundMessage,
+} from "./types.js";
 
 const WRAPPER_KEYS = [
   "deviceSentMessage",
@@ -17,11 +23,25 @@ const WRAPPER_KEYS = [
   "viewOnceMessageV2Extension",
   "documentWithCaptionMessage",
   "editedMessage",
+  "audioStickerMessage",
+  "associatedChildMessage",
   "protocolMessage",
 ] as const;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+}
+
+function toSafeNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "string" && /^\d+$/.test(value)) return Number(value);
+  if (typeof value === "object" && value !== null) {
+    const rec = value as { toNumber?: () => number; low?: number };
+    if (typeof rec.toNumber === "function") return rec.toNumber();
+    if (typeof rec.low === "number") return rec.low;
+  }
+  return null;
 }
 
 export function unwrapMessageObject(raw: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
@@ -46,6 +66,84 @@ export function unwrapMessageObject(raw: Record<string, unknown> | null | undefi
   return current;
 }
 
+export function extractMediaFromMessage(
+  unwrapped: Record<string, unknown> | null,
+): InboundMediaDescriptor | null {
+  if (!unwrapped) return null;
+
+  const img = asRecord(unwrapped.imageMessage);
+  if (img && (img.mediaKey || img.directPath || img.url)) {
+    return {
+      kind: "image",
+      mimetype: typeof img.mimetype === "string" && img.mimetype ? img.mimetype : "image/jpeg",
+      fileName: null,
+      fileLengthBytes: toSafeNumber(img.fileLength),
+      seconds: null,
+      isAnimated: false,
+      rawMediaMessage: img,
+    };
+  }
+
+  const vid = asRecord(unwrapped.videoMessage) ?? asRecord(unwrapped.ptvMessage);
+  if (vid && (vid.mediaKey || vid.directPath || vid.url)) {
+    return {
+      kind: "video",
+      mimetype: typeof vid.mimetype === "string" && vid.mimetype ? vid.mimetype : "video/mp4",
+      fileName: null,
+      fileLengthBytes: toSafeNumber(vid.fileLength),
+      seconds: toSafeNumber(vid.seconds),
+      isAnimated: true,
+      rawMediaMessage: vid,
+    };
+  }
+
+  const stk = asRecord(unwrapped.stickerMessage);
+  if (stk && (stk.mediaKey || stk.directPath || stk.url)) {
+    const pairedAudio = asRecord(stk.audioMessage);
+    return {
+      kind: "sticker",
+      mimetype: typeof stk.mimetype === "string" && stk.mimetype ? stk.mimetype : "image/webp",
+      fileName: null,
+      fileLengthBytes: toSafeNumber(stk.fileLength),
+      seconds: pairedAudio ? toSafeNumber(pairedAudio.seconds) : null,
+      isAnimated: Boolean(stk.isAnimated),
+      rawMediaMessage: stk,
+      pairedAudioMessage: pairedAudio,
+    };
+  }
+
+  const aud = asRecord(unwrapped.audioMessage);
+  if (aud && (aud.mediaKey || aud.directPath || aud.url)) {
+    return {
+      kind: "audio",
+      mimetype: typeof aud.mimetype === "string" && aud.mimetype ? aud.mimetype : "audio/ogg; codecs=opus",
+      fileName: null,
+      fileLengthBytes: toSafeNumber(aud.fileLength),
+      seconds: toSafeNumber(aud.seconds),
+      isAnimated: false,
+      rawMediaMessage: aud,
+    };
+  }
+
+  const doc = asRecord(unwrapped.documentMessage);
+  if (doc && (doc.mediaKey || doc.directPath || doc.url)) {
+    return {
+      kind: "document",
+      mimetype:
+        typeof doc.mimetype === "string" && doc.mimetype
+          ? doc.mimetype
+          : "application/octet-stream",
+      fileName: typeof doc.fileName === "string" ? doc.fileName : null,
+      fileLengthBytes: toSafeNumber(doc.fileLength),
+      seconds: null,
+      isAnimated: false,
+      rawMediaMessage: doc,
+    };
+  }
+
+  return null;
+}
+
 export function extractTextFromMessage(unwrapped: Record<string, unknown> | null): {
   text: string;
   contextInfo: Record<string, unknown> | null;
@@ -65,7 +163,7 @@ export function extractTextFromMessage(unwrapped: Record<string, unknown> | null
     return { text: ext.text, contextInfo: asRecord(ext.contextInfo) };
   }
 
-  for (const mediaKey of ["imageMessage", "videoMessage", "documentMessage"] as const) {
+  for (const mediaKey of ["imageMessage", "videoMessage", "documentMessage", "stickerMessage", "audioMessage"] as const) {
     const media = asRecord(unwrapped[mediaKey]);
     if (media) {
       const caption = typeof media.caption === "string" ? media.caption : "";
@@ -98,6 +196,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   if (!unwrapped) return null;
 
   const { text, contextInfo } = extractTextFromMessage(unwrapped);
+  const inboundMedia = extractMediaFromMessage(unwrapped);
 
   // Collect candidate identifiers for sender (supporting Baileys v7 alt fields + LID mappings)
   const rawPrimary = isGroup ? key?.participant : key?.remoteJid;
@@ -140,6 +239,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   const rawQuoted = unwrapMessageObject(asRecord(contextInfo?.quotedMessage));
   if (rawQuoted) {
     const quotedExtracted = extractTextFromMessage(rawQuoted);
+    const quotedMedia = extractMediaFromMessage(rawQuoted);
     const stanzaId = typeof contextInfo?.stanzaId === "string" ? contextInfo.stanzaId : null;
     const qParticipant =
       typeof contextInfo?.participant === "string" ? normalizeUserJid(contextInfo.participant) : null;
@@ -148,6 +248,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
       senderId: qParticipant,
       text: quotedExtracted.text,
       rawMessage: rawQuoted,
+      media: quotedMedia,
     };
   }
 
@@ -165,6 +266,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     isOwner,
     isWhitelisted,
     text: text.trim(),
+    media: inboundMedia,
     quoted,
     mentions,
     reply: (replyText: string) => params.responder.reply(chatId, replyText, params.msg),
@@ -173,5 +275,17 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
       params.responder.sendMedia
         ? params.responder.sendMedia(chatId, media, params.msg)
         : Promise.resolve(undefined),
+    downloadMedia: (target, maxBytes) => {
+      if (!params.responder.downloadMedia) {
+        return Promise.reject(new Error("Fitur unduh media masuk belum tersedia di responder."));
+      }
+      return params.responder.downloadMedia(target, maxBytes);
+    },
+    sendSoundSticker: (payload) => {
+      if (!params.responder.sendSoundSticker) {
+        return Promise.reject(new Error("Fitur Sound Sticker belum diaktifkan."));
+      }
+      return params.responder.sendSoundSticker(chatId, payload, params.msg);
+    },
   };
 }
