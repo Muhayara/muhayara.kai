@@ -25,9 +25,43 @@ export interface QuotedContext {
   readonly rawMessage: Record<string, unknown>;
 }
 
+export type OutboundMediaPayload =
+  | {
+      readonly kind: "image";
+      readonly filePath: string;
+      readonly caption?: string;
+      readonly mimetype?: string;
+    }
+  | {
+      readonly kind: "video";
+      readonly filePath: string;
+      readonly caption?: string;
+      readonly mimetype?: string;
+      readonly gifPlayback?: boolean;
+    }
+  | {
+      readonly kind: "audio";
+      readonly filePath: string;
+      readonly mimetype?: string;
+      readonly fileName?: string;
+      readonly ptt?: boolean;
+    }
+  | {
+      readonly kind: "document";
+      readonly filePath: string;
+      readonly fileName: string;
+      readonly mimetype: string;
+      readonly caption?: string;
+    };
+
 export interface MessageResponder {
   reply(chatId: string, text: string, quotedRaw?: RawInboundMessage): Promise<string | undefined>;
   react(chatId: string, key: RawMessageKey, emoji: string): Promise<void>;
+  sendMedia?(
+    chatId: string,
+    media: OutboundMediaPayload,
+    quotedRaw?: RawInboundMessage,
+  ): Promise<string | undefined>;
 }
 
 /**
@@ -49,6 +83,7 @@ export interface BotContext {
   readonly mentions: readonly string[];
   reply(text: string): Promise<string | undefined>;
   react(emoji: string): Promise<void>;
+  sendMedia(media: OutboundMediaPayload): Promise<string | undefined>;
 }
 
 export interface Command {

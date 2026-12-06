@@ -1,0 +1,263 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createDlCommand } from "../../src/commands/downloader/dl.js";
+import { createMystatsCommand } from "../../src/commands/downloader/mystats.js";
+import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
+import {
+  buildInstagramCdnCandidates,
+  parseInstagramPrimaryJson,
+} from "../../src/services/downloader/providers/ig.js";
+import { extractRedditPostItems } from "../../src/services/downloader/providers/reddit.js";
+import { extractFxTwitterMedia } from "../../src/services/downloader/providers/x.js";
+import type { DownloadOutcome, DownloadPlatform } from "../../src/services/downloader/types.js";
+import {
+  detectPlatformFromUrl,
+  extractUrlsFromText,
+  isAllowedPlatformUrl,
+  isPrivateOrReservedIp,
+} from "../../src/services/downloader/url-guard.js";
+import { BotDatabase } from "../../src/services/db/store.js";
+
+describe("Multi-Platform Downloader Guards & Parsers", () => {
+  it("validates official domains per platform and blocks SSRF / spoofed query URLs", () => {
+    expect(detectPlatformFromUrl("https://www.instagram.com/reel/ABC123/")).toBe("ig");
+    expect(detectPlatformFromUrl("https://youtu.be/dQw4w9WgXcQ")).toBe("yt");
+    expect(detectPlatformFromUrl("https://x.com/user/status/1234567890")).toBe("x");
+    expect(detectPlatformFromUrl("https://old.reddit.com/r/linux/comments/abc/title/")).toBe("reddit");
+
+    // Spoofed / SSRF attempts must be rejected
+    expect(detectPlatformFromUrl("https://evil.com/?url=https://instagram.com/p/123")).toBeNull();
+    expect(isAllowedPlatformUrl("file:///etc/passwd", "yt")).toBe(false);
+    expect(isAllowedPlatformUrl("https://user:pass@www.youtube.com/watch?v=123", "yt")).toBe(false);
+    expect(isAllowedPlatformUrl("http://127.0.0.1:8080/watch?v=123", "yt")).toBe(false);
+
+    expect(isPrivateOrReservedIp("127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("192.168.1.10")).toBe(true);
+    expect(isPrivateOrReservedIp("10.0.0.5")).toBe(true);
+    expect(isPrivateOrReservedIp("172.20.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("169.254.169.254")).toBe(true);
+    expect(isPrivateOrReservedIp("::1")).toBe(true);
+    expect(isPrivateOrReservedIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("1.1.1.1")).toBe(false);
+  });
+
+  it("extracts up to 5 clean URLs from message text", () => {
+    const urls = extractUrlsFromText(
+      "Cek ini https://x.com/a/status/1 dan https://youtu.be/abc123def45!",
+    );
+    expect(urls).toEqual(["https://x.com/a/status/1", "https://youtu.be/abc123def45"]);
+  });
+
+  it("builds Meta Anycast CDN fallback candidates preserving query signatures", () => {
+    const raw =
+      "https://instagram.fcgk18-1.fna.fbcdn.net/v/t51.2885-15/img.jpg?_nc_ht=instagram.fcgk18-1.fna.fbcdn.net&oh=deadbeef";
+    const candidates = buildInstagramCdnCandidates(raw);
+
+    expect(candidates[0]).toBe(raw);
+    expect(candidates).toContain(
+      "https://scontent.cdninstagram.com/v/t51.2885-15/img.jpg?_nc_ht=instagram.fcgk18-1.fna.fbcdn.net&oh=deadbeef",
+    );
+    expect(candidates).toContain(
+      "https://scontent.cdninstagram.com/v/t51.2885-15/img.jpg?_nc_ht=scontent.cdninstagram.com&oh=deadbeef",
+    );
+  });
+
+  it("parses Instagram carousel and X highest-bitrate video + animated GIFs", () => {
+    const igMedia = parseInstagramPrimaryJson({
+      status: true,
+      edge_sidecar_to_children: {
+        edges: [
+          { node: { is_video: true, video_url: "https://scontent.cdninstagram.com/vid.mp4" } },
+          {
+            node: {
+              is_video: false,
+              display_resources: [
+                { src: "https://scontent.cdninstagram.com/low.jpg" },
+                { src: "https://scontent.cdninstagram.com/high.jpg" },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    expect(igMedia).toEqual([
+      { url: "https://scontent.cdninstagram.com/vid.mp4", ext: ".mp4", kind: "video" },
+      { url: "https://scontent.cdninstagram.com/high.jpg", ext: ".jpg", kind: "image" },
+    ]);
+
+    const xMedia = extractFxTwitterMedia({
+      media: {
+        all: [
+          {
+            type: "video",
+            variants: [
+              { bitrate: 832000, url: "https://video.twimg.com/med.mp4" },
+              { bitrate: 2176000, url: "https://video.twimg.com/hd.mp4" },
+            ],
+          },
+          {
+            type: "animated_gif",
+            url: "https://video.twimg.com/tweet_video/anim.mp4",
+          },
+        ],
+      },
+    });
+    expect(xMedia).toEqual([
+      { url: "https://video.twimg.com/hd.mp4", ext: ".mp4", kind: "video", isGif: false },
+      { url: "https://video.twimg.com/tweet_video/anim.mp4", ext: ".mp4", kind: "video", isGif: true },
+    ]);
+  });
+
+  it("parses Reddit DASH video+audio and gallery items safely", () => {
+    const dashPost = extractRedditPostItems({
+      media: {
+        reddit_video: {
+          fallback_url: "https://v.redd.it/xyz123/DASH_720.mp4",
+          dash_url: "https://v.redd.it/xyz123/DASHPlaylist.mpd",
+          has_audio: true,
+        },
+      },
+    });
+    expect(dashPost.items).toEqual([
+      {
+        url: "https://v.redd.it/xyz123/DASH_720.mp4",
+        dashUrl: "https://v.redd.it/xyz123/DASHPlaylist.mpd",
+        ext: ".mp4",
+        kind: "video",
+      },
+    ]);
+
+    const galleryPost = extractRedditPostItems({
+      gallery_data: { items: [{ media_id: "img1" }] },
+      media_metadata: {
+        img1: { s: { u: "https://preview.redd.it/img1.jpg?width=1080&amp;auto=webp" } },
+      },
+    });
+    expect(galleryPost.items[0]?.url).toBe("https://preview.redd.it/img1.jpg?width=1080&auto=webp");
+  });
+});
+
+describe("Downloader Commands (.dl & .mystats) Integration", () => {
+  let db: BotDatabase;
+
+  beforeEach(() => {
+    db = new BotDatabase(":memory:");
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  function makeCtx(
+    replies: string[],
+    sentMedia: OutboundMediaPayload[],
+    onSendMedia?: (media: OutboundMediaPayload) => Promise<string | undefined>,
+  ): BotContext {
+    return {
+      raw: { key: { id: "m_dl", remoteJid: "6281234567890@s.whatsapp.net", fromMe: false } },
+      msgId: "m_dl",
+      chatId: "6281234567890@s.whatsapp.net",
+      senderId: "6281234567890@s.whatsapp.net",
+      senderPn: "6281234567890@s.whatsapp.net",
+      senderLid: null,
+      pushName: "Kai",
+      isGroup: false,
+      isOwner: true,
+      isWhitelisted: true,
+      text: ".dl https://x.com/user/status/999999",
+      quoted: null,
+      mentions: [],
+      reply: async (text) => {
+        replies.push(text);
+        return "r1";
+      },
+      react: async () => {},
+      sendMedia:
+        onSendMedia ??
+        (async (media) => {
+          sentMedia.push(media);
+          return "m1";
+        }),
+    };
+  }
+
+  it("streams downloaded media, cleans up temp directory in finally, and records stats for .mystats", async () => {
+    let cleanedUp = false;
+    const sentMedia: OutboundMediaPayload[] = [];
+    const replies: string[] = [];
+
+    const fakeService = {
+      async download(params: { userId: string; platform: DownloadPlatform; url: string }): Promise<DownloadOutcome> {
+        db.incrementDownloadStat(params.userId, params.platform);
+        return {
+          files: [
+            {
+              filePath: "/tmp/fake_x_1.mp4",
+              kind: "video",
+              sizeBytes: 12 * 1024 * 1024,
+              isGif: false,
+            },
+          ],
+          errors: [],
+          async cleanup() {
+            cleanedUp = true;
+          },
+        };
+      },
+    };
+
+    const dlCmd = createDlCommand(fakeService as never);
+    const mystatsCmd = createMystatsCommand(db);
+    const ctx = makeCtx(replies, sentMedia);
+
+    await dlCmd.run(ctx, ["https://x.com/user/status/999999"], "https://x.com/user/status/999999");
+
+    expect(sentMedia).toHaveLength(1);
+    expect(sentMedia[0]).toMatchObject({ kind: "video", filePath: "/tmp/fake_x_1.mp4" });
+    expect(cleanedUp).toBe(true);
+
+    await mystatsCmd.run(ctx, [], "");
+    expect(replies.at(-1)).toMatch(/Twitter\/X.*1x/i);
+  });
+
+  it("uploads videos > 50 MB directly to WhatsApp (inline up to 100 MB, document > 100 MB) without Gofile", async () => {
+    const sentMedia: OutboundMediaPayload[] = [];
+    const replies: string[] = [];
+
+    const fakeService = {
+      async download(): Promise<DownloadOutcome> {
+        return {
+          files: [
+            {
+              filePath: "/tmp/yt_75mb.mp4",
+              kind: "video",
+              sizeBytes: 75 * 1024 * 1024,
+              fileName: "Video75MB.mp4",
+            },
+            {
+              filePath: "/tmp/yt_130mb.mp4",
+              kind: "video",
+              sizeBytes: 130 * 1024 * 1024,
+              fileName: "Video130MB.mp4",
+            },
+          ],
+          errors: [],
+          async cleanup() {},
+        };
+      },
+    };
+
+    const dlCmd = createDlCommand(fakeService as never);
+    const ctx = makeCtx(replies, sentMedia);
+
+    await dlCmd.run(ctx, ["https://youtu.be/dQw4w9WgXcQ"], "https://youtu.be/dQw4w9WgXcQ");
+
+    expect(sentMedia).toHaveLength(2);
+    expect(sentMedia[0]).toMatchObject({ kind: "video", filePath: "/tmp/yt_75mb.mp4" });
+    expect(sentMedia[1]).toMatchObject({
+      kind: "document",
+      filePath: "/tmp/yt_130mb.mp4",
+      fileName: "Video130MB.mp4",
+      mimetype: "video/mp4",
+    });
+  });
+});

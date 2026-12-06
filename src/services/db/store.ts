@@ -19,6 +19,12 @@ export interface CommandStatRow {
   readonly lastUsedAt: number;
 }
 
+export interface DownloadStatRow {
+  readonly platform: string;
+  readonly count: number;
+  readonly lastUsedAt: number;
+}
+
 const UNSAFE_ANDROID_FUSE_PREFIXES = ["/sdcard", "/storage/emulated", "/mnt/sdcard"];
 
 export class BotDatabase {
@@ -77,6 +83,14 @@ export class BotDatabase {
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS download_stats (
+        user_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        count INTEGER NOT NULL DEFAULT 0,
+        last_used_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, platform)
       );
     `);
   }
@@ -231,6 +245,37 @@ export class BotDatabase {
          FROM command_stats ORDER BY count DESC, command ASC`,
       )
       .all() as unknown as CommandStatRow[];
+  }
+
+  public countJidMappings(): number {
+    const row = this.sqlite
+      .prepare(`SELECT COUNT(*) AS total FROM jid_mappings`)
+      .get() as { total?: number | bigint } | undefined;
+    return Number(row?.total ?? 0);
+  }
+
+  public incrementDownloadStat(userId: string, platform: string): void {
+    const now = Date.now();
+    this.sqlite
+      .prepare(
+        `INSERT INTO download_stats (user_id, platform, count, last_used_at)
+         VALUES (?, ?, 1, ?)
+         ON CONFLICT(user_id, platform) DO UPDATE SET
+           count = download_stats.count + 1,
+           last_used_at = excluded.last_used_at`,
+      )
+      .run(userId, platform, now);
+  }
+
+  public getUserDownloadStats(userId: string): DownloadStatRow[] {
+    return this.sqlite
+      .prepare(
+        `SELECT platform, count, last_used_at AS lastUsedAt
+         FROM download_stats
+         WHERE user_id = ?
+         ORDER BY count DESC, platform ASC`,
+      )
+      .all(userId) as unknown as DownloadStatRow[];
   }
 
   public checkpointAndClose(): void {

@@ -1,0 +1,38 @@
+export type DownloadPlatform = "ig" | "yt" | "x" | "reddit";
+
+export const PLATFORM_LABELS: Record<DownloadPlatform, string> = {
+  ig: "Instagram",
+  yt: "YouTube",
+  x: "Twitter/X",
+  reddit: "Reddit",
+};
+
+export interface DownloadedMediaFile {
+  readonly filePath: string;
+  readonly kind: "image" | "video" | "audio";
+  readonly sizeBytes?: number;
+  readonly isGif?: boolean;
+  readonly fileName?: string;
+  readonly title?: string;
+}
+
+export interface DownloadOutcome {
+  readonly files: readonly DownloadedMediaFile[];
+  readonly errors: readonly string[];
+  cleanup(): Promise<void>;
+}
+
+export interface YoutubeQualityOption {
+  readonly key: string; // "360" | "480" | "720" | "1080" | "audio"
+  readonly label: string; // "720p" | "Audio MP3"
+  readonly estimatedBytes: number | null;
+}
+
+export interface YoutubeVideoInfo {
+  readonly id: string;
+  readonly url: string;
+  readonly title: string;
+  readonly uploader: string;
+  readonly durationSec: number;
+  readonly options: readonly YoutubeQualityOption[];
+}

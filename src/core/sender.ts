@@ -1,9 +1,14 @@
-import type { proto, WASocket, WAMessage } from "@whiskeysockets/baileys";
+import type { AnyMessageContent, proto, WAMessage, WASocket } from "@whiskeysockets/baileys";
 import { LRUCache } from "lru-cache";
 import PQueue from "p-queue";
 import type { Logger } from "pino";
 import type { IntakeFilter } from "./intake.js";
-import type { MessageResponder, RawInboundMessage, RawMessageKey } from "./types.js";
+import type {
+  MessageResponder,
+  OutboundMediaPayload,
+  RawInboundMessage,
+  RawMessageKey,
+} from "./types.js";
 
 const MAX_TEXT_CHUNK = 3_800;
 
@@ -36,11 +41,49 @@ export function splitLongText(text: string, maxLen: number = MAX_TEXT_CHUNK): st
   return chunks;
 }
 
+function toBaileysMediaContent(media: OutboundMediaPayload): AnyMessageContent {
+  switch (media.kind) {
+    case "image":
+      return {
+        image: { url: media.filePath },
+        ...(media.caption ? { caption: media.caption } : {}),
+        ...(media.mimetype ? { mimetype: media.mimetype } : {}),
+      };
+    case "video":
+      return {
+        video: { url: media.filePath },
+        mimetype: media.mimetype ?? "video/mp4",
+        ...(media.caption ? { caption: media.caption } : {}),
+        ...(media.gifPlayback ? { gifPlayback: true } : {}),
+      };
+    case "audio":
+      return {
+        audio: { url: media.filePath },
+        mimetype: media.mimetype ?? "audio/mpeg",
+        ptt: Boolean(media.ptt),
+        ...(media.fileName ? { fileName: media.fileName } : {}),
+      };
+    case "document":
+      return {
+        document: { url: media.filePath },
+        fileName: media.fileName,
+        mimetype: media.mimetype,
+        ...(media.caption ? { caption: media.caption } : {}),
+      };
+  }
+}
+
 export class Sender implements MessageResponder {
   private readonly textQueue = new PQueue({
     concurrency: 1,
     interval: 1_000,
     intervalCap: 3,
+  });
+
+  private readonly mediaQueue = new PQueue({
+    concurrency: 1,
+    interval: 1_500,
+    intervalCap: 2,
   });
 
   private readonly sentProtoCache = new LRUCache<string, proto.IMessage>({
@@ -108,6 +151,39 @@ export class Sender implements MessageResponder {
     return lastSentId;
   }
 
+  public async sendMedia(
+    chatId: string,
+    media: OutboundMediaPayload,
+    quotedRaw?: RawInboundMessage,
+  ): Promise<string | undefined> {
+    const sentId = await this.mediaQueue.add(async () => {
+      const sock = this.getSocket();
+      if (!sock) {
+        this.logger.warn({ chatId, kind: media.kind }, "Tidak dapat mengirim media: socket belum aktif.");
+        return undefined;
+      }
+
+      await sleep(randomJitter(200, 500));
+      const content = toBaileysMediaContent(media);
+      const sent = await sock.sendMessage(
+        chatId,
+        content,
+        quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : undefined,
+      );
+
+      const id = sent?.key?.id ?? undefined;
+      if (id) {
+        this.intake.markBotSent(id);
+        if (sent?.message) {
+          this.sentProtoCache.set(id, sent.message);
+        }
+      }
+      return id;
+    });
+
+    return typeof sentId === "string" ? sentId : undefined;
+  }
+
   public async react(chatId: string, key: RawMessageKey, emoji: string): Promise<void> {
     await this.textQueue.add(async () => {
       const sock = this.getSocket();
@@ -131,7 +207,7 @@ export class Sender implements MessageResponder {
 
   public async drain(timeoutMs: number = 8_000): Promise<void> {
     await Promise.race([
-      this.textQueue.onIdle(),
+      Promise.all([this.textQueue.onIdle(), this.mediaQueue.onIdle()]),
       sleep(timeoutMs),
     ]);
   }

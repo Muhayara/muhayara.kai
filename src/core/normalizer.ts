@@ -169,5 +169,9 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     mentions,
     reply: (replyText: string) => params.responder.reply(chatId, replyText, params.msg),
     react: (emoji: string) => params.responder.react(chatId, key ?? { id: msgId, remoteJid: chatId }, emoji),
+    sendMedia: (media) =>
+      params.responder.sendMedia
+        ? params.responder.sendMedia(chatId, media, params.msg)
+        : Promise.resolve(undefined),
   };
 }

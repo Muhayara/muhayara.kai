@@ -1,0 +1,149 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { BotContext } from "../../core/types.js";
+import type { DownloaderService } from "../../services/downloader/downloader-service.js";
+import {
+  PLATFORM_LABELS,
+  type DownloadedMediaFile,
+  type DownloadPlatform,
+} from "../../services/downloader/types.js";
+import { extractUrlsFromText } from "../../services/downloader/url-guard.js";
+
+export const DIRECT_DOCUMENT_THRESHOLD_BYTES = 100 * 1024 * 1024;
+const INLINE_FALLBACK_RETRY_THRESHOLD_BYTES = 50 * 1024 * 1024;
+
+export function extractTargetUrls(ctx: BotContext, rawArgs: string): string[] {
+  const fromArgs = extractUrlsFromText(rawArgs);
+  if (fromArgs.length > 0) return fromArgs;
+  if (ctx.quoted?.text) {
+    return extractUrlsFromText(ctx.quoted.text);
+  }
+  return [];
+}
+
+function inferMimeType(filePath: string, kind: "image" | "video" | "audio"): string {
+  const lower = filePath.toLowerCase();
+  if (kind === "audio") {
+    if (lower.endsWith(".m4a")) return "audio/mp4";
+    if (lower.endsWith(".ogg") || lower.endsWith(".opus")) return "audio/ogg; codecs=opus";
+    return "audio/mpeg";
+  }
+  if (kind === "video") {
+    return "video/mp4";
+  }
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".gif")) return "image/gif";
+  return "image/jpeg";
+}
+
+function resolveFileSizeBytes(file: DownloadedMediaFile): number {
+  if (typeof file.sizeBytes === "number" && file.sizeBytes >= 0) {
+    return file.sizeBytes;
+  }
+  try {
+    return fs.existsSync(file.filePath) ? fs.statSync(file.filePath).size : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function sendSingleDownloadedFile(
+  ctx: BotContext,
+  file: DownloadedMediaFile,
+): Promise<void> {
+  const mimetype = inferMimeType(file.filePath, file.kind);
+  const fileName = file.fileName ?? path.basename(file.filePath);
+  const sizeBytes = resolveFileSizeBytes(file);
+
+  if (file.kind === "image") {
+    await ctx.sendMedia({
+      kind: "image",
+      filePath: file.filePath,
+      mimetype,
+    });
+    return;
+  }
+
+  // Video/audio > 100 MB langsung dikirim sebagai Dokumen WA (mendukung hingga 2 GB tanpa Gofile)
+  if (sizeBytes > DIRECT_DOCUMENT_THRESHOLD_BYTES) {
+    await ctx.sendMedia({
+      kind: "document",
+      filePath: file.filePath,
+      fileName,
+      mimetype,
+    });
+    return;
+  }
+
+  try {
+    if (file.kind === "audio") {
+      await ctx.sendMedia({
+        kind: "audio",
+        filePath: file.filePath,
+        mimetype,
+        fileName,
+        ptt: false,
+      });
+    } else {
+      await ctx.sendMedia({
+        kind: "video",
+        filePath: file.filePath,
+        mimetype,
+        gifPlayback: Boolean(file.isGif),
+      });
+    }
+  } catch (err) {
+    // Jika video/audio 50-100 MB ditolak sebagai inline player oleh server WA, kirim ulang sbg Dokumen WA
+    if (sizeBytes > INLINE_FALLBACK_RETRY_THRESHOLD_BYTES) {
+      await ctx.sendMedia({
+        kind: "document",
+        filePath: file.filePath,
+        fileName,
+        mimetype,
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function runAndDeliverDownload(params: {
+  readonly ctx: BotContext;
+  readonly downloader: DownloaderService;
+  readonly platform: DownloadPlatform;
+  readonly url: string;
+  readonly quality?: string;
+}): Promise<void> {
+  const { ctx, downloader, platform, url, quality } = params;
+  const label = PLATFORM_LABELS[platform];
+
+  await ctx.react("⏳").catch(() => {});
+
+  const outcome = await downloader.download({
+    userId: ctx.senderId,
+    platform,
+    url,
+    quality,
+  });
+
+  try {
+    if (outcome.files.length === 0) {
+      await ctx.react("❌").catch(() => {});
+      const errDetail = outcome.errors[0] ?? `Gagal mengunduh media dari ${label}.`;
+      await ctx.reply(`❌ *${label}:* ${errDetail}`);
+      return;
+    }
+
+    for (const file of outcome.files) {
+      await sendSingleDownloadedFile(ctx, file);
+    }
+
+    if (outcome.errors.length > 0) {
+      await ctx.reply(`ℹ️ Catatan sebagian media: ${outcome.errors.join(" | ")}`);
+    }
+
+    await ctx.react("✅").catch(() => {});
+  } finally {
+    await outcome.cleanup();
+  }
+}

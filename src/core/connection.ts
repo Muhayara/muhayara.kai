@@ -85,6 +85,8 @@ export class ConnectionManager {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectInFlight = false;
   private retryAttempt = 0;
+  private totalReconnects = 0;
+  private isConnected = false;
   private socketGeneration = 0;
   private stopping = false;
 
@@ -118,6 +120,18 @@ export class ConnectionManager {
 
   public getActiveSocket(): WASocket | null {
     return this.activeSocket;
+  }
+
+  public getConnectionStatus(): {
+    readonly connected: boolean;
+    readonly botUserJid: string | null;
+    readonly reconnectCount: number;
+  } {
+    return {
+      connected: this.isConnected,
+      botUserJid: this.activeSocket?.user?.id ?? null,
+      reconnectCount: this.totalReconnects,
+    };
   }
 
   public async resolveLidForPn(pnJid: string): Promise<string | null> {
@@ -379,6 +393,7 @@ export class ConnectionManager {
           }
 
           if (connection === "open") {
+            this.isConnected = true;
             this.retryAttempt = 0;
             const meJid = sock.user?.id ?? "unknown";
             const meLid = (sock.user as { lid?: string } | undefined)?.lid ?? null;
@@ -399,6 +414,7 @@ export class ConnectionManager {
           }
 
           if (connection === "close") {
+            this.isConnected = false;
             const statusCode = extractDisconnectStatusCode(lastDisconnect?.error);
 
             if (statusCode === DisconnectReason.loggedOut) {
@@ -484,6 +500,7 @@ export class ConnectionManager {
 
   private scheduleReconnect(delayMs: number): void {
     if (this.stopping) return;
+    this.totalReconnects += 1;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
     }

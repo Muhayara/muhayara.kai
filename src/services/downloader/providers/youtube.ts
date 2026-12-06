@@ -1,0 +1,298 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Logger } from "pino";
+import type {
+  DownloadedMediaFile,
+  YoutubeQualityOption,
+  YoutubeVideoInfo,
+} from "../types.js";
+import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
+
+const MAX_DURATION_SEC = 3 * 3600; // 3 hours max (aligned with muhayara_kai_bot)
+const QUALITY_TARGETS = [360, 480, 720, 1080] as const;
+const MP3_KBPS = 192;
+const FALLBACK_PLAYER_CLIENTS = "youtube:player_client=web_safari,web_embedded,tv,ios,mweb";
+
+interface YtFormatRaw {
+  readonly width?: number | null;
+  readonly height?: number | null;
+  readonly vcodec?: string | null;
+  readonly acodec?: string | null;
+  readonly ext?: string | null;
+  readonly filesize?: number | null;
+  readonly filesize_approx?: number | null;
+  readonly tbr?: number | null;
+  readonly abr?: number | null;
+}
+
+interface YtInfoRaw {
+  readonly id?: string;
+  readonly title?: string;
+  readonly uploader?: string;
+  readonly channel?: string;
+  readonly duration?: number;
+  readonly is_live?: boolean;
+  readonly live_status?: string;
+  readonly formats?: readonly YtFormatRaw[];
+}
+
+function shortEdgeRes(fmt: YtFormatRaw): number {
+  const w = fmt.width ?? 0;
+  const h = fmt.height ?? 0;
+  return w > 0 && h > 0 ? Math.min(w, h) : h;
+}
+
+function estimateFormatBytes(fmt: YtFormatRaw | undefined, durationSec: number): number | null {
+  if (!fmt) return null;
+  const exact = fmt.filesize ?? fmt.filesize_approx;
+  if (typeof exact === "number" && exact > 0) return Math.round(exact);
+  if (typeof fmt.tbr === "number" && fmt.tbr > 0 && durationSec > 0) {
+    return Math.round(((fmt.tbr * 1000) / 8) * durationSec);
+  }
+  return null;
+}
+
+export function friendlyYoutubeError(stderrOrMsg: string): string {
+  const lower = stderrOrMsg.toLowerCase();
+  if (lower.includes("yt-dlp` belum terpasang")) return stderrOrMsg;
+  if (lower.includes("403")) return "YouTube menolak permintaan (HTTP 403). Coba lagi beberapa saat.";
+  if (lower.includes("private")) return "Video YouTube ini bersifat Private.";
+  if (lower.includes("sign in") || lower.includes("age-restricted") || lower.includes("confirm your age")) {
+    return "Video dibatasi umur / butuh login (taruh youtube_cookies.txt di data/cookies/).";
+  }
+  if (lower.includes("unavailable") || lower.includes("removed")) {
+    return "Video tidak tersedia atau sudah dihapus.";
+  }
+  if (lower.includes("max-filesize") || lower.includes("larger than max-filesize")) {
+    return "Ukuran file melebihi batas MAX_MEDIA_MB yang dikonfigurasi.";
+  }
+  return "Gagal memproses video YouTube.";
+}
+
+function getCookieArgs(cookiesDir: string): string[] {
+  const cookiePath = path.resolve(cookiesDir, "youtube_cookies.txt");
+  return fs.existsSync(cookiePath) ? ["--cookies", cookiePath] : [];
+}
+
+export async function analyzeYoutubeVideo(params: {
+  readonly url: string;
+  readonly cookiesDir: string;
+}): Promise<YoutubeVideoInfo> {
+  const cookieArgs = getCookieArgs(params.cookiesDir);
+  let rawJson = "";
+  let lastErr = "";
+
+  for (const useFallback of [false, true]) {
+    const args = ["--no-playlist", "--dump-single-json", "--skip-download", ...cookieArgs];
+    if (useFallback) {
+      args.push("--extractor-args", FALLBACK_PLAYER_CLIENTS);
+    }
+    args.push("--", params.url);
+
+    const res = await runYtDlp(args, 45_000);
+    if (res.code === 0 && res.stdout.trim().startsWith("{")) {
+      rawJson = res.stdout;
+      break;
+    }
+    lastErr = res.stderr || "extract failed";
+    if (!useFallback && lastErr.includes("403")) {
+      continue;
+    }
+    break;
+  }
+
+  if (!rawJson) {
+    throw new Error(friendlyYoutubeError(lastErr));
+  }
+
+  const info = JSON.parse(rawJson) as YtInfoRaw;
+  if (info.is_live || info.live_status === "is_live" || info.live_status === "is_upcoming") {
+    throw new Error("Live stream atau premiere yang belum dimulai tidak didukung.");
+  }
+
+  const durationSec = Math.round(info.duration ?? 0);
+  if (durationSec > MAX_DURATION_SEC) {
+    throw new Error("Video terlalu panjang (maksimal 3 jam).");
+  }
+
+  const formats = info.formats ?? [];
+  const videoFormats = formats.filter((f) => f.vcodec && f.vcodec !== "none" && shortEdgeRes(f) > 0);
+  const audioFormats = formats.filter((f) => f.vcodec === "none" && f.acodec && f.acodec !== "none");
+
+  const bestAudio = [...audioFormats].sort(
+    (a, b) => Number(b.ext === "m4a") - Number(a.ext === "m4a") || (b.abr ?? b.tbr ?? 0) - (a.abr ?? a.tbr ?? 0),
+  )[0];
+  const audioSize = estimateFormatBytes(bestAudio, durationSec);
+
+  const maxRes = videoFormats.reduce((acc, f) => Math.max(acc, shortEdgeRes(f)), 0);
+  const targets = QUALITY_TARGETS.filter((t) => t <= maxRes);
+  if (targets.length === 0 && maxRes > 0) {
+    targets.push(360);
+  }
+
+  const options: YoutubeQualityOption[] = [];
+  for (const t of targets) {
+    const candidates = videoFormats
+      .filter((f) => shortEdgeRes(f) <= t)
+      .sort(
+        (a, b) =>
+          shortEdgeRes(b) - shortEdgeRes(a) ||
+          Number((b.vcodec ?? "").startsWith("avc")) - Number((a.vcodec ?? "").startsWith("avc")) ||
+          (b.tbr ?? 0) - (a.tbr ?? 0),
+      );
+    const vSize = estimateFormatBytes(candidates[0], durationSec);
+    options.push({
+      key: String(t),
+      label: `${t}p`,
+      estimatedBytes: vSize !== null ? vSize + (audioSize ?? 0) : null,
+    });
+  }
+
+  const hasFfmpeg = hasSystemBinary("ffmpeg");
+  options.push({
+    key: "audio",
+    label: hasFfmpeg ? "Audio MP3" : "Audio M4A",
+    estimatedBytes:
+      hasFfmpeg && durationSec > 0
+        ? Math.round(((MP3_KBPS * 1000) / 8) * durationSec)
+        : audioSize,
+  });
+
+  return {
+    id: info.id ?? "yt",
+    url: params.url,
+    title: info.title ?? "YouTube Video",
+    uploader: info.uploader ?? info.channel ?? "-",
+    durationSec,
+    options,
+  };
+}
+
+export function normalizeYoutubeQualityArg(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const clean = raw.trim().toLowerCase().replace(/p$/i, "");
+  if (clean === "mp3" || clean === "audio" || clean === "m4a") return "audio";
+  if (["360", "480", "720", "1080"].includes(clean)) return clean;
+  return null;
+}
+
+export async function downloadYoutubeMedia(params: {
+  readonly url: string;
+  readonly quality: string; // "360" | "480" | "720" | "1080" | "audio"
+  readonly jobDir: string;
+  readonly maxWhatsappBytes: number;
+  readonly cookiesDir: string;
+  readonly logger?: Logger;
+}): Promise<{
+  files: DownloadedMediaFile[];
+  errors: string[];
+}> {
+  const cookieArgs = getCookieArgs(params.cookiesDir);
+  const hasFfmpeg = hasSystemBinary("ffmpeg");
+  const isAudio = params.quality === "audio";
+  let lastErr = "";
+
+  for (const useFallback of [false, true]) {
+    // Bersihkan sisa percobaan sebelumnya di jobDir
+    for (const existing of fs.readdirSync(params.jobDir)) {
+      fs.rmSync(path.join(params.jobDir, existing), { recursive: true, force: true });
+    }
+
+    const outTpl = path.join(params.jobDir, "%(title).60B_%(id)s.%(ext)s");
+    const args: string[] = [
+      "--no-playlist",
+      "--restrict-filenames",
+      "--max-filesize",
+      String(params.maxWhatsappBytes),
+      "--match-filter",
+      `!is_live & duration <= ${MAX_DURATION_SEC}`,
+      ...cookieArgs,
+      "-o",
+      outTpl,
+    ];
+
+    if (useFallback) {
+      args.push("--extractor-args", FALLBACK_PLAYER_CLIENTS);
+    }
+
+    if (isAudio) {
+      if (hasFfmpeg) {
+        args.push(
+          "-f",
+          "ba/b",
+          "-x",
+          "--audio-format",
+          "mp3",
+          "--audio-quality",
+          `${MP3_KBPS}K`,
+          "--embed-metadata",
+        );
+      } else {
+        args.push("-f", "ba[ext=m4a]/ba");
+      }
+    } else {
+      args.push("-S", `res:${params.quality},vcodec:h264,acodec:aac,ext:mp4:m4a`);
+      if (useFallback || !hasFfmpeg) {
+        args.push("-f", "b");
+      } else {
+        args.push("-f", "bv*+ba/b", "--merge-output-format", "mp4");
+      }
+    }
+
+    args.push("--", params.url);
+
+    try {
+      const res = await runYtDlp(args, 360_000);
+      const files = listDownloadedFiles(params.jobDir);
+      if (res.code === 0 && files.length > 0) {
+        // Ambil file hasil utama (terbesar jika ada file pendamping)
+        const sortedBySize = [...files].sort(
+          (a, b) => fs.statSync(b).size - fs.statSync(a).size,
+        );
+        const primary = sortedBySize[0];
+        if (!primary) break;
+
+        const sizeBytes = fs.statSync(primary).size;
+        if (sizeBytes > params.maxWhatsappBytes) {
+          fs.rmSync(primary, { force: true });
+          const limitMb = Math.round(params.maxWhatsappBytes / (1024 * 1024));
+          return {
+            files: [],
+            errors: [
+              `Ukuran file (${(sizeBytes / (1024 * 1024)).toFixed(1)} MB) melebihi batas MAX_MEDIA_MB (${limitMb} MB). Naikkan MAX_MEDIA_MB di .env atau pilih resolusi lebih rendah.`,
+            ],
+          };
+        }
+
+        const cleanDisplayName = path
+          .basename(primary)
+          .replace(/_[A-Za-z0-9_-]{11}(\.\w+)$/, "$1");
+        return {
+          files: [
+            {
+              filePath: primary,
+              kind: isAudio ? "audio" : "video",
+              sizeBytes,
+              fileName: cleanDisplayName,
+            },
+          ],
+          errors: [],
+        };
+      }
+
+      lastErr = res.stderr || "yt-dlp gagal";
+      if (!useFallback && (lastErr.includes("403") || lastErr.toLowerCase().includes("unavailable"))) {
+        continue;
+      }
+      break;
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+      break;
+    }
+  }
+
+  return {
+    files: [],
+    errors: [friendlyYoutubeError(lastErr)],
+  };
+}

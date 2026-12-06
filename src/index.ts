@@ -1,5 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createDlCommand } from "./commands/downloader/dl.js";
+import { createIgCommand } from "./commands/downloader/ig.js";
+import { createMystatsCommand } from "./commands/downloader/mystats.js";
+import { createRedditCommand } from "./commands/downloader/reddit.js";
+import { createXCommand } from "./commands/downloader/x.js";
+import { createYtCommand } from "./commands/downloader/yt.js";
+import { createYtaCommand } from "./commands/downloader/yta.js";
 import { createHelpCommand } from "./commands/general/help.js";
 import { createInfoCommand } from "./commands/general/info.js";
 import { pingCommand } from "./commands/general/ping.js";
@@ -12,6 +19,7 @@ import { CommandRegistry } from "./core/registry.js";
 import { CommandRouter } from "./core/router.js";
 import { Sender } from "./core/sender.js";
 import { BotDatabase } from "./services/db/store.js";
+import { DownloaderService } from "./services/downloader/downloader-service.js";
 import { createLogger } from "./utils/logger.js";
 
 function resetTempDir(baseDir: string): void {
@@ -27,6 +35,7 @@ async function main(): Promise<void> {
 
   const dataRoot = path.dirname(path.resolve(env.dbPath));
   resetTempDir(dataRoot);
+  fs.mkdirSync(path.resolve(env.cookiesDir), { recursive: true });
 
   const store = new BotDatabase(env.dbPath, logger);
   const intake = new IntakeFilter({
@@ -56,23 +65,42 @@ async function main(): Promise<void> {
     (getSocket) => new Sender(getSocket, intake, logger),
   );
 
-  // Register Slice 1 DM-focused commands
+  const downloader = new DownloaderService(env, store, logger);
+  const defaultPrefix = env.prefixes[0] ?? ".";
+
+  // General & Owner Commands
   registry.register(pingCommand);
   registry.register(
     createInfoCommand({
       botName: env.botName,
+      prefixes: env.prefixes,
       dmOnly: env.dmOnly,
       accessMode: env.accessMode,
+      ownersCount: env.ownerNumbers.length,
       startedAtMs,
+      registry,
+      store,
+      getConnectionStatus: () => connection.getConnectionStatus(),
     }),
   );
   registry.register(
     createWhitelistCommand(store, (pnJid) => connection.resolveLidForPn(pnJid)),
   );
+
+  // Multi-Platform Downloader Commands (ported & hardened from muhayara_kai_bot)
+  registry.register(createDlCommand(downloader));
+  registry.register(createIgCommand(downloader));
+  registry.register(createYtCommand(downloader, defaultPrefix));
+  registry.register(createYtaCommand(downloader));
+  registry.register(createXCommand(downloader));
+  registry.register(createRedditCommand(downloader));
+  registry.register(createMystatsCommand(store));
+
+  // Help Command (registered last so all commands appear in menu)
   registry.register(
     createHelpCommand(registry, {
       botName: env.botName,
-      defaultPrefix: env.prefixes[0] ?? "!",
+      defaultPrefix,
     }),
   );
 
@@ -83,7 +111,7 @@ async function main(): Promise<void> {
 
     logger.info({ signal }, "Menerima sinyal berhenti, menutup koneksi dan menyimpan WAL SQLite...");
     try {
-      await connection.sender.drain(5_000);
+      await connection.sender.drain(8_000);
       await connection.stop();
       store.checkpointAndClose();
       logger.info("Shutdown bersih selesai.");
@@ -104,8 +132,9 @@ async function main(): Promise<void> {
       accessMode: env.accessMode,
       prefixes: env.prefixes,
       ownersCount: env.ownerNumbers.length,
+      commandsCount: registry.listAll().length,
     },
-    "🚀 Memulai bot WhatsApp (Slice 1: Personal Chat / DM Only)...",
+    "🚀 Memulai bot WhatsApp (Personal Chat + Multi-Platform Downloader)...",
   );
 
   await connection.start();

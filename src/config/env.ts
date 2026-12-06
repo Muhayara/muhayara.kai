@@ -18,6 +18,12 @@ export interface AppEnv {
   readonly logLevel: LogLevel;
   readonly dbPath: string;
   readonly authDir: string;
+  readonly cookiesDir: string;
+  readonly rapidApiKey: string;
+  readonly redditProxyUrl: string;
+  readonly redditProxySecret: string;
+  readonly maxMediaMb: number;
+  readonly downloadConcurrency: number;
 }
 
 const RawEnvSchema = z.object({
@@ -34,6 +40,12 @@ const RawEnvSchema = z.object({
   LOG_LEVEL: LogLevelSchema.default("info"),
   DB_PATH: z.string().trim().min(1).default("./data/bot.db"),
   AUTH_DIR: z.string().trim().min(1).default("./data/auth"),
+  COOKIES_DIR: z.string().trim().min(1).default("./data/cookies"),
+  RAPIDAPI_KEY: z.string().optional().default(""),
+  REDDIT_PROXY_URL: z.string().optional().default(""),
+  REDDIT_PROXY_SECRET: z.string().optional().default(""),
+  MAX_MEDIA_MB: z.coerce.number().int().min(5).max(2000).default(200),
+  DOWNLOAD_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
 });
 
 function parsePhoneList(raw: string): string[] {
@@ -93,5 +105,11 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     logLevel: data.LOG_LEVEL,
     dbPath: data.DB_PATH,
     authDir: data.AUTH_DIR,
+    cookiesDir: data.COOKIES_DIR,
+    rapidApiKey: data.RAPIDAPI_KEY.trim(),
+    redditProxyUrl: data.REDDIT_PROXY_URL.trim(),
+    redditProxySecret: data.REDDIT_PROXY_SECRET.trim(),
+    maxMediaMb: data.MAX_MEDIA_MB,
+    downloadConcurrency: data.DOWNLOAD_CONCURRENCY,
   };
 }

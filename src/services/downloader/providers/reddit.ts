@@ -1,0 +1,372 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Logger } from "pino";
+import type { DownloadedMediaFile } from "../types.js";
+import {
+  DEFAULT_HTTP_HEADERS,
+  FileTooLargeError,
+  hostnameMatches,
+  safeFetchFollowingRedirects,
+  streamHttpDownload,
+} from "../url-guard.js";
+import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
+
+const REDDIT_HOSTS = ["reddit.com", "redd.it"] as const;
+const EXTERNAL_MEDIA_DOMAINS = [
+  "redgifs.com",
+  "imgur.com",
+  "giphy.com",
+  "tenor.com",
+  "v.redd.it",
+  "streamable.com",
+] as const;
+
+export interface ExtractedRedditItem {
+  readonly url: string;
+  readonly dashUrl: string | null;
+  readonly ext: string;
+  readonly kind: "video" | "image";
+  readonly isGif?: boolean;
+}
+
+function asObj(val: unknown): Record<string, unknown> | null {
+  return typeof val === "object" && val !== null ? (val as Record<string, unknown>) : null;
+}
+
+export function extractRedditPostItems(rawPostData: unknown): {
+  items: ExtractedRedditItem[];
+  externalUrl: string | null;
+} {
+  const postData = asObj(rawPostData);
+  if (!postData) return { items: [], externalUrl: null };
+
+  const items: ExtractedRedditItem[] = [];
+
+  // 1. v.redd.it video
+  const media = asObj(postData.media);
+  const redditVideo = asObj(media?.reddit_video);
+  const fallbackUrl =
+    typeof redditVideo?.fallback_url === "string" ? redditVideo.fallback_url : null;
+  if (fallbackUrl) {
+    const dashUrl =
+      redditVideo?.has_audio && typeof redditVideo.dash_url === "string"
+        ? redditVideo.dash_url
+        : null;
+    return {
+      items: [{ url: fallbackUrl, dashUrl, ext: ".mp4", kind: "video" }],
+      externalUrl: null,
+    };
+  }
+
+  // 2. Reddit Gallery
+  const galleryData = asObj(postData.gallery_data);
+  const mediaMetadata = asObj(postData.media_metadata);
+  if (galleryData && mediaMetadata && Array.isArray(galleryData.items)) {
+    for (const rawGalleryItem of galleryData.items) {
+      const gItem = asObj(rawGalleryItem);
+      const mediaId = typeof gItem?.media_id === "string" ? gItem.media_id : "";
+      const meta = mediaId ? asObj(mediaMetadata[mediaId]) : null;
+      const source = asObj(meta?.s);
+      if (!source) continue;
+
+      const gifUrl =
+        typeof source.gif === "string" ? source.gif.replaceAll("&amp;", "&") : "";
+      if (gifUrl) {
+        items.push({ url: gifUrl, dashUrl: null, ext: ".gif", kind: "image", isGif: true });
+        continue;
+      }
+
+      const mp4Url =
+        typeof source.mp4 === "string" ? source.mp4.replaceAll("&amp;", "&") : "";
+      if (mp4Url) {
+        items.push({ url: mp4Url, dashUrl: null, ext: ".mp4", kind: "video", isGif: true });
+        continue;
+      }
+
+      const imgUrl = typeof source.u === "string" ? source.u.replaceAll("&amp;", "&") : "";
+      if (imgUrl) {
+        const ext = imgUrl.includes(".png") ? ".png" : ".jpg";
+        items.push({ url: imgUrl, dashUrl: null, ext, kind: "image" });
+      }
+    }
+  }
+
+  // 3. Direct image / GIF
+  if (items.length === 0 && typeof postData.url === "string") {
+    const directUrl = postData.url;
+    const directMatch = /\.(jpg|jpeg|png|gif|mp4)(\?|$)/i.exec(directUrl);
+    if (directMatch?.[1]) {
+      const ext = `.${directMatch[1].toLowerCase()}`;
+      items.push({
+        url: directUrl,
+        dashUrl: null,
+        ext,
+        kind: ext === ".mp4" ? "video" : "image",
+        isGif: ext === ".gif",
+      });
+    } else if (hostnameMatches(directUrl, EXTERNAL_MEDIA_DOMAINS)) {
+      return { items: [], externalUrl: directUrl };
+    }
+  }
+
+  return { items, externalUrl: null };
+}
+
+function loadRedditCookieHeader(cookiesDir: string): string | null {
+  const cookieFile = path.resolve(cookiesDir, "reddit_cookies.json");
+  if (!fs.existsSync(cookieFile)) return null;
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(cookieFile, "utf8"));
+    if (!Array.isArray(parsed)) return null;
+    const pairs: string[] = [];
+    for (const item of parsed) {
+      const rec = asObj(item);
+      if (typeof rec?.name === "string" && typeof rec?.value === "string") {
+        pairs.push(`${rec.name}=${rec.value}`);
+      }
+    }
+    return pairs.length > 0 ? pairs.join("; ") : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchRedditListingJson(params: {
+  readonly cleanUrl: string;
+  readonly cookiesDir: string;
+  readonly proxyUrl: string;
+  readonly proxySecret: string;
+}): Promise<unknown> {
+  const cookieHeader = loadRedditCookieHeader(params.cookiesDir);
+
+  // 1. Direct (cookie -> anonymous old.reddit.com)
+  const headerSets: Array<Record<string, string>> = [];
+  if (cookieHeader) {
+    headerSets.push({
+      ...DEFAULT_HTTP_HEADERS,
+      Accept: "application/json",
+      Cookie: cookieHeader,
+    });
+  }
+  headerSets.push({
+    "User-Agent": "linux:muhayara.kai.wabot:v1.0",
+    Accept: "application/json",
+  });
+
+  for (const headers of headerSets) {
+    try {
+      const { finalUrl } = await safeFetchFollowingRedirects(params.cleanUrl, {
+        headers,
+        timeoutMs: 15_000,
+        allowedRedirectDomains: REDDIT_HOSTS,
+      });
+      const resolvedClean = finalUrl.split("?")[0]?.replace(/\/+$/, "") ?? finalUrl;
+      const targetBase = cookieHeader
+        ? resolvedClean
+        : resolvedClean.replace(/^https?:\/\/[^/]+/i, "https://old.reddit.com");
+      const jsonUrl = `${targetBase}/.json?raw_json=1`;
+
+      const { response } = await safeFetchFollowingRedirects(jsonUrl, {
+        headers,
+        timeoutMs: 15_000,
+        allowedRedirectDomains: REDDIT_HOSTS,
+      });
+      if (response.ok) {
+        return await response.json();
+      }
+    } catch {
+      // Try next strategy
+    }
+  }
+
+  // 2. Optional Cloudflare Worker Proxy (compatible with worker_secure.js)
+  if (
+    params.proxyUrl &&
+    !params.proxyUrl.includes("<") &&
+    !params.proxyUrl.includes("subdomain")
+  ) {
+    try {
+      const proxyTarget = new URL(params.proxyUrl);
+      proxyTarget.searchParams.set("url", params.cleanUrl);
+      const resp = await fetch(proxyTarget.toString(), {
+        headers: params.proxySecret ? { "X-Proxy-Secret": params.proxySecret } : {},
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (resp.ok) {
+        return await resp.json();
+      }
+    } catch {
+      // Ignore proxy failure
+    }
+  }
+
+  return null;
+}
+
+function hasMp4MagicBytes(filePath: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    const buf = Buffer.alloc(12);
+    const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+    fs.closeSync(fd);
+    return bytesRead >= 8 && buf.subarray(4, 8).toString("ascii") === "ftyp";
+  } catch {
+    return false;
+  }
+}
+
+export async function downloadRedditMedia(params: {
+  readonly url: string;
+  readonly jobDir: string;
+  readonly maxBytes: number;
+  readonly cookiesDir: string;
+  readonly proxyUrl: string;
+  readonly proxySecret: string;
+  readonly logger?: Logger;
+}): Promise<{ files: DownloadedMediaFile[]; errors: string[] }> {
+  const cleanUrl = params.url.split("?")[0]?.replace(/\/+$/, "") ?? params.url;
+  const errors: string[] = [];
+
+  const listing = await fetchRedditListingJson({
+    cleanUrl,
+    cookiesDir: params.cookiesDir,
+    proxyUrl: params.proxyUrl,
+    proxySecret: params.proxySecret,
+  });
+
+  if (Array.isArray(listing)) {
+    const firstListing = asObj(listing[0]);
+    const listingData = asObj(firstListing?.data);
+    const children = Array.isArray(listingData?.children) ? listingData.children : [];
+
+    for (const child of children) {
+      const postObj = asObj(child);
+      const extracted = extractRedditPostItems(postObj?.data);
+
+      if (extracted.externalUrl && hasSystemBinary("yt-dlp")) {
+        const extTpl = path.join(params.jobDir, "reddit_ext_%(autonumber)s.%(ext)s");
+        await runYtDlp(
+          [
+            "--max-filesize",
+            String(params.maxBytes),
+            "--merge-output-format",
+            "mp4",
+            "-o",
+            extTpl,
+            "--",
+            extracted.externalUrl,
+          ],
+          90_000,
+        ).catch(() => {});
+        const extFiles = listDownloadedFiles(params.jobDir);
+        if (extFiles.length > 0) {
+          return {
+            files: extFiles.map((fp) => ({
+              filePath: fp,
+              kind: /\.(mp4|mkv|webm|mov)$/i.test(fp) ? "video" : "image",
+            })),
+            errors,
+          };
+        }
+      }
+
+      if (extracted.items.length > 0) {
+        const downloaded: DownloadedMediaFile[] = [];
+        for (const [idx, item] of extracted.items.entries()) {
+          // Merge v.redd.it DASH video + audio when yt-dlp + ffmpeg exist
+          if (
+            item.dashUrl &&
+            hostnameMatches(item.dashUrl, ["v.redd.it"]) &&
+            hasSystemBinary("yt-dlp") &&
+            hasSystemBinary("ffmpeg")
+          ) {
+            const dashDir = path.join(params.jobDir, `dash_${idx + 1}`);
+            fs.mkdirSync(dashDir, { recursive: true });
+            await runYtDlp(
+              [
+                "-f",
+                "bv*[height<=1080]+ba/b",
+                "--merge-output-format",
+                "mp4",
+                "--max-filesize",
+                String(params.maxBytes),
+                "-o",
+                path.join(dashDir, `reddit_${idx + 1}.%(ext)s`),
+                "--",
+                item.dashUrl,
+              ],
+              90_000,
+            ).catch(() => {});
+            const merged = listDownloadedFiles(dashDir)[0];
+            if (merged) {
+              downloaded.push({ filePath: merged, kind: "video" });
+              continue;
+            }
+          }
+
+          let dest = path.join(params.jobDir, `reddit_${idx + 1}${item.ext}`);
+          try {
+            const ok = await streamHttpDownload({
+              url: item.url,
+              destPath: dest,
+              maxBytes: params.maxBytes,
+            });
+            if (!ok) continue;
+
+            let kind = item.kind;
+            if (hasMp4MagicBytes(dest) && !dest.endsWith(".mp4")) {
+              const mp4Dest = `${dest}.mp4`;
+              fs.renameSync(dest, mp4Dest);
+              dest = mp4Dest;
+              kind = "video";
+            }
+            downloaded.push({ filePath: dest, kind, isGif: item.isGif });
+          } catch (err) {
+            if (err instanceof FileTooLargeError) {
+              errors.push(`Media Reddit #${idx + 1} terlalu besar (${err.message}).`);
+            }
+          }
+        }
+
+        if (downloaded.length > 0) {
+          return { files: downloaded, errors };
+        }
+      }
+    }
+  }
+
+  // Fallback yt-dlp langsung
+  if (hasSystemBinary("yt-dlp")) {
+    const outTpl = path.join(params.jobDir, "reddit_fb_%(autonumber)s.%(ext)s");
+    await runYtDlp(
+      [
+        "--max-filesize",
+        String(params.maxBytes),
+        "--merge-output-format",
+        "mp4",
+        "-o",
+        outTpl,
+        "--",
+        cleanUrl,
+      ],
+      90_000,
+    ).catch(() => {});
+    const fbFiles = listDownloadedFiles(params.jobDir);
+    if (fbFiles.length > 0) {
+      return {
+        files: fbFiles.map((fp) => ({
+          filePath: fp,
+          kind: /\.(mp4|mkv|webm|mov)$/i.test(fp) ? "video" : "image",
+        })),
+        errors,
+      };
+    }
+  }
+
+  if (errors.length === 0) {
+    errors.push(
+      "Gagal mengambil media dari Reddit (pastikan link berisi media, atau tambahkan reddit_cookies.json di data/cookies/).",
+    );
+  }
+  return { files: [], errors };
+}
