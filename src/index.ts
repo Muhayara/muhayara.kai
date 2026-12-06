@@ -1,5 +1,13 @@
+import dns from "node:dns";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
+
+// Utamakan IPv4 di Linux untuk mencegah delay 15-30 detik akibat IPv6 blackhole (Gemini API & CDN WA)
+dns.setDefaultResultOrder("ipv4first");
+if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === "function") {
+  net.setDefaultAutoSelectFamilyAttemptTimeout(300);
+}
 import { createAiCommand } from "./commands/ai/ai.js";
 import { createAiModelCommand } from "./commands/ai/aimodel.js";
 import { createDlCommand } from "./commands/downloader/dl.js";

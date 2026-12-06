@@ -1,6 +1,8 @@
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAiCommand } from "../../src/commands/ai/ai.js";
 import { createAiModelCommand } from "../../src/commands/ai/aimodel.js";
@@ -9,9 +11,12 @@ import type { BotContext } from "../../src/core/types.js";
 import {
   AiService,
   normalizeGeminiModelId,
+  resolveThinkingLevelForModel,
   type InteractionClientLike,
   type InteractionContentBlock,
+  type InteractionRequestOptions,
 } from "../../src/services/ai/ai-service.js";
+import { createIpv4KeepAliveFetch } from "../../src/services/ai/ipv4-fetch.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 import { createLogger } from "../../src/utils/logger.js";
 
@@ -49,6 +54,8 @@ describe("Gemini Interactions API Service (.ai & .aimodel + Vision)", () => {
       model: string;
       input: string | readonly InteractionContentBlock[];
       previous_interaction_id?: string;
+      generation_config?: { readonly thinking_level?: string };
+      options?: InteractionRequestOptions;
     }> = [];
 
     let failPrevIdOnce = false;
@@ -56,8 +63,8 @@ describe("Gemini Interactions API Service (.ai & .aimodel + Vision)", () => {
 
     const fakeClient: InteractionClientLike = {
       interactions: {
-        async create(req) {
-          calls.push(req);
+        async create(req, options) {
+          calls.push({ ...req, options });
           if (failPrevIdOnce && req.previous_interaction_id) {
             failPrevIdOnce = false;
             throw new Error("Interaction expired after 24h retention");
@@ -87,7 +94,10 @@ describe("Gemini Interactions API Service (.ai & .aimodel + Vision)", () => {
       prompt: "Halo, nama saya Kai.",
     });
     expect(r1.answer).toBe("Jawaban ke-1 dari gemini-4-hydrogen");
+    expect(r1.thinkingLevel).toBe("low");
     expect(calls[0]?.previous_interaction_id).toBeUndefined();
+    expect(calls[0]?.generation_config).toEqual({ thinking_level: "low" });
+    expect(calls[0]?.options).toEqual({ timeout: 45_000, maxRetries: 1 });
 
     // Turn 2: Vision + multi-turn previous_interaction_id
     const imgPath = path.join(tmpDir, "router.png");
@@ -147,6 +157,7 @@ describe("Gemini Interactions API Service (.ai & .aimodel + Vision)", () => {
 
     await aiModelCmd.run(wlCtx, [], "");
     expect(replies.at(-1)).toContain("gemini-4-hydrogen");
+    expect(replies.at(-1)).toContain("gemini-3.8-flash");
     expect(replies.at(-1)).toContain("gemini-4-carbon");
 
     await aiModelCmd.run(wlCtx, ["gemini-4-argon"], "gemini-4-argon");
@@ -154,10 +165,114 @@ describe("Gemini Interactions API Service (.ai & .aimodel + Vision)", () => {
     expect(ai.getActiveModel()).toBe("gemini-4-hydrogen");
 
     const ownerCtx: BotContext = { ...wlCtx, isOwner: true };
-    await aiModelCmd.run(ownerCtx, ["gemini-4-argon"], "gemini-4-argon");
-    expect(ai.getActiveModel()).toBe("gemini-4-argon");
+    await aiModelCmd.run(ownerCtx, ["gemini-3.8-flash"], "gemini-3.8-flash");
+    expect(ai.getActiveModel()).toBe("gemini-3.8-flash");
+    expect(replies.at(-1)).toContain("gemini-3.8-flash");
+
+    await aiModelCmd.run(ownerCtx, ["think", "medium"], "think medium");
+    expect(ai.getThinkingLevel()).toBe("medium");
+    expect(ai.getEffectiveThinkingLevel()).toBe("medium");
+
+    // Switching model starts a fresh interaction instead of carrying previous model's thought signature
+    await ai.ask({
+      chatId: "6281234567890@s.whatsapp.net",
+      actorId: "6281234567890@s.whatsapp.net",
+      actorName: "Kai",
+      prompt: "Tes setelah ganti model ke gemini-3.8-flash",
+    });
+    expect(calls.at(-1)?.previous_interaction_id).toBeUndefined();
+
+    // `.aimodel fast` shortcut sets gemini-3.5-flash-lite + minimal
+    await aiModelCmd.run(ownerCtx, ["fast"], "fast");
+    expect(ai.getActiveModel()).toBe("gemini-3.5-flash-lite");
+    expect(ai.getEffectiveThinkingLevel()).toBe("minimal");
 
     await aiCmd.run(ownerCtx, ["reset"], "reset");
     expect(replies.at(-1)).toMatch(/reset|Belum ada sesi/i);
+  });
+
+  it("clamps incompatible thinking_level per model and fails fast on timeouts without double recovery retry", async () => {
+    expect(resolveThinkingLevelForModel("gemini-4-hydrogen", "minimal")).toBe("low");
+    expect(resolveThinkingLevelForModel("gemini-3.8-flash", "minimal")).toBe("low");
+    expect(resolveThinkingLevelForModel("gemini-3.8-flash", "xhigh")).toBe("high");
+    expect(resolveThinkingLevelForModel("gemini-3.5-flash-lite", "minimal")).toBe("minimal");
+    expect(normalizeGeminiModelId("gemini-3.8-flash")).toEqual({
+      model: "gemini-3.8-flash",
+      substitutedFrom: null,
+    });
+
+    let callCount = 0;
+    const timeoutClient: InteractionClientLike = {
+      interactions: {
+        async create() {
+          callCount += 1;
+          if (callCount === 1) {
+            return { id: "inter_seed", output_text: "Siap!" };
+          }
+          const err = new Error("Request timed out");
+          err.name = "RequestTimeoutError";
+          throw err;
+        },
+      },
+    };
+
+    const env = parseEnv({
+      OWNER_NUMBERS: "6281234567890",
+      GEMINI_API_KEY: "AIzaSyFakeTestKey1234567890",
+      GEMINI_MODEL: "gemini-4-hydrogen",
+      GEMINI_TIMEOUT_MS: "25000",
+    });
+
+    const ai = new AiService(env, db, createLogger("silent"), undefined, timeoutClient);
+    await ai.ask({
+      chatId: "6281234567890@s.whatsapp.net",
+      actorId: "6281234567890@s.whatsapp.net",
+      actorName: "Kai",
+      prompt: "halo",
+    });
+
+    await expect(
+      ai.ask({
+        chatId: "6281234567890@s.whatsapp.net",
+        actorId: "6281234567890@s.whatsapp.net",
+        actorName: "Kai",
+        prompt: "halo lagi",
+      }),
+    ).rejects.toThrow(/Waktu tunggu ke server Gemini.*25 detik/);
+
+    // Must NOT retry cleanly a second time when failure was a timeout
+    expect(callCount).toBe(2);
+  });
+
+  it("executes IPv4 keep-alive fetch with gzip response decompression cleanly", async () => {
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { hello?: string };
+        const gz = zlib.gzipSync(Buffer.from(JSON.stringify({ ok: true, echo: parsed.hello })));
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "content-encoding": "gzip",
+        });
+        res.end(gz);
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const addr = server.address() as { port: number };
+      const customFetch = createIpv4KeepAliveFetch();
+      const resp = await customFetch(`http://127.0.0.1:${addr.port}/v1/interactions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ hello: "cepat" }),
+      });
+      expect(resp.status).toBe(200);
+      const json = (await resp.json()) as { ok: boolean; echo: string };
+      expect(json).toEqual({ ok: true, echo: "cepat" });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

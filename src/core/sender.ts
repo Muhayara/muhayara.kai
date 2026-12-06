@@ -358,9 +358,6 @@ export class Sender implements MessageResponder {
 
       await sock.relayMessage(chatId, messageProto, {
         messageId: msgId,
-        additionalAttributes: {
-          mediatype: "sticker",
-        },
       });
 
       return msgId;

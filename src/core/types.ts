@@ -106,6 +106,7 @@ export interface MessageResponder {
     payload: SoundStickerOutboundPayload,
     quotedRaw?: RawInboundMessage,
   ): Promise<string | undefined>;
+  getCachedSentMessage?(id: string | undefined | null): unknown;
 }
 
 /**

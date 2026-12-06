@@ -1,15 +1,22 @@
 import { proto } from "@whiskeysockets/baileys";
 import { describe, expect, it } from "vitest";
+import { createToImgCommand } from "../../src/commands/media/toimg.js";
 import { normalizeInboundMessage } from "../../src/core/normalizer.js";
+import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 import {
   buildSoundStickerMessageProto,
   ensureSoundStickerProtoPatched,
   type StickerMessageWithAudio,
 } from "../../src/services/media/audio-sticker-proto.js";
+import type { ConvertedStickerOutput, StickerReverseMode } from "../../src/services/media/sticker-service.js";
 import {
   assembleWebpChunks,
+  compositeRgbaFrameOntoCanvas,
+  disposeRgbaCanvasRect,
+  extractAnimatedWebpFrames,
   extractFirstStaticWebpFrame,
+  flattenRgbaCanvasToRgb24,
   injectWebpExif,
   isAnimatedWebp,
   parseWebpChunks,
@@ -86,6 +93,64 @@ describe("WebP RIFF EXIF Injector & Animated Frame Extractor", () => {
     expect(isAnimatedWebp(firstFrame)).toBe(false);
     const frameChunks = parseWebpChunks(firstFrame);
     expect(frameChunks.some((c) => c.fourCC === "VP8L")).toBe(true);
+
+    const animExtracted = extractAnimatedWebpFrames(withExif);
+    expect(animExtracted.frames).toHaveLength(1);
+    expect(animExtracted.frames[0]?.width).toBe(512);
+    expect(animExtracted.frames[0]?.height).toBe(512);
+  });
+
+  it("composites RGBA delta frames, applies alpha blending, disposal, and RGB24 flattening", () => {
+    const canvas = Buffer.alloc(2 * 2 * 4, 0);
+    const fullRed = Buffer.from([
+      255, 0, 0, 255,  255, 0, 0, 255,
+      255, 0, 0, 255,  255, 0, 0, 128,
+    ]);
+    compositeRgbaFrameOntoCanvas({
+      canvas,
+      canvasWidth: 2,
+      canvasHeight: 2,
+      frameRgba: fullRed,
+      x: 0,
+      y: 0,
+      width: 2,
+      height: 2,
+      blend: false,
+    });
+
+    // Overlay 50% blue at (1, 0)
+    const halfBlue = Buffer.from([0, 0, 255, 128]);
+    compositeRgbaFrameOntoCanvas({
+      canvas,
+      canvasWidth: 2,
+      canvasHeight: 2,
+      frameRgba: halfBlue,
+      x: 1,
+      y: 0,
+      width: 1,
+      height: 1,
+      blend: true,
+    });
+
+    const outRgb = Buffer.alloc(2 * 2 * 3, 0);
+    flattenRgbaCanvasToRgb24({
+      canvas,
+      canvasWidth: 2,
+      canvasHeight: 2,
+      outRgb,
+      outWidth: 2,
+      outHeight: 2,
+      bgColor: [255, 255, 255],
+    });
+
+    // (0,0) remains pure red
+    expect([outRgb[0], outRgb[1], outRgb[2]]).toEqual([255, 0, 0]);
+    // (1,0) blended red + 50% blue => purple
+    expect(outRgb[3]).toBeGreaterThan(100);
+    expect(outRgb[5]).toBeGreaterThan(100);
+
+    disposeRgbaCanvasRect(canvas, 2, 2, 0, 0, 1, 1);
+    expect(canvas[3]).toBe(0);
   });
 });
 
@@ -123,6 +188,10 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
 
     const wireBytes = proto.Message.encode(soundMsg).finish();
     const decoded = proto.Message.decode(wireBytes);
+
+    // JS object keeps stickerMessage + messageSecret so Baileys sends `<message type="media">` + `<enc mediatype="sticker">`
+    expect(soundMsg.stickerMessage?.isAnimated).toBe(true);
+    expect(soundMsg.messageContextInfo?.messageSecret?.length).toBe(32);
 
     expect(decoded.stickerMessage?.url).toBe("https://mmg.whatsapp.net/v/t62.15575-24/sticker.enc");
     const stickerWithAudio = decoded.stickerMessage as StickerMessageWithAudio;
@@ -172,8 +241,125 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
       });
       expect(ctx?.quoted?.media?.kind).toBe("sticker");
       expect(ctx?.quoted?.media?.pairedAudioMessage).toBeTruthy();
+
+      // Also verify fallback recovery via responder.getCachedSentMessage when WA quote preview strips field 26
+      const ctxStrippedQuote = normalizeInboundMessage({
+        msg: {
+          key: { id: "q_ss2", remoteJid: "6281234567890@s.whatsapp.net", fromMe: false },
+          message: {
+            extendedTextMessage: {
+              text: ".toimg",
+              contextInfo: {
+                stanzaId: "SENT_SS_ID",
+                participant: "6281234567890@s.whatsapp.net",
+                quotedMessage: {
+                  stickerMessage: {
+                    url: "https://mmg.whatsapp.net/v/t62.15575-24/sticker.enc",
+                    mimetype: "image/webp",
+                    isAnimated: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+        ownerNumbers: ["6281234567890"],
+        store: db,
+        responder: {
+          reply: async () => "ok",
+          react: async () => {},
+          getCachedSentMessage: (id) => (id === "SENT_SS_ID" ? soundMsg : undefined),
+        },
+      });
+      expect(ctxStrippedQuote?.quoted?.media?.pairedAudioMessage).toBeTruthy();
     } finally {
       db.close();
     }
+  });
+
+  it("routes .toimg on animated stickers to GIF, Sound Stickers to lightweight MP4 video, and .toimg mp3 to MP3", async () => {
+    const sentMedia: OutboundMediaPayload[] = [];
+    const fakeStickerService = {
+      async convertStickerMedia(params: {
+        audioPath?: string | null;
+        mode?: StickerReverseMode;
+      }): Promise<ConvertedStickerOutput> {
+        if (params.mode === "mp3") {
+          return { kind: "mp3", filePath: "/tmp/out.mp3", cleanup: () => {} };
+        }
+        if (params.audioPath) {
+          return { kind: "video", filePath: "/tmp/out_sound.mp4", cleanup: () => {} };
+        }
+        return { kind: "gif", filePath: "/tmp/out_anim.mp4", cleanup: () => {} };
+      },
+    };
+
+    const cmd = createToImgCommand(fakeStickerService as never, ".");
+
+    const makeStickerCtx = (text: string, withAudio: boolean): BotContext => ({
+      raw: { key: { id: "t1", remoteJid: "6281234567890@s.whatsapp.net" } },
+      msgId: "t1",
+      chatId: "6281234567890@s.whatsapp.net",
+      senderId: "6281234567890@s.whatsapp.net",
+      senderPn: "6281234567890@s.whatsapp.net",
+      senderLid: null,
+      pushName: "Kai",
+      isGroup: false,
+      isOwner: true,
+      isWhitelisted: true,
+      text,
+      quoted: {
+        stanzaId: "s1",
+        senderId: "6281234567890@s.whatsapp.net",
+        text: "",
+        rawMessage: {},
+        media: {
+          kind: "sticker",
+          mimetype: "image/webp",
+          fileName: null,
+          fileLengthBytes: 10_000,
+          seconds: withAudio ? 4 : null,
+          isAnimated: true,
+          rawMediaMessage: { url: "https://mmg.whatsapp.net/stk" },
+          pairedAudioMessage: withAudio ? { url: "https://mmg.whatsapp.net/aud" } : null,
+        },
+      },
+      mentions: [],
+      reply: async () => "r1",
+      react: async () => {},
+      downloadMedia: async (m) => ({
+        filePath: m.kind === "audio" ? "/tmp/in.ogg" : "/tmp/in.webp",
+        cleanup: () => {},
+      }),
+      sendMedia: async (m) => {
+        sentMedia.push(m);
+        return "m1";
+      },
+    });
+
+    // 1. Animated sticker without audio -> GIF playback MP4
+    await cmd.run(makeStickerCtx(".toimg", false), [], "");
+    expect(sentMedia.at(-1)).toMatchObject({
+      kind: "video",
+      filePath: "/tmp/out_anim.mp4",
+      gifPlayback: true,
+    });
+
+    // 2. Sound sticker with .toimg -> lightweight MP4 video with audio
+    await cmd.run(makeStickerCtx(".toimg", true), [], "");
+    expect(sentMedia.at(-1)).toMatchObject({
+      kind: "video",
+      filePath: "/tmp/out_sound.mp4",
+    });
+    expect((sentMedia.at(-1) as { gifPlayback?: boolean }).gifPlayback).toBeUndefined();
+
+    // 3. Sound sticker with .toimg mp3 -> MP3 audio file
+    await cmd.run(makeStickerCtx(".toimg mp3", true), ["mp3"], "mp3");
+    expect(sentMedia.at(-1)).toMatchObject({
+      kind: "audio",
+      filePath: "/tmp/out.mp3",
+      mimetype: "audio/mpeg",
+      fileName: "sticker_sound.mp3",
+    });
   });
 });

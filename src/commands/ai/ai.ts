@@ -42,7 +42,7 @@ export function createAiCommand(ai: AiService, defaultPrefix: string = "."): Com
       if (!cleanedPrompt && !visionMedia) {
         await ctx.reply(
           [
-            `🤖 *AI Assistant & Vision (${ai.getActiveModel()})*`,
+            `🤖 *AI Assistant & Vision (${ai.getActiveModel()} • think: ${ai.getEffectiveThinkingLevel()})*`,
             `• Tanya teks: \`${defaultPrefix}ai jelaskan bedanya VLAN dan Subnetting\``,
             `• Analisa foto/gambar: kirim atau *reply* foto dengan \`${defaultPrefix}ai apa isi gambar ini?\``,
             `• Rangkum/terjemah: *reply* pesan teks dengan \`${defaultPrefix}ai rangkum poin pentingnya\``,

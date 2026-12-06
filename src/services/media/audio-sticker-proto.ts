@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { prepareWAMessageMedia, proto, type WASocket } from "@whiskeysockets/baileys";
 import type { Logger } from "pino";
 
@@ -328,7 +329,15 @@ export function buildSoundStickerMessageProto(params: {
     message: innerMessage,
   });
 
-  const rootMsg = proto.Message.create({}) as MessageWithAudioSticker;
+  // Sertakan `stickerMessage` pada objek JS (otomatis di-strip dari wire oleh encoder field 134 di atas)
+  // agar `getMediaType()` & `getMessageType()` internal Baileys v7 mengirim `<message type="media">`
+  // dan `<enc mediatype="sticker">` secara instan tanpa memicu retry dekripsi di HP penerima.
+  const rootMsg = proto.Message.create({
+    stickerMessage: stickerClone,
+    messageContextInfo: {
+      messageSecret: crypto.randomBytes(32),
+    },
+  }) as MessageWithAudioSticker;
   rootMsg.audioStickerMessage = wrapper;
   return rootMsg;
 }

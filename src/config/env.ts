@@ -4,9 +4,11 @@ import { extractDigits } from "../utils/jid.js";
 
 const LogLevelSchema = z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]);
 const AccessModeSchema = z.enum(["whitelist", "owner", "everyone"]);
+const GeminiThinkingLevelSchema = z.enum(["minimal", "low", "medium", "high", "xhigh"]);
 
 export type LogLevel = z.infer<typeof LogLevelSchema>;
 export type AccessMode = z.infer<typeof AccessModeSchema>;
+export type GeminiThinkingLevel = z.infer<typeof GeminiThinkingLevelSchema>;
 
 export interface AppEnv {
   readonly botName: string;
@@ -26,6 +28,8 @@ export interface AppEnv {
   readonly downloadConcurrency: number;
   readonly geminiApiKey: string;
   readonly geminiModel: string;
+  readonly geminiThinkingLevel: GeminiThinkingLevel;
+  readonly geminiTimeoutMs: number;
   readonly stickerPackName: string;
   readonly stickerAuthor: string;
   readonly enableSoundSticker: boolean;
@@ -56,6 +60,13 @@ const RawEnvSchema = z.object({
   DOWNLOAD_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
   GEMINI_API_KEY: z.string().optional().default(""),
   GEMINI_MODEL: z.string().trim().min(1).default("gemini-4-hydrogen"),
+  GEMINI_THINKING_LEVEL: z
+    .string()
+    .optional()
+    .default("low")
+    .transform((v) => v.trim().toLowerCase())
+    .pipe(GeminiThinkingLevelSchema),
+  GEMINI_TIMEOUT_MS: z.coerce.number().int().min(10_000).max(180_000).default(45_000),
   STICKER_PACK_NAME: z.string().trim().min(1).default("Muhayara.Kai"),
   STICKER_AUTHOR: z.string().trim().min(1).default("Kai"),
   ENABLE_SOUND_STICKER: parseBoolFlag("true"),
@@ -126,6 +137,8 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     downloadConcurrency: data.DOWNLOAD_CONCURRENCY,
     geminiApiKey: data.GEMINI_API_KEY.trim(),
     geminiModel: data.GEMINI_MODEL.trim(),
+    geminiThinkingLevel: data.GEMINI_THINKING_LEVEL,
+    geminiTimeoutMs: data.GEMINI_TIMEOUT_MS,
     stickerPackName: data.STICKER_PACK_NAME,
     stickerAuthor: data.STICKER_AUTHOR,
     enableSoundSticker: data.ENABLE_SOUND_STICKER,

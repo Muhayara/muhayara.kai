@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import PQueue from "p-queue";
@@ -9,7 +10,11 @@ import type { AuditService } from "../audit/audit-service.js";
 import { hasSystemBinary } from "../downloader/ytdlp-runner.js";
 import type { QueueSnapshot } from "../health/health-service.js";
 import {
+  compositeRgbaFrameOntoCanvas,
+  disposeRgbaCanvasRect,
+  extractAnimatedWebpFrames,
   extractFirstStaticWebpFrame,
+  flattenRgbaCanvasToRgb24,
   injectWebpExif,
   isAnimatedWebp,
   type StickerExifMetadata,
@@ -149,6 +154,31 @@ export interface GeneratedSoundStickerResult {
   cleanup(): void;
 }
 
+export type StickerReverseMode = "auto" | "png" | "gif" | "video" | "mp3";
+
+export type ConvertedStickerOutput =
+  | {
+      readonly kind: "png";
+      readonly filePath: string;
+      readonly wasAnimated: boolean;
+      cleanup(): void;
+    }
+  | {
+      readonly kind: "gif";
+      readonly filePath: string;
+      cleanup(): void;
+    }
+  | {
+      readonly kind: "video";
+      readonly filePath: string;
+      cleanup(): void;
+    }
+  | {
+      readonly kind: "mp3";
+      readonly filePath: string;
+      cleanup(): void;
+    };
+
 export class StickerService {
   private readonly queue = new PQueue({ concurrency: 1 });
   private readonly tmpRoot: string;
@@ -236,16 +266,22 @@ export class StickerService {
     meta: StickerExifMetadata,
     maxSeconds: number = MAX_STICKER_DURATION_SEC,
   ): Promise<number> {
-    const profiles = [
-      { fps: 15, q: 55, dim: 512, dur: maxSeconds },
-      { fps: 12, q: 38, dim: 512, dur: Math.min(maxSeconds, 6) },
-      { fps: 10, q: 25, dim: 448, dur: Math.min(maxSeconds, 5) },
-    ];
+    // Profil adaptif berdasarkan durasi klip agar video panjang (6-8 detik) langsung lolos < 490 KB dalam 1x pass
+    const profiles =
+      maxSeconds > 5
+        ? [
+            { fps: 10, q: 36, dim: 448, dur: maxSeconds },
+            { fps: 8, q: 24, dim: 384, dur: Math.min(maxSeconds, 6) },
+          ]
+        : [
+            { fps: 12, q: 48, dim: 512, dur: maxSeconds },
+            { fps: 10, q: 30, dim: 448, dur: maxSeconds },
+          ];
     const rawWebpPath = `${outPath}.anim.webp`;
 
     try {
       for (const p of profiles) {
-        const filter = `fps=${p.fps},scale=${p.dim}:${p.dim}:flags=lanczos:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000`;
+        const filter = `fps=${p.fps},scale=${p.dim}:${p.dim}:flags=bicubic:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000`;
         const res = await runMediaProcess(
           "ffmpeg",
           [
@@ -253,7 +289,7 @@ export class StickerService {
             "-loglevel",
             "error",
             "-threads",
-            "2",
+            "4",
             "-y",
             "-t",
             String(p.dur),
@@ -266,7 +302,7 @@ export class StickerService {
             "-lossless",
             "0",
             "-compression_level",
-            "3",
+            "2",
             "-q:v",
             String(p.q),
             "-loop",
@@ -401,52 +437,473 @@ export class StickerService {
     }
   }
 
+  private async renderStaticWebpToPngInternal(
+    rawWebpBytes: Buffer,
+    outPngPath: string,
+    token: string,
+  ): Promise<{ readonly filePath: string; readonly wasAnimated: boolean; cleanup(): void }> {
+    const frameWebpPath = path.join(this.tmpRoot, `toimg_frame_${token}.webp`);
+    try {
+      const animated = isAnimatedWebp(rawWebpBytes);
+      const decodeSourceBytes = animated ? extractFirstStaticWebpFrame(rawWebpBytes) : rawWebpBytes;
+      fs.writeFileSync(frameWebpPath, decodeSourceBytes);
+
+      const res = await runMediaProcess("ffmpeg", [
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        frameWebpPath,
+        "-frames:v",
+        "1",
+        outPngPath,
+      ]);
+
+      if (res.code !== 0 || !fs.existsSync(outPngPath)) {
+        throw new Error(res.stderr.trim() || "Gagal mengonversi stiker WebP menjadi gambar PNG.");
+      }
+
+      return {
+        filePath: outPngPath,
+        wasAnimated: animated,
+        cleanup: () => fs.rmSync(outPngPath, { force: true }),
+      };
+    } finally {
+      fs.rmSync(frameWebpPath, { force: true });
+    }
+  }
+
+  private async renderStaticStickerWithAudioToMp4(
+    rawWebpBytes: Buffer,
+    audioPath: string,
+    outMp4Path: string,
+    token: string,
+  ): Promise<void> {
+    const png = await this.renderStaticWebpToPngInternal(
+      rawWebpBytes,
+      path.join(this.tmpRoot, `toimg_still_${token}.png`),
+      `${token}_s`,
+    );
+    try {
+      const res = await runMediaProcess(
+        "ffmpeg",
+        [
+          "-nostdin",
+          "-loglevel",
+          "error",
+          "-threads",
+          "2",
+          "-y",
+          "-loop",
+          "1",
+          "-framerate",
+          "10",
+          "-i",
+          png.filePath,
+          "-i",
+          audioPath,
+          "-vf",
+          "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=bicubic,format=yuv420p",
+          "-c:v",
+          "libx264",
+          "-preset",
+          "veryfast",
+          "-tune",
+          "stillimage",
+          "-crf",
+          "26",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "96k",
+          "-ac",
+          "1",
+          "-ar",
+          "44100",
+          "-shortest",
+          "-movflags",
+          "+faststart",
+          outMp4Path,
+        ],
+        45_000,
+      );
+
+      if (res.code !== 0 || !fs.existsSync(outMp4Path) || fs.statSync(outMp4Path).size === 0) {
+        throw new Error(res.stderr.trim() || "Gagal membuat video ringan dari stiker bersuara.");
+      }
+    } finally {
+      png.cleanup();
+    }
+  }
+
+  private async renderAnimatedWebpToMp4(
+    rawWebpBytes: Buffer,
+    outMp4Path: string,
+    token: string,
+    audioPath?: string | null,
+  ): Promise<void> {
+    const extracted = extractAnimatedWebpFrames(rawWebpBytes);
+    if (extracted.frames.length === 0) {
+      if (audioPath) {
+        await this.renderStaticStickerWithAudioToMp4(rawWebpBytes, audioPath, outMp4Path, token);
+        return;
+      }
+      throw new Error("Stiker animasi tidak memiliki frame ANMF yang valid.");
+    }
+
+    const workDir = path.join(this.tmpRoot, `anim_${token}`);
+    fs.mkdirSync(workDir, { recursive: true });
+
+    try {
+      const frameCount = extracted.frames.length;
+      const webpPaths: string[] = [];
+      const rawRgbaPaths: string[] = [];
+
+      for (let i = 0; i < frameCount; i++) {
+        const wPath = path.join(workDir, `f_${i}.webp`);
+        const rPath = path.join(workDir, `f_${i}.raw`);
+        fs.writeFileSync(wPath, extracted.frames[i]!.webpBytes);
+        webpPaths.push(wPath);
+        rawRgbaPaths.push(rPath);
+      }
+
+      // Decode frame WebP ke raw RGBA secara batch (24 frame per proses ffmpeg agar sangat cepat)
+      const batchSize = 24;
+      for (let start = 0; start < frameCount; start += batchSize) {
+        const end = Math.min(start + batchSize, frameCount);
+        const batchArgs: string[] = ["-nostdin", "-loglevel", "error", "-threads", "2", "-y"];
+        for (let i = start; i < end; i++) {
+          batchArgs.push("-i", webpPaths[i]!);
+        }
+        for (let i = start; i < end; i++) {
+          const localIdx = i - start;
+          batchArgs.push(
+            "-map",
+            `${localIdx}:v:0`,
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            rawRgbaPaths[i]!,
+          );
+        }
+        const decRes = await runMediaProcess("ffmpeg", batchArgs, 30_000);
+        if (decRes.code !== 0) {
+          throw new Error(decRes.stderr.trim() || "Gagal mendekode frame stiker animasi WebP.");
+        }
+      }
+
+      const outW = Math.max(2, extracted.canvasWidth + (extracted.canvasWidth % 2));
+      const outH = Math.max(2, extracted.canvasHeight + (extracted.canvasHeight % 2));
+      const animLoopMs = extracted.frames.reduce((acc, f) => acc + f.durationMs, 0);
+
+      let targetTotalMs = Math.max(400, animLoopMs);
+      if (audioPath) {
+        const audProbe = await probeMediaFile(audioPath).catch(() => null);
+        const audioMs = Math.max(1_000, Math.round((audProbe?.durationSec || 3) * 1_000));
+        targetTotalMs = Math.max(animLoopMs, Math.min(15_000, audioMs + 150));
+      }
+
+      const fps = 15;
+      const tickMs = 1_000 / fps;
+      const ffArgs = [
+        "-loglevel",
+        "error",
+        "-threads",
+        "2",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-video_size",
+        `${outW}x${outH}`,
+        "-framerate",
+        String(fps),
+        "-i",
+        "pipe:0",
+        ...(audioPath ? ["-i", audioPath] : []),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "26",
+        "-pix_fmt",
+        "yuv420p",
+        ...(audioPath
+          ? ["-c:a", "aac", "-b:a", "96k", "-ac", "1", "-ar", "44100", "-shortest"]
+          : ["-an"]),
+        "-movflags",
+        "+faststart",
+        outMp4Path,
+      ];
+
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn("ffmpeg", ffArgs, { stdio: ["pipe", "ignore", "pipe"] });
+        let stderr = "";
+        let stdinBroken = false;
+
+        const timer = setTimeout(() => {
+          child.kill("SIGTERM");
+          reject(new Error("Waktu konversi stiker animasi ke MP4/GIF habis."));
+        }, 45_000);
+
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (c: string) => {
+          if (stderr.length < 32 * 1024) stderr += c;
+        });
+
+        child.stdin.on("error", () => {
+          stdinBroken = true;
+        });
+
+        child.on("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          if (code === 0 && fs.existsSync(outMp4Path) && fs.statSync(outMp4Path).size > 0) {
+            resolve();
+          } else {
+            reject(new Error(stderr.trim() || "ffmpeg gagal merender video/GIF dari stiker animasi."));
+          }
+        });
+
+        void (async () => {
+          const canvas = Buffer.alloc(extracted.canvasWidth * extracted.canvasHeight * 4, 0);
+          const outRgb = Buffer.alloc(outW * outH * 3, 255);
+          let accMs = 0;
+          let emittedMs = 0;
+          let emittedFrames = 0;
+
+          outer: while (emittedMs < targetTotalMs && !stdinBroken) {
+            canvas.fill(0);
+            for (let i = 0; i < frameCount; i++) {
+              if (stdinBroken || !child.stdin.writable) break outer;
+              const metaFrame = extracted.frames[i]!;
+              const rawFrame = fs.readFileSync(rawRgbaPaths[i]!);
+
+              compositeRgbaFrameOntoCanvas({
+                canvas,
+                canvasWidth: extracted.canvasWidth,
+                canvasHeight: extracted.canvasHeight,
+                frameRgba: rawFrame,
+                x: metaFrame.x,
+                y: metaFrame.y,
+                width: metaFrame.width,
+                height: metaFrame.height,
+                blend: metaFrame.blend,
+              });
+
+              flattenRgbaCanvasToRgb24({
+                canvas,
+                canvasWidth: extracted.canvasWidth,
+                canvasHeight: extracted.canvasHeight,
+                outRgb,
+                outWidth: outW,
+                outHeight: outH,
+              });
+
+              accMs += metaFrame.durationMs;
+              while (accMs >= tickMs && !stdinBroken && child.stdin.writable) {
+                const ok = child.stdin.write(Buffer.from(outRgb));
+                emittedFrames += 1;
+                emittedMs += tickMs;
+                accMs -= tickMs;
+                if (!ok && !stdinBroken && child.stdin.writable) {
+                  await once(child.stdin, "drain");
+                }
+                if (emittedMs >= targetTotalMs && emittedFrames >= 2) {
+                  break outer;
+                }
+              }
+
+              if (metaFrame.disposeToBg) {
+                disposeRgbaCanvasRect(
+                  canvas,
+                  extracted.canvasWidth,
+                  extracted.canvasHeight,
+                  metaFrame.x,
+                  metaFrame.y,
+                  metaFrame.width,
+                  metaFrame.height,
+                );
+              }
+            }
+
+            // Pastikan minimal 2 frame keluar bila animasi sangat pendek
+            if (emittedFrames < 2 && !stdinBroken && child.stdin.writable) {
+              while (emittedFrames < 2) {
+                child.stdin.write(Buffer.from(outRgb));
+                emittedFrames += 1;
+              }
+              break;
+            }
+          }
+
+          if (!child.stdin.destroyed) {
+            child.stdin.end();
+          }
+        })().catch((err) => {
+          if (!child.stdin.destroyed) child.stdin.destroy();
+          reject(err);
+        });
+      });
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  }
+
   public async convertStickerToPng(params: {
     readonly actorId: string;
     readonly stickerPath: string;
   }): Promise<{ readonly filePath: string; readonly wasAnimated: boolean; cleanup(): void }> {
     const token = crypto.randomBytes(6).toString("hex");
-    const frameWebpPath = path.join(this.tmpRoot, `toimg_frame_${token}.webp`);
     const outPngPath = path.join(this.tmpRoot, `toimg_${token}.png`);
 
-    try {
-      const result = await this.queue.add(async () => {
-        const rawBytes = fs.readFileSync(params.stickerPath);
-        const animated = isAnimatedWebp(rawBytes);
-        const decodeSourceBytes = animated ? extractFirstStaticWebpFrame(rawBytes) : rawBytes;
-        fs.writeFileSync(frameWebpPath, decodeSourceBytes);
+    const result = await this.queue.add(async () => {
+      const rawBytes = fs.readFileSync(params.stickerPath);
+      return await this.renderStaticWebpToPngInternal(rawBytes, outPngPath, token);
+    });
 
+    if (!result) {
+      throw new Error("Antrean konversi stiker dibatalkan.");
+    }
+
+    return result;
+  }
+
+  public async convertStickerMedia(params: {
+    readonly actorId: string;
+    readonly stickerPath: string;
+    readonly audioPath?: string | null;
+    readonly mode?: StickerReverseMode;
+  }): Promise<ConvertedStickerOutput> {
+    const mode = params.mode ?? "auto";
+    const token = crypto.randomBytes(6).toString("hex");
+    const startedAt = Date.now();
+
+    const result = await this.queue.add(async (): Promise<ConvertedStickerOutput> => {
+      if (mode === "mp3") {
+        if (!params.audioPath) {
+          throw new Error("Stiker ini tidak memiliki suara untuk diekstrak ke MP3.");
+        }
+        const outMp3Path = path.join(this.tmpRoot, `tomp3_${token}.mp3`);
         const res = await runMediaProcess("ffmpeg", [
           "-nostdin",
           "-loglevel",
           "error",
           "-y",
           "-i",
-          frameWebpPath,
-          "-frames:v",
-          "1",
-          outPngPath,
+          params.audioPath,
+          "-vn",
+          "-c:a",
+          "libmp3lame",
+          "-b:a",
+          "128k",
+          "-ar",
+          "44100",
+          outMp3Path,
         ]);
-
-        if (res.code !== 0 || !fs.existsSync(outPngPath)) {
-          throw new Error(res.stderr.trim() || "Gagal mengonversi stiker WebP menjadi gambar PNG.");
+        if (res.code !== 0 || !fs.existsSync(outMp3Path) || fs.statSync(outMp3Path).size === 0) {
+          fs.rmSync(outMp3Path, { force: true });
+          throw new Error(res.stderr.trim() || "Gagal mengekstrak audio stiker ke format MP3.");
         }
-
         return {
-          filePath: outPngPath,
-          wasAnimated: animated,
-          cleanup: () => fs.rmSync(outPngPath, { force: true }),
+          kind: "mp3",
+          filePath: outMp3Path,
+          cleanup: () => fs.rmSync(outMp3Path, { force: true }),
         };
-      });
-
-      if (!result) {
-        throw new Error("Antrean konversi stiker dibatalkan.");
       }
 
-      return result;
-    } finally {
-      fs.rmSync(frameWebpPath, { force: true });
+      const rawBytes = fs.readFileSync(params.stickerPath);
+      const animated = isAnimatedWebp(rawBytes);
+      const hasAudio = Boolean(params.audioPath);
+
+      if (mode === "png" || (mode === "auto" && !animated && !hasAudio)) {
+        const outPngPath = path.join(this.tmpRoot, `toimg_${token}.png`);
+        const png = await this.renderStaticWebpToPngInternal(rawBytes, outPngPath, token);
+        return {
+          kind: "png",
+          filePath: png.filePath,
+          wasAnimated: png.wasAnimated,
+          cleanup: png.cleanup,
+        };
+      }
+
+      if (hasAudio && params.audioPath) {
+        const outMp4Path = path.join(this.tmpRoot, `tovid_${token}.mp4`);
+        try {
+          if (animated) {
+            await this.renderAnimatedWebpToMp4(rawBytes, outMp4Path, token, params.audioPath);
+          } else {
+            await this.renderStaticStickerWithAudioToMp4(
+              rawBytes,
+              params.audioPath,
+              outMp4Path,
+              token,
+            );
+          }
+          return {
+            kind: "video",
+            filePath: outMp4Path,
+            cleanup: () => fs.rmSync(outMp4Path, { force: true }),
+          };
+        } catch (err) {
+          fs.rmSync(outMp4Path, { force: true });
+          throw err;
+        }
+      }
+
+      // Stiker animasi tanpa audio -> render sebagai GIF WhatsApp (MP4 H.264 silent + gifPlayback: true)
+      if (animated) {
+        const outGifMp4Path = path.join(this.tmpRoot, `togif_${token}.mp4`);
+        try {
+          await this.renderAnimatedWebpToMp4(rawBytes, outGifMp4Path, token, null);
+          return {
+            kind: mode === "video" ? "video" : "gif",
+            filePath: outGifMp4Path,
+            cleanup: () => fs.rmSync(outGifMp4Path, { force: true }),
+          };
+        } catch (err) {
+          fs.rmSync(outGifMp4Path, { force: true });
+          throw err;
+        }
+      }
+
+      const outPngPath = path.join(this.tmpRoot, `toimg_${token}.png`);
+      const png = await this.renderStaticWebpToPngInternal(rawBytes, outPngPath, token);
+      return {
+        kind: "png",
+        filePath: png.filePath,
+        wasAnimated: png.wasAnimated,
+        cleanup: png.cleanup,
+      };
+    });
+
+    if (!result) {
+      throw new Error("Antrean konversi stiker dibatalkan.");
     }
+
+    this.audit?.record({
+      actorId: params.actorId,
+      action: "STICKER",
+      target: `reverse_${result.kind}`,
+      status: "ok",
+      severity: "info",
+      detail: {
+        outputKind: result.kind,
+        durationMs: Date.now() - startedAt,
+      },
+    });
+
+    return result;
   }
 
   public async createSoundStickerFromVideo(params: {
@@ -473,8 +930,10 @@ export class StickerService {
         }
 
         const clipSec = Math.min(MAX_SOUND_DURATION_SEC, Math.max(1, Math.ceil(probe.durationSec || 5)));
-        await this.renderAnimatedWebpWithExif(params.videoPath, stickerPath, meta, clipSec);
-        const audioSeconds = await this.transcodeAudioToOpus(params.videoPath, audioPath, clipSec);
+        const [, audioSeconds] = await Promise.all([
+          this.renderAnimatedWebpWithExif(params.videoPath, stickerPath, meta, clipSec),
+          this.transcodeAudioToOpus(params.videoPath, audioPath, clipSec),
+        ]);
 
         return {
           stickerFilePath: stickerPath,
@@ -538,19 +997,24 @@ export class StickerService {
       const result = await this.queue.add(async (): Promise<GeneratedSoundStickerResult> => {
         let isAnimated = false;
 
-        if (params.visualKind === "sticker") {
-          const rawWebp = fs.readFileSync(params.visualPath);
-          isAnimated = isAnimatedWebp(rawWebp);
-          const withExif = injectWebpExif(rawWebp, meta);
-          fs.writeFileSync(stickerPath, withExif);
-        } else if (params.visualKind === "video") {
-          isAnimated = true;
-          await this.renderAnimatedWebpWithExif(params.visualPath, stickerPath, meta);
-        } else {
-          await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta);
-        }
+        const renderVisualTask = async (): Promise<void> => {
+          if (params.visualKind === "sticker") {
+            const rawWebp = fs.readFileSync(params.visualPath);
+            isAnimated = isAnimatedWebp(rawWebp);
+            const withExif = injectWebpExif(rawWebp, meta);
+            fs.writeFileSync(stickerPath, withExif);
+          } else if (params.visualKind === "video") {
+            isAnimated = true;
+            await this.renderAnimatedWebpWithExif(params.visualPath, stickerPath, meta);
+          } else {
+            await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta);
+          }
+        };
 
-        const audioSeconds = await this.transcodeAudioToOpus(params.audioInputPath, audioPath);
+        const [, audioSeconds] = await Promise.all([
+          renderVisualTask(),
+          this.transcodeAudioToOpus(params.audioInputPath, audioPath),
+        ]);
 
         return {
           stickerFilePath: stickerPath,

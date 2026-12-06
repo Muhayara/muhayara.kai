@@ -2,10 +2,21 @@ import fs from "node:fs";
 import { GoogleGenAI } from "@google/genai";
 import PQueue from "p-queue";
 import type { Logger } from "pino";
-import type { AppEnv } from "../../config/env.js";
+import type { AppEnv, GeminiThinkingLevel } from "../../config/env.js";
 import type { AuditService } from "../audit/audit-service.js";
 import type { BotDatabase } from "../db/store.js";
 import type { QueueSnapshot } from "../health/health-service.js";
+import { createIpv4KeepAliveFetch } from "./ipv4-fetch.js";
+
+export type { GeminiThinkingLevel };
+
+export const GEMINI_THINKING_LEVELS: readonly GeminiThinkingLevel[] = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+] as const;
 
 export interface GeminiModelSpec {
   readonly id: string;
@@ -13,6 +24,8 @@ export interface GeminiModelSpec {
   readonly tier: "Free & Paid" | "Paid Only";
   readonly summary: string;
   readonly supportsVision: boolean;
+  readonly supportedThinkingLevels: readonly GeminiThinkingLevel[];
+  readonly defaultThinkingLevel: GeminiThinkingLevel;
 }
 
 export const SUPPORTED_GEMINI_MODELS: readonly GeminiModelSpec[] = [
@@ -20,8 +33,10 @@ export const SUPPORTED_GEMINI_MODELS: readonly GeminiModelSpec[] = [
     id: "gemini-4-hydrogen",
     label: "Gemini 4 Hydrogen (Default)",
     tier: "Free & Paid",
-    summary: "1M token — cepat, seimbang & akurat untuk asisten harian, agentic, dan Vision gambar.",
+    summary: "1M token — cepat (default think: low), seimbang & akurat untuk asisten harian dan Vision.",
     supportsVision: true,
+    supportedThinkingLevels: ["low", "medium", "high", "xhigh"],
+    defaultThinkingLevel: "low",
   },
   {
     id: "gemini-4-argon",
@@ -29,6 +44,8 @@ export const SUPPORTED_GEMINI_MODELS: readonly GeminiModelSpec[] = [
     tier: "Free & Paid",
     summary: "1M token — penalaran frontier efisien untuk coding interaktif, analisis teknis & riset.",
     supportsVision: true,
+    supportedThinkingLevels: ["low", "medium", "high"],
+    defaultThinkingLevel: "low",
   },
   {
     id: "gemini-4-neon",
@@ -36,6 +53,8 @@ export const SUPPORTED_GEMINI_MODELS: readonly GeminiModelSpec[] = [
     tier: "Paid Only",
     summary: "1M token — kecerdasan frontier dengan penyelesaian tugas end-to-end berkecepatan tinggi.",
     supportsVision: true,
+    supportedThinkingLevels: ["low", "medium", "high", "xhigh"],
+    defaultThinkingLevel: "low",
   },
   {
     id: "gemini-4-carbon",
@@ -43,6 +62,35 @@ export const SUPPORTED_GEMINI_MODELS: readonly GeminiModelSpec[] = [
     tier: "Paid Only",
     summary: "1M token — penalaran terdalam untuk arsitektur kode rumit, pembuktian sains & audit keamanan.",
     supportsVision: true,
+    supportedThinkingLevels: ["low", "medium", "high"],
+    defaultThinkingLevel: "medium",
+  },
+  {
+    id: "gemini-3.8-flash",
+    label: "Gemini 3.8 Flash",
+    tier: "Free & Paid",
+    summary: "1M token — model Flash seri 3.8 cepat dan stabil (didukung resmi di Interactions API).",
+    supportsVision: true,
+    supportedThinkingLevels: ["low", "medium", "high"],
+    defaultThinkingLevel: "low",
+  },
+  {
+    id: "gemini-3.6-flash",
+    label: "Gemini 3.6 Flash",
+    tier: "Free & Paid",
+    summary: "1M token — Flash generasi 3.6 yang responsif dan ringan untuk chat cepat.",
+    supportsVision: true,
+    supportedThinkingLevels: ["minimal", "low", "medium", "high"],
+    defaultThinkingLevel: "low",
+  },
+  {
+    id: "gemini-flash-latest",
+    label: "Gemini Flash Latest (Alias)",
+    tier: "Free & Paid",
+    summary: "Alias otomatis ke rilis Gemini Flash stabil terbaru.",
+    supportsVision: true,
+    supportedThinkingLevels: ["low", "medium", "high"],
+    defaultThinkingLevel: "low",
   },
   {
     id: "gemini-3.5-flash-lite",
@@ -50,6 +98,8 @@ export const SUPPORTED_GEMINI_MODELS: readonly GeminiModelSpec[] = [
     tier: "Free & Paid",
     summary: "1M token — paling cepat & paling hemat kuota untuk tanya jawab ringan berfrekuensi tinggi.",
     supportsVision: true,
+    supportedThinkingLevels: ["minimal", "low", "medium", "high"],
+    defaultThinkingLevel: "minimal",
   },
   {
     id: "gemini-3.1-flash-lite",
@@ -57,6 +107,8 @@ export const SUPPORTED_GEMINI_MODELS: readonly GeminiModelSpec[] = [
     tier: "Free & Paid",
     summary: "Ultra-ringan untuk pemrosesan teks cepat.",
     supportsVision: true,
+    supportedThinkingLevels: ["minimal", "low", "medium", "high"],
+    defaultThinkingLevel: "minimal",
   },
   {
     id: "gemma-4-31b-it",
@@ -64,6 +116,8 @@ export const SUPPORTED_GEMINI_MODELS: readonly GeminiModelSpec[] = [
     tier: "Free & Paid",
     summary: "Model terbuka Gemma 4 Dense 31B parameter.",
     supportsVision: true,
+    supportedThinkingLevels: ["minimal", "low", "medium", "high"],
+    defaultThinkingLevel: "low",
   },
   {
     id: "gemma-4-26b-a4b-it",
@@ -71,6 +125,8 @@ export const SUPPORTED_GEMINI_MODELS: readonly GeminiModelSpec[] = [
     tier: "Free & Paid",
     summary: "Model terbuka Gemma 4 Mixture-of-Experts (26B total / 4B parameter aktif).",
     supportsVision: true,
+    supportedThinkingLevels: ["minimal", "low", "medium", "high"],
+    defaultThinkingLevel: "low",
   },
 ] as const;
 
@@ -83,19 +139,32 @@ const DEPRECATED_MODEL_PREFIXES = [
 ] as const;
 
 const ACTIVE_MODEL_SETTING_KEY = "ai.active_model";
+const ACTIVE_THINKING_SETTING_KEY = "ai.thinking_level";
+const DEFAULT_INTERACTION_MAX_RETRIES = 1;
 
 export type InteractionContentBlock =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "image"; readonly data: string; readonly mime_type: string };
 
+export interface InteractionRequestOptions {
+  readonly timeout?: number;
+  readonly maxRetries?: number;
+}
+
 export interface InteractionClientLike {
   interactions: {
-    create(params: {
-      model: string;
-      input: string | readonly InteractionContentBlock[];
-      system_instruction?: string;
-      previous_interaction_id?: string;
-    }): Promise<{
+    create(
+      params: {
+        model: string;
+        input: string | readonly InteractionContentBlock[];
+        system_instruction?: string;
+        previous_interaction_id?: string;
+        generation_config?: {
+          readonly thinking_level?: GeminiThinkingLevel;
+        };
+      },
+      options?: InteractionRequestOptions,
+    ): Promise<{
       id?: string;
       output_text?: string | null;
       outputText?: string | null;
@@ -111,7 +180,7 @@ export function normalizeGeminiModelId(rawModel: string): {
   readonly model: string;
   readonly substitutedFrom: string | null;
 } {
-  const cleaned = rawModel.trim().toLowerCase();
+  const cleaned = rawModel.trim().toLowerCase().replace(/^models\//, "");
   if (!cleaned) {
     return { model: "gemini-4-hydrogen", substitutedFrom: null };
   }
@@ -130,8 +199,27 @@ export function normalizeGeminiModelId(rawModel: string): {
 }
 
 export function isSupportedGeminiModel(modelId: string): boolean {
-  const normalized = modelId.trim().toLowerCase();
+  const normalized = modelId.trim().toLowerCase().replace(/^models\//, "");
   return SUPPORTED_GEMINI_MODELS.some((m) => m.id === normalized);
+}
+
+export function resolveThinkingLevelForModel(
+  modelId: string,
+  preferred: GeminiThinkingLevel,
+): GeminiThinkingLevel {
+  const normalized = modelId.trim().toLowerCase().replace(/^models\//, "");
+  const spec = SUPPORTED_GEMINI_MODELS.find((m) => m.id === normalized);
+  const allowed = spec?.supportedThinkingLevels ?? (["low", "medium", "high"] as const);
+  if (allowed.includes(preferred)) {
+    return preferred;
+  }
+  if (preferred === "minimal" && allowed.includes("low")) {
+    return "low";
+  }
+  if (preferred === "xhigh" && allowed.includes("high")) {
+    return "high";
+  }
+  return allowed[0] ?? "low";
 }
 
 export function buildInteractionInput(params: {
@@ -199,6 +287,71 @@ function normalizeVisionMimeType(rawMime: string): string {
   return "image/jpeg";
 }
 
+function isExpiredInteractionError(err: unknown): boolean {
+  const status =
+    typeof err === "object" && err !== null && "status" in err
+      ? Number((err as { status?: unknown }).status)
+      : undefined;
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+
+  if (
+    status === 408 ||
+    status === 429 ||
+    (status !== undefined && status >= 500) ||
+    msg.includes("timeout") ||
+    msg.includes("timed out") ||
+    msg.includes("abort") ||
+    msg.includes("rate limit") ||
+    msg.includes("quota") ||
+    msg.includes("econn")
+  ) {
+    return false;
+  }
+
+  return (
+    status === 400 ||
+    status === 404 ||
+    msg.includes("previous_interaction") ||
+    (msg.includes("interaction") &&
+      (msg.includes("expired") ||
+        msg.includes("not found") ||
+        msg.includes("invalid") ||
+        msg.includes("retention")))
+  );
+}
+
+function formatGeminiError(err: unknown, model: string, timeoutMs: number): Error {
+  const status =
+    typeof err === "object" && err !== null && "status" in err
+      ? Number((err as { status?: unknown }).status)
+      : undefined;
+  const name = err instanceof Error ? err.name : "";
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+
+  if (
+    name === "RequestTimeoutError" ||
+    name === "APIUserAbortError" ||
+    status === 408 ||
+    /timed?\s*out|aborted/i.test(lower)
+  ) {
+    const secs = Math.max(1, Math.round(timeoutMs / 1000));
+    return new Error(
+      `Waktu tunggu ke server Gemini (\`${model}\`) habis (> ${secs} detik). Coba ulangi atau pakai model lebih cepat via \`.aimodel\` (mis. \`gemini-3.8-flash\` / \`gemini-3.5-flash-lite\`).`,
+      { cause: err },
+    );
+  }
+
+  if (status === 429 || /resource_exhausted|rate limit|quota/i.test(lower)) {
+    return new Error(
+      `Batas kuota / rate limit model \`${model}\` tercapai (HTTP 429). Tunggu sebentar atau ganti model via \`.aimodel\`.`,
+      { cause: err },
+    );
+  }
+
+  return err instanceof Error ? err : new Error(msg);
+}
+
 export interface AskAiParams {
   readonly chatId: string;
   readonly actorId: string;
@@ -212,6 +365,8 @@ export interface AskAiParams {
 export interface AskAiResult {
   readonly answer: string;
   readonly model: string;
+  readonly thinkingLevel: GeminiThinkingLevel;
+  readonly durationMs: number;
   readonly turnsCount: number;
   readonly usedVision: boolean;
   readonly sessionResetRecovered: boolean;
@@ -221,6 +376,7 @@ export class AiService {
   private readonly client: InteractionClientLike | null;
   private readonly chatLocks = new Map<string, PQueue>();
   private activeModel: string;
+  private thinkingLevel: GeminiThinkingLevel;
   private activeRunning = 0;
 
   constructor(
@@ -234,6 +390,14 @@ export class AiService {
     const initialRaw = savedModel || env.geminiModel;
     const normalized = normalizeGeminiModelId(initialRaw);
     this.activeModel = normalized.model;
+
+    const savedThinking = store.getSetting(ACTIVE_THINKING_SETTING_KEY);
+    const validSavedThinking = GEMINI_THINKING_LEVELS.includes(
+      savedThinking as GeminiThinkingLevel,
+    )
+      ? (savedThinking as GeminiThinkingLevel)
+      : null;
+    this.thinkingLevel = validSavedThinking ?? env.geminiThinkingLevel;
 
     if (normalized.substitutedFrom) {
       logger.warn(
@@ -250,6 +414,10 @@ export class AiService {
     ) {
       this.client = new GoogleGenAI({
         apiKey: env.geminiApiKey,
+        httpOptions: {
+          timeout: env.geminiTimeoutMs,
+          fetch: createIpv4KeepAliveFetch(),
+        },
       }) as unknown as InteractionClientLike;
     } else {
       this.client = null;
@@ -262,6 +430,51 @@ export class AiService {
 
   public getActiveModel(): string {
     return this.activeModel;
+  }
+
+  public getThinkingLevel(): GeminiThinkingLevel {
+    return this.thinkingLevel;
+  }
+
+  public getEffectiveThinkingLevel(modelId: string = this.activeModel): GeminiThinkingLevel {
+    return resolveThinkingLevelForModel(modelId, this.thinkingLevel);
+  }
+
+  public setThinkingLevel(
+    rawLevel: string,
+    actorId: string,
+    actorName?: string,
+  ): {
+    readonly level: GeminiThinkingLevel;
+    readonly effectiveForActiveModel: GeminiThinkingLevel;
+  } {
+    const cleaned = rawLevel.trim().toLowerCase() as GeminiThinkingLevel;
+    if (!GEMINI_THINKING_LEVELS.includes(cleaned)) {
+      throw new Error(
+        `Level thinking \`${rawLevel}\` tidak valid. Pilihan: ${GEMINI_THINKING_LEVELS.join(", ")}.`,
+      );
+    }
+
+    this.thinkingLevel = cleaned;
+    this.store.setSetting(ACTIVE_THINKING_SETTING_KEY, cleaned);
+
+    const effectiveForActiveModel = resolveThinkingLevelForModel(this.activeModel, cleaned);
+
+    this.audit?.record({
+      actorId,
+      actorName,
+      action: "AI_THINKING_LEVEL",
+      target: cleaned,
+      status: "ok",
+      severity: "info",
+      detail: {
+        requestedLevel: cleaned,
+        effectiveForActiveModel,
+        model: this.activeModel,
+      },
+    });
+
+    return { level: cleaned, effectiveForActiveModel };
   }
 
   public setActiveModel(rawModel: string, actorId: string, actorName?: string): {
@@ -356,36 +569,58 @@ export class AiService {
           imageMimeType: imageMime,
         });
 
-        const existingSession = this.store.getAiSession(params.chatId);
+        const rawSession = this.store.getAiSession(params.chatId);
         const model = this.activeModel;
+        // Jika model berubah sejak sesi terakhir, mulai sesi bersih agar tidak membawa signature model lama
+        const existingSession =
+          rawSession && rawSession.model === model ? rawSession : null;
+        if (rawSession && rawSession.model !== model) {
+          this.store.clearAiSession(params.chatId);
+        }
+        const effectiveThinkingLevel = this.getEffectiveThinkingLevel(model);
         const sysInstruction = this.buildSystemInstruction();
+        const requestOptions: InteractionRequestOptions = {
+          timeout: this.env.geminiTimeoutMs,
+          maxRetries: DEFAULT_INTERACTION_MAX_RETRIES,
+        };
+        const generationConfig = {
+          thinking_level: effectiveThinkingLevel,
+        };
 
         let interaction;
         let sessionResetRecovered = false;
 
         try {
-          interaction = await this.client!.interactions.create({
-            model,
-            input: inputPayload,
-            system_instruction: sysInstruction,
-            ...(existingSession?.lastInteractionId
-              ? { previous_interaction_id: existingSession.lastInteractionId }
-              : {}),
-          });
+          interaction = await this.client!.interactions.create(
+            {
+              model,
+              input: inputPayload,
+              system_instruction: sysInstruction,
+              generation_config: generationConfig,
+              ...(existingSession?.lastInteractionId
+                ? { previous_interaction_id: existingSession.lastInteractionId }
+                : {}),
+            },
+            requestOptions,
+          );
         } catch (firstErr) {
-          // Jika previous_interaction_id sudah kedaluwarsa (mis. retensi 1 hari Free Tier), ulangi bersih 1x
-          if (existingSession?.lastInteractionId) {
+          // Hanya reset & ulangi bersih jika error berasal dari previous_interaction_id yang kedaluwarsa/tidak valid
+          if (existingSession?.lastInteractionId && isExpiredInteractionError(firstErr)) {
             this.logger.info(
               { chatId: params.chatId, err: String(firstErr) },
               "Sesi AI sebelumnya kedaluwarsa/tidak valid, memulai ulang sesi baru secara otomatis.",
             );
             this.store.clearAiSession(params.chatId);
             sessionResetRecovered = true;
-            interaction = await this.client!.interactions.create({
-              model,
-              input: inputPayload,
-              system_instruction: sysInstruction,
-            });
+            interaction = await this.client!.interactions.create(
+              {
+                model,
+                input: inputPayload,
+                system_instruction: sysInstruction,
+                generation_config: generationConfig,
+              },
+              requestOptions,
+            );
           } else {
             throw firstErr;
           }
@@ -406,7 +641,18 @@ export class AiService {
           turnsCount = saved.turnsCount;
         }
 
+        const durationMs = Date.now() - startedAt;
         const usedVision = Boolean(imageBase64);
+        this.logger.info(
+          {
+            chatId: params.chatId,
+            model,
+            thinkingLevel: effectiveThinkingLevel,
+            usedVision,
+            durationMs,
+          },
+          "AI interaction selesai.",
+        );
         this.audit?.record({
           actorId: params.actorId,
           actorName: params.actorName,
@@ -416,21 +662,35 @@ export class AiService {
           severity: "info",
           detail: {
             model,
+            thinkingLevel: effectiveThinkingLevel,
             vision: usedVision,
             turnsCount,
-            durationMs: Date.now() - startedAt,
+            durationMs,
           },
         });
 
         return {
           answer,
           model,
+          thinkingLevel: effectiveThinkingLevel,
+          durationMs,
           turnsCount,
           usedVision,
           sessionResetRecovered,
         };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const durationMs = Date.now() - startedAt;
+        const formattedErr = formatGeminiError(err, this.activeModel, this.env.geminiTimeoutMs);
+        const msg = formattedErr.message;
+        this.logger.warn(
+          {
+            chatId: params.chatId,
+            model: this.activeModel,
+            durationMs,
+            err: msg,
+          },
+          "AI interaction gagal.",
+        );
         this.audit?.record({
           actorId: params.actorId,
           actorName: params.actorName,
@@ -442,10 +702,10 @@ export class AiService {
             model: this.activeModel,
             vision: Boolean(params.imageFilePath),
             err: msg,
-            durationMs: Date.now() - startedAt,
+            durationMs,
           },
         });
-        throw err;
+        throw formattedErr;
       } finally {
         this.activeRunning = Math.max(0, this.activeRunning - 1);
       }

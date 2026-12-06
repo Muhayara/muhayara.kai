@@ -100,6 +100,11 @@ function readDimensionsFromSimpleWebp(chunks: readonly RiffChunk[]): {
   return { width: 512, height: 512, hasAlpha };
 }
 
+function readUInt24LE(buf: Buffer, offset: number): number {
+  if (offset + 3 > buf.length) return 0;
+  return (buf[offset] ?? 0) | ((buf[offset + 1] ?? 0) << 8) | ((buf[offset + 2] ?? 0) << 16);
+}
+
 function writeUInt24LE(buf: Buffer, value: number, offset: number): void {
   const clamped = Math.max(0, Math.min(0xffffff, value));
   buf[offset] = clamped & 0xff;
@@ -174,41 +179,50 @@ export function isAnimatedWebp(webp: Buffer): boolean {
   }
 }
 
-/**
- * Extracts the first ANMF frame payload as a standalone single-frame WebP
- * so standard `ffmpeg` builds without animated WebP demuxers can still render PNGs cleanly.
- */
-export function extractFirstStaticWebpFrame(webp: Buffer): Buffer {
-  const chunks = parseWebpChunks(webp);
-  const anmf = chunks.find((c) => c.fourCC === "ANMF");
-  if (!anmf || anmf.data.length <= 24) {
-    return webp;
-  }
+export interface ExtractedWebpAnimFrame {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly durationMs: number;
+  readonly blend: boolean;
+  readonly disposeToBg: boolean;
+  readonly webpBytes: Buffer;
+}
 
-  // ANMF payload: 16-byte frame header followed by frame subchunks (ALPH / VP8 / VP8L)
-  const frameWidth = ((anmf.data[6] ?? 0) | ((anmf.data[7] ?? 0) << 8) | ((anmf.data[8] ?? 0) << 16)) + 1;
-  const frameHeight = ((anmf.data[9] ?? 0) | ((anmf.data[10] ?? 0) << 8) | ((anmf.data[11] ?? 0) << 16)) + 1;
+export interface ExtractedWebpAnimation {
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
+  readonly frames: readonly ExtractedWebpAnimFrame[];
+}
+
+function wrapAnmfSubchunksToStandaloneWebp(
+  anmfData: Buffer,
+  frameWidth: number,
+  frameHeight: number,
+): Buffer | null {
   const subChunks: RiffChunk[] = [];
   let offset = 16;
 
-  while (offset + 8 <= anmf.data.length) {
-    const fourCC = anmf.data.toString("ascii", offset, offset + 4);
-    const size = anmf.data.readUInt32LE(offset + 4);
+  while (offset + 8 <= anmfData.length) {
+    const fourCC = anmfData.toString("ascii", offset, offset + 4);
+    const size = anmfData.readUInt32LE(offset + 4);
     const start = offset + 8;
-    const end = Math.min(start + size, anmf.data.length);
-    subChunks.push({
-      fourCC,
-      data: Buffer.from(anmf.data.subarray(start, end)),
-    });
+    const end = Math.min(start + size, anmfData.length);
+    if (fourCC === "ALPH" || fourCC === "VP8 " || fourCC === "VP8L") {
+      subChunks.push({
+        fourCC,
+        data: Buffer.from(anmfData.subarray(start, end)),
+      });
+    }
     offset = start + size + (size % 2);
   }
 
   if (subChunks.length === 0) {
-    return webp;
+    return null;
   }
 
-  const hasAlpha = subChunks.some((c) => c.fourCC === "ALPH" || c.fourCC === "VP8L");
-  if (hasAlpha && subChunks.some((c) => c.fourCC === "ALPH")) {
+  if (subChunks.some((c) => c.fourCC === "ALPH")) {
     const vp8x = Buffer.alloc(10, 0);
     vp8x[0] = VP8X_ALPHA_FLAG;
     writeUInt24LE(vp8x, Math.max(0, frameWidth - 1), 4);
@@ -217,4 +231,195 @@ export function extractFirstStaticWebpFrame(webp: Buffer): Buffer {
   }
 
   return assembleWebpChunks(subChunks);
+}
+
+/**
+ * Extracts all `ANMF` animation frames (standalone single-frame WebPs + canvas placement,
+ * duration, blending & disposal flags) according to RFC 9649 WebP Container Specification.
+ */
+export function extractAnimatedWebpFrames(
+  webp: Buffer,
+  maxFrames: number = 180,
+): ExtractedWebpAnimation {
+  const chunks = parseWebpChunks(webp);
+  const vp8x = chunks.find((c) => c.fourCC === "VP8X");
+
+  let canvasWidth = vp8x && vp8x.data.length >= 10 ? readUInt24LE(vp8x.data, 4) + 1 : 0;
+  let canvasHeight = vp8x && vp8x.data.length >= 10 ? readUInt24LE(vp8x.data, 7) + 1 : 0;
+
+  const frames: ExtractedWebpAnimFrame[] = [];
+  for (const chunk of chunks) {
+    if (chunk.fourCC !== "ANMF" || chunk.data.length <= 24) continue;
+    if (frames.length >= maxFrames) break;
+
+    const x = readUInt24LE(chunk.data, 0) * 2;
+    const y = readUInt24LE(chunk.data, 3) * 2;
+    const width = readUInt24LE(chunk.data, 6) + 1;
+    const height = readUInt24LE(chunk.data, 9) + 1;
+    const rawDuration = readUInt24LE(chunk.data, 12);
+    const durationMs = rawDuration <= 10 ? 80 : Math.min(5_000, rawDuration);
+    const flags = chunk.data[15] ?? 0;
+    const blend = (flags & 0x02) === 0;
+    const disposeToBg = (flags & 0x01) !== 0;
+
+    const standalone = wrapAnmfSubchunksToStandaloneWebp(chunk.data, width, height);
+    if (!standalone) continue;
+
+    canvasWidth = Math.max(canvasWidth, x + width);
+    canvasHeight = Math.max(canvasHeight, y + height);
+
+    frames.push({
+      x,
+      y,
+      width,
+      height,
+      durationMs,
+      blend,
+      disposeToBg,
+      webpBytes: standalone,
+    });
+  }
+
+  return {
+    canvasWidth: canvasWidth || 512,
+    canvasHeight: canvasHeight || 512,
+    frames,
+  };
+}
+
+/**
+ * Extracts the first ANMF frame payload as a standalone single-frame WebP
+ * so standard `ffmpeg` builds without animated WebP demuxers can still render PNGs cleanly.
+ */
+export function extractFirstStaticWebpFrame(webp: Buffer): Buffer {
+  const extracted = extractAnimatedWebpFrames(webp, 1);
+  return extracted.frames[0]?.webpBytes ?? webp;
+}
+
+export function compositeRgbaFrameOntoCanvas(params: {
+  readonly canvas: Buffer;
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
+  readonly frameRgba: Buffer;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly blend: boolean;
+}): void {
+  const { canvas, canvasWidth, canvasHeight, frameRgba, x, y, width, height, blend } = params;
+
+  for (let fy = 0; fy < height; fy++) {
+    const cy = y + fy;
+    if (cy < 0 || cy >= canvasHeight) continue;
+
+    for (let fx = 0; fx < width; fx++) {
+      const cx = x + fx;
+      if (cx < 0 || cx >= canvasWidth) continue;
+
+      const sOff = (fy * width + fx) * 4;
+      const dOff = (cy * canvasWidth + cx) * 4;
+
+      const sr = frameRgba[sOff] ?? 0;
+      const sg = frameRgba[sOff + 1] ?? 0;
+      const sb = frameRgba[sOff + 2] ?? 0;
+      const sa = frameRgba[sOff + 3] ?? 0;
+
+      if (!blend || sa === 255) {
+        canvas[dOff] = sr;
+        canvas[dOff + 1] = sg;
+        canvas[dOff + 2] = sb;
+        canvas[dOff + 3] = sa;
+      } else if (sa > 0) {
+        const da = canvas[dOff + 3] ?? 0;
+        if (da === 0) {
+          canvas[dOff] = sr;
+          canvas[dOff + 1] = sg;
+          canvas[dOff + 2] = sb;
+          canvas[dOff + 3] = sa;
+        } else {
+          const invSa = 255 - sa;
+          const outA255 = sa * 255 + da * invSa;
+          canvas[dOff] = Math.round((sr * sa * 255 + (canvas[dOff] ?? 0) * da * invSa) / outA255);
+          canvas[dOff + 1] = Math.round(
+            (sg * sa * 255 + (canvas[dOff + 1] ?? 0) * da * invSa) / outA255,
+          );
+          canvas[dOff + 2] = Math.round(
+            (sb * sa * 255 + (canvas[dOff + 2] ?? 0) * da * invSa) / outA255,
+          );
+          canvas[dOff + 3] = Math.round(outA255 / 255);
+        }
+      }
+    }
+  }
+}
+
+export function disposeRgbaCanvasRect(
+  canvas: Buffer,
+  canvasWidth: number,
+  canvasHeight: number,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): void {
+  for (let fy = 0; fy < height; fy++) {
+    const cy = y + fy;
+    if (cy < 0 || cy >= canvasHeight) continue;
+    for (let fx = 0; fx < width; fx++) {
+      const cx = x + fx;
+      if (cx < 0 || cx >= canvasWidth) continue;
+      const dOff = (cy * canvasWidth + cx) * 4;
+      canvas[dOff] = 0;
+      canvas[dOff + 1] = 0;
+      canvas[dOff + 2] = 0;
+      canvas[dOff + 3] = 0;
+    }
+  }
+}
+
+export function flattenRgbaCanvasToRgb24(params: {
+  readonly canvas: Buffer;
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
+  readonly outRgb: Buffer;
+  readonly outWidth: number;
+  readonly outHeight: number;
+  readonly bgColor?: readonly [number, number, number];
+}): void {
+  const { canvas, canvasWidth, canvasHeight, outRgb, outWidth, outHeight } = params;
+  const [bgR, bgG, bgB] = params.bgColor ?? [255, 255, 255];
+
+  for (let y = 0; y < outHeight; y++) {
+    for (let x = 0; x < outWidth; x++) {
+      const oOff = (y * outWidth + x) * 3;
+      if (x >= canvasWidth || y >= canvasHeight) {
+        outRgb[oOff] = bgR;
+        outRgb[oOff + 1] = bgG;
+        outRgb[oOff + 2] = bgB;
+        continue;
+      }
+
+      const cOff = (y * canvasWidth + x) * 4;
+      const r = canvas[cOff] ?? 0;
+      const g = canvas[cOff + 1] ?? 0;
+      const b = canvas[cOff + 2] ?? 0;
+      const a = canvas[cOff + 3] ?? 0;
+
+      if (a === 255) {
+        outRgb[oOff] = r;
+        outRgb[oOff + 1] = g;
+        outRgb[oOff + 2] = b;
+      } else if (a === 0) {
+        outRgb[oOff] = bgR;
+        outRgb[oOff + 1] = bgG;
+        outRgb[oOff + 2] = bgB;
+      } else {
+        const invA = 255 - a;
+        outRgb[oOff] = Math.round((r * a + bgR * invA) / 255);
+        outRgb[oOff + 1] = Math.round((g * a + bgG * invA) / 255);
+        outRgb[oOff + 2] = Math.round((b * a + bgB * invA) / 255);
+      }
+    }
+  }
 }

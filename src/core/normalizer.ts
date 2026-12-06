@@ -239,8 +239,21 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   const rawQuoted = unwrapMessageObject(asRecord(contextInfo?.quotedMessage));
   if (rawQuoted) {
     const quotedExtracted = extractTextFromMessage(rawQuoted);
-    const quotedMedia = extractMediaFromMessage(rawQuoted);
+    let quotedMedia = extractMediaFromMessage(rawQuoted);
     const stanzaId = typeof contextInfo?.stanzaId === "string" ? contextInfo.stanzaId : null;
+    if (stanzaId && quotedMedia?.kind === "sticker" && !quotedMedia.pairedAudioMessage) {
+      const cachedSent = unwrapMessageObject(
+        asRecord(params.responder.getCachedSentMessage?.(stanzaId)),
+      );
+      const cachedMedia = extractMediaFromMessage(cachedSent);
+      if (cachedMedia?.pairedAudioMessage) {
+        quotedMedia = {
+          ...quotedMedia,
+          seconds: cachedMedia.seconds ?? quotedMedia.seconds,
+          pairedAudioMessage: cachedMedia.pairedAudioMessage,
+        };
+      }
+    }
     const qParticipant =
       typeof contextInfo?.participant === "string" ? normalizeUserJid(contextInfo.participant) : null;
     quoted = {

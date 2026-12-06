@@ -1,5 +1,28 @@
-import type { Command, InboundMediaDescriptor } from "../../core/types.js";
-import type { StickerService } from "../../services/media/sticker-service.js";
+import type {
+  Command,
+  DownloadedInboundMedia,
+  InboundMediaDescriptor,
+} from "../../core/types.js";
+import type { StickerReverseMode, StickerService } from "../../services/media/sticker-service.js";
+
+function parseReverseMode(triggerOrArg: string, rawText: string): StickerReverseMode {
+  const arg = triggerOrArg.trim().toLowerCase();
+  const cmdWord = rawText.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+
+  if (arg === "mp3" || arg === "audio" || cmdWord.endsWith("tomp3")) {
+    return "mp3";
+  }
+  if (arg === "png" || arg === "img" || cmdWord.endsWith("topng")) {
+    return "png";
+  }
+  if (arg === "gif" || cmdWord.endsWith("togif")) {
+    return "gif";
+  }
+  if (arg === "vid" || arg === "video" || arg === "mp4" || cmdWord.endsWith("tovid")) {
+    return "video";
+  }
+  return "auto";
+}
 
 export function createToImgCommand(
   stickerService: StickerService,
@@ -7,17 +30,24 @@ export function createToImgCommand(
 ): Command {
   return {
     name: "toimg",
-    aliases: ["topng"],
+    aliases: ["topng", "togif", "tovid", "tomp3"],
     category: "media",
-    description: "Ubah stiker WhatsApp menjadi gambar PNG (dan ambil audio jika stiker bersuara).",
-    usage: "toimg",
+    description:
+      "Ubah stiker ke media asli: stiker biasa → PNG, stiker animasi → GIF, stiker bersuara → Video ringan / MP3.",
+    usage: "toimg [mp3 | video | gif | png]",
     permission: "whitelist",
     cooldownMs: 2_500,
-    async run(ctx) {
+    async run(ctx, args) {
       const quotedMedia = ctx.quoted?.media;
       if (!quotedMedia || quotedMedia.kind !== "sticker") {
         await ctx.reply(
-          `🖼️ *Sticker to Image*\nSilakan *reply* sebuah stiker dengan perintah \`${defaultPrefix}toimg\`.`,
+          [
+            "🖼️ *Konversi Stiker ke Gambar / GIF / Video / MP3*",
+            `Silakan *reply* sebuah stiker dengan:`,
+            `• \`${defaultPrefix}toimg\` — Otomatis: PNG (statis), GIF (animasi), atau Video MP4 ringan (stiker bersuara)`,
+            `• \`${defaultPrefix}toimg mp3\` (atau \`${defaultPrefix}tomp3\`) — Ekstrak suara stiker audio menjadi file MP3`,
+            `• \`${defaultPrefix}toimg png\` — Ambil gambar statis PNG`,
+          ].join("\n"),
         );
         return;
       }
@@ -27,30 +57,25 @@ export function createToImgCommand(
         return;
       }
 
+      const mode = parseReverseMode(args[0] ?? "", ctx.text);
+      if (mode === "mp3" && !quotedMedia.pairedAudioMessage) {
+        await ctx.reply("⚠️ Stiker yang di-reply tidak memiliki suara (bukan Sound Sticker).");
+        return;
+      }
+
       await ctx.react("⏳").catch(() => {});
-      const downloadedSticker = await ctx.downloadMedia(quotedMedia, 10 * 1024 * 1024);
+
+      let downloadedSticker: DownloadedInboundMedia | null = null;
+      let downloadedAudio: DownloadedInboundMedia | null = null;
 
       try {
-        const png = await stickerService.convertStickerToPng({
-          actorId: ctx.senderId,
-          stickerPath: downloadedSticker.filePath,
-        });
+        const stickerPromise: Promise<DownloadedInboundMedia | null> =
+          mode !== "mp3"
+            ? ctx.downloadMedia(quotedMedia, 10 * 1024 * 1024)
+            : Promise.resolve(null);
 
-        try {
-          await ctx.sendMedia({
-            kind: "image",
-            filePath: png.filePath,
-            mimetype: "image/png",
-            caption: png.wasAnimated
-              ? "🖼️ Gambar diekstrak dari frame pertama stiker animasi."
-              : undefined,
-          });
-        } finally {
-          png.cleanup();
-        }
-
-        // Bonus: jika stiker yang di-reply adalah WA Beta Sound Sticker, ikut kirimkan audionya!
-        if (quotedMedia.pairedAudioMessage) {
+        let audioPromise: Promise<DownloadedInboundMedia | null> = Promise.resolve(null);
+        if (quotedMedia.pairedAudioMessage && mode !== "png") {
           const pairedAudioDescriptor: InboundMediaDescriptor = {
             kind: "audio",
             mimetype:
@@ -63,19 +88,68 @@ export function createToImgCommand(
             isAnimated: false,
             rawMediaMessage: quotedMedia.pairedAudioMessage,
           };
+          audioPromise = ctx.downloadMedia(pairedAudioDescriptor, 8 * 1024 * 1024);
+        }
 
-          const dlAudio = await ctx.downloadMedia(pairedAudioDescriptor, 5 * 1024 * 1024);
-          try {
+        const [stickerSettled, audioSettled] = await Promise.allSettled([
+          stickerPromise,
+          audioPromise,
+        ]);
+
+        if (stickerSettled.status === "fulfilled") {
+          downloadedSticker = stickerSettled.value;
+        }
+        if (audioSettled.status === "fulfilled") {
+          downloadedAudio = audioSettled.value;
+        }
+        if (stickerSettled.status === "rejected") {
+          throw stickerSettled.reason;
+        }
+        if (audioSettled.status === "rejected") {
+          throw audioSettled.reason;
+        }
+
+        const converted = await stickerService.convertStickerMedia({
+          actorId: ctx.senderId,
+          stickerPath: downloadedSticker ? downloadedSticker.filePath : "",
+          audioPath: downloadedAudio ? downloadedAudio.filePath : null,
+          mode,
+        });
+
+        try {
+          if (converted.kind === "png") {
+            await ctx.sendMedia({
+              kind: "image",
+              filePath: converted.filePath,
+              mimetype: "image/png",
+            });
+          } else if (converted.kind === "gif") {
+            await ctx.sendMedia({
+              kind: "video",
+              filePath: converted.filePath,
+              mimetype: "video/mp4",
+              gifPlayback: true,
+            });
+          } else if (converted.kind === "video") {
+            await ctx.sendMedia({
+              kind: "video",
+              filePath: converted.filePath,
+              mimetype: "video/mp4",
+              caption: quotedMedia.pairedAudioMessage
+                ? `🔊 Video ringan dari Sound Sticker _(ketik \`${defaultPrefix}toimg mp3\` jika hanya ingin file MP3)_`
+                : undefined,
+            });
+          } else if (converted.kind === "mp3") {
             await ctx.sendMedia({
               kind: "audio",
-              filePath: dlAudio.filePath,
-              mimetype: "audio/ogg; codecs=opus",
+              filePath: converted.filePath,
+              mimetype: "audio/mpeg",
               ptt: false,
-              fileName: "sticker_sound.ogg",
+              fileName: "sticker_sound.mp3",
             });
-          } finally {
-            dlAudio.cleanup();
           }
+        } finally {
+          converted.cleanup();
         }
 
         await ctx.react("✅").catch(() => {});
@@ -84,7 +158,8 @@ export function createToImgCommand(
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Konversi Stiker Gagal:* ${msg}`);
       } finally {
-        downloadedSticker.cleanup();
+        downloadedSticker?.cleanup();
+        downloadedAudio?.cleanup();
       }
     },
   };

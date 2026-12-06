@@ -17,7 +17,7 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
   - **Reddit** (`.reddit`): Video `v.redd.it` dengan audio (merge via `ffmpeg`), galeri foto, GIF
   - **Auto-Detect & Statistik:** `.dl <link>` dan `.mystats`
 - **Sticker Maker & WhatsApp Beta Sound Sticker (`.s`, `.toimg`, `.ssound`):**
-  - Pembuatan stiker statis (`<= 100 KB`) & animasi (`<= 500 KB`) lengkap dengan metadata RIFF EXIF pack/author, konversi stiker ke PNG (`.toimg`), serta **Stiker Bersuara (WhatsApp Beta Sound Sticker)** dari video pendek maupun penggabungan stiker/gambar + Voice Note/audio (`.ssound`).
+  - Pembuatan stiker statis (`<= 100 KB`) & animasi (`<= 500 KB`) lengkap dengan metadata RIFF EXIF pack/author, konversi balik cerdas (`.toimg`: stiker statis → PNG, stiker animasi → GIF, Sound Sticker → Video MP4 ringan atau `.toimg mp3` / `.tomp3`), serta **Stiker Bersuara (WhatsApp Beta Sound Sticker)** dari video pendek maupun penggabungan stiker/gambar + Voice Note/audio (`.ssound`).
 - **AI Assistant & Vision Terbaru (`.ai`, `.aimodel`):**
   - Berbasis SDK resmi `@google/genai` (`Interactions API` `v1`) dengan default `gemini-4-hydrogen`, mendukung percakapan berlanjut (*stateful multi-turn*), analisa foto/gambar (*Vision*), rangkuman pesan yang di-reply, dan pergantian model secara live (`.aimodel`).
 
