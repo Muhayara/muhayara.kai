@@ -1,0 +1,270 @@
+import type { Logger } from "pino";
+import { formatJakartaTimestamp, type AuditService } from "../audit/audit-service.js";
+import type { BotDatabase, ReminderRow } from "../db/store.js";
+import { cleanStaleTempFiles } from "../health/health-service.js";
+import { isGroupJid, jidToDigits } from "../../utils/jid.js";
+
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000; // Asia/Jakarta UTC+7 (tanpa DST)
+const MIN_DURATION_MS = 10_000; // minimal 10 detik
+const MAX_DURATION_MS = 365 * 24 * 60 * 60 * 1000; // maksimal 1 tahun
+export const MAX_ACTIVE_REMINDERS_PER_USER = 10;
+export const MISSED_GRACE_WINDOW_MS = 15 * 60 * 1000; // >= 15 menit terlambat saat bot mati => missed
+
+export interface ParsedReminderInput {
+  readonly triggerAtMs: number;
+  readonly message: string;
+}
+
+/**
+ * Mem-parsing input `.remind <spesifikasi_waktu> <pesan>`:
+ * 1) Durasi relatif: `30s`, `10m`, `2h`, `1d`, `1h30m`, `15menit`, `2jam`, `1hari`
+ * 2) Jam WIB hari ini / besok: `07:30` atau `21.15` (WIB / UTC+7)
+ * 3) Tanggal & jam WIB spesifik: `2026-12-09 08:30`
+ */
+export function parseReminderCommandInput(
+  rawArgs: string,
+  nowMs: number = Date.now(),
+): ParsedReminderInput | null {
+  const trimmed = rawArgs.trim();
+  if (!trimmed) return null;
+
+  // Format 1: Tanggal + Jam eksplisit `YYYY-MM-DD HH:mm` <pesan>
+  const dateTimeMatch =
+    /^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2})[:.](\d{2})(?:\s+([\s\S]+))?$/.exec(trimmed);
+  if (dateTimeMatch) {
+    const year = Number(dateTimeMatch[1]);
+    const month = Number(dateTimeMatch[2]);
+    const day = Number(dateTimeMatch[3]);
+    const hour = Number(dateTimeMatch[4]);
+    const minute = Number(dateTimeMatch[5]);
+    const message = (dateTimeMatch[6] ?? "").trim();
+
+    if (
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > 31 ||
+      hour < 0 ||
+      hour > 23 ||
+      minute < 0 ||
+      minute > 59 ||
+      !message
+    ) {
+      return null;
+    }
+
+    const triggerAtMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0) - WIB_OFFSET_MS;
+    const diff = triggerAtMs - nowMs;
+    if (diff < MIN_DURATION_MS || diff > MAX_DURATION_MS) {
+      throw new Error(
+        diff < MIN_DURATION_MS
+          ? "Waktu pengingat sudah lewat atau kurang dari 10 detik dari sekarang."
+          : "Waktu pengingat maksimal 365 hari ke depan.",
+      );
+    }
+
+    return { triggerAtMs, message };
+  }
+
+  const firstSpace = trimmed.search(/\s/);
+  if (firstSpace <= 0) return null;
+
+  const timeSpec = trimmed.slice(0, firstSpace).trim().toLowerCase();
+  const message = trimmed.slice(firstSpace).trim();
+  if (!message) return null;
+
+  // Format 2: Jam harian WIB `HH:mm` atau `HH.mm`
+  const clockMatch = /^(\d{1,2})[:.](\d{2})$/.exec(timeSpec);
+  if (clockMatch) {
+    const hour = Number(clockMatch[1]);
+    const minute = Number(clockMatch[2]);
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+      return null;
+    }
+
+    const wibNow = new Date(nowMs + WIB_OFFSET_MS);
+    let candidateMs =
+      Date.UTC(
+        wibNow.getUTCFullYear(),
+        wibNow.getUTCMonth(),
+        wibNow.getUTCDate(),
+        hour,
+        minute,
+        0,
+        0,
+      ) - WIB_OFFSET_MS;
+
+    if (candidateMs <= nowMs + 5_000) {
+      candidateMs += 24 * 60 * 60 * 1000; // Jadwalkan besok pada jam yang sama
+    }
+
+    return { triggerAtMs: candidateMs, message };
+  }
+
+  // Format 3: Komposit durasi relatif `1h30m`, `15m`, `45s`, `2jam`, `10menit`, `1hari`
+  const unitRegex = /(\d+)\s*(d|hari|h|j|jam|m|min|menit|s|sec|detik)/gi;
+  let totalMs = 0;
+  let matchedChars = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = unitRegex.exec(timeSpec)) !== null) {
+    const amount = Number(m[1]);
+    const unit = (m[2] ?? "").toLowerCase();
+    matchedChars += m[0].length;
+
+    if (unit === "d" || unit === "hari") {
+      totalMs += amount * 24 * 60 * 60 * 1000;
+    } else if (unit === "h" || unit === "j" || unit === "jam") {
+      totalMs += amount * 60 * 60 * 1000;
+    } else if (unit === "m" || unit === "min" || unit === "menit") {
+      totalMs += amount * 60 * 1000;
+    } else {
+      totalMs += amount * 1000;
+    }
+  }
+
+  if (matchedChars !== timeSpec.replace(/\s+/g, "").length || totalMs <= 0) {
+    return null;
+  }
+
+  if (totalMs < MIN_DURATION_MS) {
+    throw new Error("Durasi pengingat minimal 10 detik (contoh: `30s` atau `5m`).");
+  }
+  if (totalMs > MAX_DURATION_MS) {
+    throw new Error("Durasi pengingat maksimal 365 hari.");
+  }
+
+  return {
+    triggerAtMs: nowMs + totalMs,
+    message,
+  };
+}
+
+export interface SchedulerServiceDeps {
+  readonly store: BotDatabase;
+  readonly tmpRoot: string;
+  readonly logger: Logger;
+  readonly audit?: AuditService;
+  readonly isConnected?: () => boolean;
+  readonly sendReminder: (params: {
+    readonly chatId: string;
+    readonly text: string;
+    readonly mentions?: readonly string[];
+  }) => Promise<void>;
+  readonly tickIntervalMs?: number;
+}
+
+export class SchedulerService {
+  private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private housekeepingTimer: ReturnType<typeof setInterval> | null = null;
+  private tickInFlight = false;
+
+  constructor(private readonly deps: SchedulerServiceDeps) {}
+
+  public start(): void {
+    if (this.tickTimer) return;
+    const intervalMs = this.deps.tickIntervalMs ?? 15_000;
+
+    void this.processDueReminders();
+
+    this.tickTimer = setInterval(() => {
+      void this.processDueReminders();
+    }, intervalMs);
+    this.tickTimer.unref?.();
+
+    // Pembersihan berkala tiap 1 jam: file temp > 1 jam & sesi AI tidak aktif > 7 hari
+    this.housekeepingTimer = setInterval(() => {
+      try {
+        cleanStaleTempFiles(this.deps.tmpRoot, 60 * 60 * 1000);
+        this.deps.store.purgeStaleAiSessions(7 * 24 * 60 * 60 * 1000);
+      } catch (err) {
+        this.deps.logger.debug({ err: String(err) }, "Housekeeping berkala dilewati");
+      }
+    }, 60 * 60 * 1000);
+    this.housekeepingTimer.unref?.();
+  }
+
+  public stop(): void {
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+    if (this.housekeepingTimer) {
+      clearInterval(this.housekeepingTimer);
+      this.housekeepingTimer = null;
+    }
+  }
+
+  public async processDueReminders(nowMs: number = Date.now()): Promise<{
+    readonly sent: number;
+    readonly missed: number;
+  }> {
+    if (this.tickInFlight) return { sent: 0, missed: 0 };
+    if (this.deps.isConnected && !this.deps.isConnected()) {
+      return { sent: 0, missed: 0 };
+    }
+    this.tickInFlight = true;
+
+    let sent = 0;
+    let missed = 0;
+
+    try {
+      const dueRows: ReminderRow[] = this.deps.store.listDuePendingReminders(nowMs, 20);
+
+      for (const row of dueRows) {
+        const delayMs = nowMs - row.triggerAt;
+        if (delayMs >= MISSED_GRACE_WINDOW_MS) {
+          this.deps.store.updateReminderStatus(row.id, "missed");
+          missed += 1;
+          this.deps.logger.info(
+            { reminderId: row.id, delayMinutes: Math.round(delayMs / 60_000) },
+            "Pengingat ditandai missed karena terlewat >= 15 menit saat bot offline",
+          );
+          continue;
+        }
+
+        const isLate = delayMs >= 90_000;
+        const lateBadge = isLate ? " _(terlambat)_" : "";
+        const isGroup = isGroupJid(row.chatId);
+        const userTagPart = row.userId.split("@")[0] ?? (jidToDigits(row.userId) || "User");
+        const header = isGroup
+          ? `⏰ *PENGINGAT* untuk @${userTagPart}${lateBadge}`
+          : `⏰ *PENGINGAT WAKTU*${lateBadge}`;
+
+        const body = [
+          header,
+          `📝 ${row.message}`,
+          `🕒 Jadwal: ${formatJakartaTimestamp(row.triggerAt)} WIB`,
+        ].join("\n");
+
+        try {
+          await this.deps.sendReminder({
+            chatId: row.chatId,
+            text: body,
+            ...(isGroup ? { mentions: [row.userId] } : {}),
+          });
+          // Status diubah ke 'done' HANYA setelah pengiriman berhasil
+          this.deps.store.updateReminderStatus(row.id, "done");
+          sent += 1;
+          this.deps.audit?.record({
+            actorId: row.userId,
+            action: "COMMAND",
+            target: "scheduler.reminder.deliver",
+            status: "ok",
+            severity: "info",
+            detail: { reminderId: row.id, late: isLate },
+          });
+        } catch (err) {
+          this.deps.logger.warn(
+            { reminderId: row.id, err: String(err) },
+            "Gagal mengirim pengingat (akan dicoba ulang pada tick berikutnya)",
+          );
+        }
+      }
+    } finally {
+      this.tickInFlight = false;
+    }
+
+    return { sent, missed };
+  }
+}

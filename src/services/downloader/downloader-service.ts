@@ -10,6 +10,10 @@ import type { BotDatabase } from "../db/store.js";
 import type { QueueSnapshot } from "../health/health-service.js";
 import { JereXdKeyPool } from "./jerexd-client.js";
 import { downloadInstagramMedia } from "./providers/ig.js";
+import {
+  downloadExtendedPlatformMedia,
+  searchAndDownloadSong,
+} from "./providers/jerexd-platforms.js";
 import { downloadRedditMedia } from "./providers/reddit.js";
 import { downloadTikTokMedia } from "./providers/tiktok.js";
 import { downloadTwitterMedia } from "./providers/x.js";
@@ -163,6 +167,7 @@ export class DownloaderService {
               jobDir,
               maxWhatsappBytes: this.maxMediaBytes,
               cookiesDir: this.env.cookiesDir,
+              jerexdPool: this.jerexdPool,
               logger: this.logger,
             });
           case "tiktok":
@@ -173,6 +178,20 @@ export class DownloaderService {
               maxBytes: this.maxMediaBytes,
               jerexdPool: this.jerexdPool,
               cookiesDir: this.env.cookiesDir,
+              logger: this.logger,
+            });
+          case "fb":
+          case "threads":
+          case "pin":
+          case "capcut":
+          case "spotify":
+          case "soundcloud":
+            return downloadExtendedPlatformMedia({
+              platform: params.platform,
+              url: params.url,
+              jobDir,
+              maxBytes: this.maxMediaBytes,
+              jerexdPool: this.jerexdPool,
               logger: this.logger,
             });
         }
@@ -245,5 +264,160 @@ export class DownloaderService {
         cleanup,
       };
     }
+  }
+
+  public async playSong(params: {
+    readonly userId: string;
+    readonly query: string;
+  }): Promise<
+    DownloadOutcome & {
+      readonly trackMeta: {
+        readonly title: string;
+        readonly artist: string;
+        readonly duration: string;
+      } | null;
+    }
+  > {
+    const jobId = crypto.randomBytes(6).toString("hex");
+    const jobDir = path.join(this.tmpRoot, `dl_play_${jobId}`);
+    fs.mkdirSync(jobDir, { recursive: true });
+    const startedAt = Date.now();
+    const cleanup = async (): Promise<void> => {
+      fs.rmSync(jobDir, { recursive: true, force: true });
+    };
+
+    try {
+      const result = await this.queue.add(() =>
+        searchAndDownloadSong({
+          query: params.query,
+          jobDir,
+          maxBytes: this.maxMediaBytes,
+          jerexdPool: this.jerexdPool,
+          logger: this.logger,
+        }),
+      );
+
+      if (!result || result.files.length === 0) {
+        await cleanup();
+        return {
+          files: [],
+          trackMeta: null,
+          errors: result?.errors ?? ["Antrean pencarian lagu dibatalkan."],
+          cleanup,
+        };
+      }
+
+      this.store.incrementDownloadStat(params.userId, "yt");
+      this.audit?.record({
+        actorId: params.userId,
+        action: "DOWNLOAD",
+        target: "play.music",
+        status: "ok",
+        severity: "info",
+        detail: {
+          platform: "play",
+          filesCount: result.files.length,
+          durationMs: Date.now() - startedAt,
+        },
+      });
+
+      return {
+        files: result.files,
+        trackMeta: result.trackMeta,
+        errors: result.errors,
+        cleanup,
+      };
+    } catch (err) {
+      await cleanup();
+      const msg = err instanceof Error ? err.message : String(err);
+      return { files: [], trackMeta: null, errors: [msg], cleanup };
+    }
+  }
+
+  public async enhanceImageToHd(params: {
+    readonly userId: string;
+    readonly inputFilePath: string;
+    readonly scale?: "2" | "4";
+  }): Promise<{
+    readonly filePath: string;
+    readonly engine: string;
+    cleanup(): void;
+  }> {
+    const token = crypto.randomBytes(6).toString("hex");
+    const destFilePath = path.join(this.tmpRoot, `hd_${token}.png`);
+    const startedAt = Date.now();
+
+    const out = await this.queue.add(async () =>
+      this.jerexdPool.enhanceImageToHd({
+        inputFilePath: params.inputFilePath,
+        destFilePath,
+        scale: params.scale,
+      }),
+    );
+
+    if (!out) {
+      fs.rmSync(destFilePath, { force: true });
+      throw new Error("Antrean pemrosesan HD dibatalkan.");
+    }
+
+    this.audit?.record({
+      actorId: params.userId,
+      action: "DOWNLOAD",
+      target: "jerexd.hd",
+      status: "ok",
+      severity: "info",
+      detail: {
+        engine: out.engine,
+        keySlot: out.meta.keyIndex,
+        durationMs: Date.now() - startedAt,
+      },
+    });
+
+    return {
+      filePath: out.filePath,
+      engine: out.engine,
+      cleanup: () => fs.rmSync(destFilePath, { force: true }),
+    };
+  }
+
+  public async removeImageBackground(params: {
+    readonly userId: string;
+    readonly inputFilePath: string;
+  }): Promise<{
+    readonly filePath: string;
+    cleanup(): void;
+  }> {
+    const token = crypto.randomBytes(6).toString("hex");
+    const destPngPath = path.join(this.tmpRoot, `nobg_${token}.png`);
+    const startedAt = Date.now();
+
+    const out = await this.queue.add(async () =>
+      this.jerexdPool.removeImageBackground({
+        inputFilePath: params.inputFilePath,
+        destPngPath,
+      }),
+    );
+
+    if (!out) {
+      fs.rmSync(destPngPath, { force: true });
+      throw new Error("Antrean hapus background dibatalkan.");
+    }
+
+    this.audit?.record({
+      actorId: params.userId,
+      action: "DOWNLOAD",
+      target: "jerexd.removebg",
+      status: "ok",
+      severity: "info",
+      detail: {
+        keySlot: out.meta.keyIndex,
+        durationMs: Date.now() - startedAt,
+      },
+    });
+
+    return {
+      filePath: out.filePath,
+      cleanup: () => fs.rmSync(destPngPath, { force: true }),
+    };
   }
 }

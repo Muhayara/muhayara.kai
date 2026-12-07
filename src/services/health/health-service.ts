@@ -52,6 +52,7 @@ export interface OperationalHealthReport {
     readonly connected: boolean;
     readonly botUserJid: string | null;
     readonly reconnectCount: number;
+    readonly authStorage: "file" | "sqlite";
     readonly credsPresent: boolean;
     readonly authFilesCount: number;
   };
@@ -414,15 +415,24 @@ export class HealthService {
   public async checkAll(): Promise<OperationalHealthReport> {
     const nowMs = Date.now();
     const conn = this.deps.getConnectionStatus();
-    const authDir = path.resolve(this.deps.env.authDir);
+    const authStorage = this.deps.env.authStorage;
     let credsPresent = false;
     let authFilesCount = 0;
 
     try {
-      if (fs.existsSync(authDir)) {
-        const files = fs.readdirSync(authDir);
-        authFilesCount = files.length;
-        credsPresent = files.includes("creds.json");
+      if (authStorage === "sqlite") {
+        const authDbPath = path.resolve(this.deps.env.authDbPath);
+        if (fs.existsSync(authDbPath) && fs.statSync(authDbPath).size > 0) {
+          credsPresent = true;
+          authFilesCount = 1;
+        }
+      } else {
+        const authDir = path.resolve(this.deps.env.authDir);
+        if (fs.existsSync(authDir)) {
+          const files = fs.readdirSync(authDir);
+          authFilesCount = files.length;
+          credsPresent = files.includes("creds.json");
+        }
       }
     } catch {
       credsPresent = false;
@@ -510,6 +520,7 @@ export class HealthService {
         connected: conn.connected,
         botUserJid: conn.botUserJid,
         reconnectCount: conn.reconnectCount,
+        authStorage,
         credsPresent,
         authFilesCount,
       },

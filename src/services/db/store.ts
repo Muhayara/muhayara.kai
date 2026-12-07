@@ -99,6 +99,18 @@ export interface AiSessionRow {
   readonly updatedAt: number;
 }
 
+export type ReminderStatus = "pending" | "done" | "missed" | "cancelled";
+
+export interface ReminderRow {
+  readonly id: number;
+  readonly chatId: string;
+  readonly userId: string;
+  readonly message: string;
+  readonly triggerAt: number;
+  readonly status: ReminderStatus;
+  readonly createdAt: number;
+}
+
 export interface DatabaseIntegrityStatus {
   readonly ok: boolean;
   readonly message: string;
@@ -220,6 +232,19 @@ export class BotDatabase {
         turns_count INTEGER NOT NULL DEFAULT 1,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS reminders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        message TEXT NOT NULL,
+        trigger_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_reminders_status_trigger ON reminders(status, trigger_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_reminders_user_status ON reminders(user_id, status);
     `);
 
     const groupCols = this.sqlite
@@ -801,6 +826,128 @@ export class BotDatabase {
     const cutoff = Date.now() - maxAgeMs;
     const res = this.sqlite.prepare(`DELETE FROM ai_sessions WHERE updated_at < ?`).run(cutoff);
     return Number(res.changes);
+  }
+
+  // --- Reminders (Slice 4 Scheduler) ---
+
+  public createReminder(params: {
+    readonly chatId: string;
+    readonly userId: string;
+    readonly message: string;
+    readonly triggerAt: number;
+    readonly createdAt?: number;
+  }): ReminderRow {
+    const createdAt = params.createdAt ?? Date.now();
+    const res = this.sqlite
+      .prepare(
+        `INSERT INTO reminders (chat_id, user_id, message, trigger_at, status, created_at)
+         VALUES (?, ?, ?, ?, 'pending', ?)`,
+      )
+      .run(
+        params.chatId,
+        params.userId,
+        params.message.trim(),
+        Math.floor(params.triggerAt),
+        createdAt,
+      );
+
+    const id = Number(res.lastInsertRowid);
+    return this.sqlite
+      .prepare(
+        `SELECT
+           id,
+           chat_id AS chatId,
+           user_id AS userId,
+           message,
+           trigger_at AS triggerAt,
+           status,
+           created_at AS createdAt
+         FROM reminders
+         WHERE id = ?
+         LIMIT 1`,
+      )
+      .get(id) as unknown as ReminderRow;
+  }
+
+  public countPendingRemindersForUser(userId: string): number {
+    const row = this.sqlite
+      .prepare(`SELECT COUNT(*) AS cnt FROM reminders WHERE user_id = ? AND status = 'pending'`)
+      .get(userId) as { cnt?: number | bigint } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  public listPendingRemindersForUser(userId: string, chatId?: string): ReminderRow[] {
+    if (chatId) {
+      return this.sqlite
+        .prepare(
+          `SELECT
+             id,
+             chat_id AS chatId,
+             user_id AS userId,
+             message,
+             trigger_at AS triggerAt,
+             status,
+             created_at AS createdAt
+           FROM reminders
+           WHERE user_id = ? AND chat_id = ? AND status = 'pending'
+           ORDER BY trigger_at ASC`,
+        )
+        .all(userId, chatId) as unknown as ReminderRow[];
+    }
+    return this.sqlite
+      .prepare(
+        `SELECT
+           id,
+           chat_id AS chatId,
+           user_id AS userId,
+           message,
+           trigger_at AS triggerAt,
+           status,
+           created_at AS createdAt
+         FROM reminders
+         WHERE user_id = ? AND status = 'pending'
+         ORDER BY trigger_at ASC`,
+      )
+      .all(userId) as unknown as ReminderRow[];
+  }
+
+  public listDuePendingReminders(nowMs: number = Date.now(), limit: number = 25): ReminderRow[] {
+    return this.sqlite
+      .prepare(
+        `SELECT
+           id,
+           chat_id AS chatId,
+           user_id AS userId,
+           message,
+           trigger_at AS triggerAt,
+           status,
+           created_at AS createdAt
+         FROM reminders
+         WHERE status = 'pending' AND trigger_at <= ?
+         ORDER BY trigger_at ASC, id ASC
+         LIMIT ?`,
+      )
+      .all(Math.floor(nowMs), limit) as unknown as ReminderRow[];
+  }
+
+  public updateReminderStatus(id: number, status: ReminderStatus): boolean {
+    const res = this.sqlite
+      .prepare(`UPDATE reminders SET status = ? WHERE id = ?`)
+      .run(status, id);
+    return Number(res.changes) > 0;
+  }
+
+  public cancelReminderById(id: number, userId: string, allowAnyOwner: boolean = false): boolean {
+    const res = allowAnyOwner
+      ? this.sqlite
+          .prepare(`UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'`)
+          .run(id)
+      : this.sqlite
+          .prepare(
+            `UPDATE reminders SET status = 'cancelled' WHERE id = ? AND user_id = ? AND status = 'pending'`,
+          )
+          .run(id, userId);
+    return Number(res.changes) > 0;
   }
 
   // --- Operational Integrity & Telemetry ---

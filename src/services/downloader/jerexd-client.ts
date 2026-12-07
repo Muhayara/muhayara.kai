@@ -1,5 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { Logger } from "pino";
-import { DEFAULT_HTTP_HEADERS } from "./url-guard.js";
+import { DEFAULT_HTTP_HEADERS, streamHttpDownload } from "./url-guard.js";
 
 const JEREXD_BASE_URL = "https://api.jerexd.my.id";
 const RATE_LIMIT_COOLDOWN_MS = 60_000; // 1 menit saat kena HTTP 429
@@ -15,6 +17,21 @@ export interface JereXdTikTokItem {
   readonly url: string;
   readonly kind: "video" | "image" | "audio";
   readonly ext: ".mp4" | ".jpg" | ".mp3";
+}
+
+export interface JereXdGenericMediaItem {
+  readonly url: string;
+  readonly kind: "video" | "image" | "audio";
+  readonly ext: ".mp4" | ".jpg" | ".png" | ".mp3";
+  readonly title?: string;
+}
+
+export interface JereXdAudioTrackResult {
+  readonly title: string;
+  readonly artist: string;
+  readonly duration: string;
+  readonly downloadUrl: string;
+  readonly sourceUrl?: string;
 }
 
 export interface JereXdResponseMeta {
@@ -46,6 +63,65 @@ function inferIgItemFromUrl(rawUrl: string, explicitType?: string): JereXdIgItem
     kind: isVideo ? "video" : "image",
     ext: isVideo ? ".mp4" : ".jpg",
   };
+}
+
+function inferGenericMediaFromUrl(
+  rawUrl: string,
+  hintType?: string,
+  title?: string,
+): JereXdGenericMediaItem | null {
+  const clean = rawUrl.trim();
+  if (!/^https?:\/\//i.test(clean)) return null;
+  const hint = `${hintType ?? ""} ${clean}`.toLowerCase();
+
+  if (hint.includes("audio") || /\.mp3(?:\?|$)/i.test(clean) || /\.m4a(?:\?|$)/i.test(clean)) {
+    return { url: clean, kind: "audio", ext: ".mp3", ...(title ? { title } : {}) };
+  }
+  if (
+    hint.includes("video") ||
+    hint.includes("mp4") ||
+    /\.mp4(?:\?|$)/i.test(clean) ||
+    /videoplayback|fbcdn\.net.*video/i.test(clean)
+  ) {
+    return { url: clean, kind: "video", ext: ".mp4", ...(title ? { title } : {}) };
+  }
+  const isPng = /\.png(?:\?|$)/i.test(clean);
+  return {
+    url: clean,
+    kind: "image",
+    ext: isPng ? ".png" : ".jpg",
+    ...(title ? { title } : {}),
+  };
+}
+
+function extractImageUrlFromJsonPayload(payload: unknown): string | null {
+  const root = asRecord(payload);
+  if (!root || root.status === false) return null;
+  const res = asRecord(root.result) ?? asRecord(root.data) ?? root;
+
+  for (const key of [
+    "upscaled_url",
+    "download_url",
+    "downloadUrl",
+    "image_url",
+    "imageUrl",
+    "output_url",
+    "result_url",
+    "image",
+    "url",
+    "download",
+  ]) {
+    if (isHttpUrl(res[key])) {
+      return (res[key] as string).trim();
+    }
+    if (isHttpUrl(root[key])) {
+      return (root[key] as string).trim();
+    }
+  }
+  if (typeof root.result === "string" && isHttpUrl(root.result)) {
+    return root.result.trim();
+  }
+  return null;
 }
 
 export class JereXdKeyPool {
@@ -89,7 +165,6 @@ export class JereXdKeyPool {
       }
     }
 
-    // Bila semua key sedang cooldown, tetap coba key yang paling cepat selesai cooldown-nya
     if (active.length === 0 && cooling.length > 0) {
       cooling.sort(
         (a, b) => (this.cooldownUntilMs.get(a) ?? 0) - (this.cooldownUntilMs.get(b) ?? 0),
@@ -98,6 +173,16 @@ export class JereXdKeyPool {
     }
 
     return active;
+  }
+
+  private parseRateLimitHeaders(res: Response, idx: number): JereXdResponseMeta {
+    const rlLimitRaw = res.headers.get("x-ratelimit-limit");
+    const rlRemRaw = res.headers.get("x-ratelimit-remaining");
+    return {
+      keyIndex: idx + 1,
+      rateLimitLimit: rlLimitRaw && /^\d+$/.test(rlLimitRaw) ? Number(rlLimitRaw) : null,
+      rateLimitRemaining: rlRemRaw && /^\d+$/.test(rlRemRaw) ? Number(rlRemRaw) : null,
+    };
   }
 
   public async requestJson(params: {
@@ -113,7 +198,7 @@ export class JereXdKeyPool {
     }
 
     const method = params.method ?? "GET";
-    const timeoutMs = params.timeoutMs ?? 20_000;
+    const timeoutMs = params.timeoutMs ?? 22_000;
     let lastError: Error | null = null;
 
     for (const idx of candidates) {
@@ -136,10 +221,7 @@ export class JereXdKeyPool {
           signal: AbortSignal.timeout(timeoutMs),
         });
 
-        const rlLimitRaw = res.headers.get("x-ratelimit-limit");
-        const rlRemRaw = res.headers.get("x-ratelimit-remaining");
-        const rateLimitLimit = rlLimitRaw && /^\d+$/.test(rlLimitRaw) ? Number(rlLimitRaw) : null;
-        const rateLimitRemaining = rlRemRaw && /^\d+$/.test(rlRemRaw) ? Number(rlRemRaw) : null;
+        const meta = this.parseRateLimitHeaders(res, idx);
 
         if (res.status === 429) {
           this.cooldownUntilMs.set(idx, Date.now() + RATE_LIMIT_COOLDOWN_MS);
@@ -163,7 +245,6 @@ export class JereXdKeyPool {
 
         if (!res.ok) {
           lastError = new Error(`JereXD HTTP ${res.status} pada ${params.path}`);
-          // Untuk 5xx / upstream gagal, tidak perlu ganti akun kecuali masih ada kandidat lain dan errornya timeout/502/503
           if (res.status === 502 || res.status === 503 || res.status === 504) {
             continue;
           }
@@ -171,14 +252,7 @@ export class JereXdKeyPool {
         }
 
         const json: unknown = await res.json();
-        return {
-          json,
-          meta: {
-            keyIndex: idx + 1,
-            rateLimitLimit,
-            rateLimitRemaining,
-          },
-        };
+        return { json, meta };
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
         this.logger?.debug(
@@ -191,6 +265,187 @@ export class JereXdKeyPool {
     throw lastError ?? new Error(`Gagal menghubungi JereXD pada ${params.path}`);
   }
 
+  /**
+   * Mengunggah berkas gambar lokal via multipart/form-data ke endpoint tools/AI JereXD
+   * (mendukung respons binary PNG/JPG langsung seperti `/api/tools/removebg` MAUPUN respons JSON URL seperti `/api/tools/hd2`).
+   */
+  public async uploadImageAndSaveOutput(params: {
+    readonly path: string;
+    readonly inputFilePath: string;
+    readonly destFilePath: string;
+    readonly query?: Readonly<Record<string, string>>;
+    readonly maxBytes?: number;
+    readonly timeoutMs?: number;
+  }): Promise<{ readonly filePath: string; readonly meta: JereXdResponseMeta }> {
+    const candidates = this.getOrderedCandidateIndices();
+    if (candidates.length === 0) {
+      throw new Error("API Key JereXD belum diisi di `.env` (tambahkan `jere_xd1` / `JEREXD_API_KEYS`).");
+    }
+
+    const fileBuf = fs.readFileSync(params.inputFilePath);
+    const ext = path.extname(params.inputFilePath).toLowerCase();
+    const inputMime =
+      ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+    const fileName = `upload${ext || ".jpg"}`;
+    const maxBytes = params.maxBytes ?? 35 * 1024 * 1024;
+    const timeoutMs = params.timeoutMs ?? 45_000;
+    let lastError: Error | null = null;
+
+    for (const idx of candidates) {
+      const apiKey = this.keys[idx]!;
+      const qs = new URLSearchParams({
+        ...(params.query ?? {}),
+        apikey: apiKey,
+      });
+      const fullUrl = `${this.baseUrl}${params.path}?${qs.toString()}`;
+
+      try {
+        const form = new FormData();
+        form.append("file", new Blob([fileBuf], { type: inputMime }), fileName);
+
+        const res = await fetch(fullUrl, {
+          method: "POST",
+          headers: {
+            "User-Agent": DEFAULT_HTTP_HEADERS["User-Agent"] ?? "Mozilla/5.0",
+          },
+          body: form,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+
+        const meta = this.parseRateLimitHeaders(res, idx);
+
+        if (res.status === 429) {
+          this.cooldownUntilMs.set(idx, Date.now() + RATE_LIMIT_COOLDOWN_MS);
+          lastError = new Error(`JereXD HTTP 429 pada key #${idx + 1}`);
+          continue;
+        }
+        if (res.status === 401 || res.status === 403) {
+          this.cooldownUntilMs.set(idx, Date.now() + AUTH_QUOTA_COOLDOWN_MS);
+          lastError = new Error(`JereXD HTTP ${res.status} pada key #${idx + 1}`);
+          continue;
+        }
+        if (!res.ok) {
+          lastError = new Error(`JereXD HTTP ${res.status} pada ${params.path}`);
+          if (res.status === 502 || res.status === 503 || res.status === 504) {
+            continue;
+          }
+          break;
+        }
+
+        const rawBytes = Buffer.from(await res.arrayBuffer());
+        const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+        const isBinaryImage =
+          contentType.startsWith("image/") ||
+          (rawBytes.length > 8 &&
+            ((rawBytes[0] === 0x89 && rawBytes[1] === 0x50 && rawBytes[2] === 0x4e) || // PNG
+              (rawBytes[0] === 0xff && rawBytes[1] === 0xd8))); // JPEG
+
+        if (isBinaryImage) {
+          if (rawBytes.length > maxBytes) {
+            throw new Error("Ukuran gambar hasil AI melebihi batas pengiriman.");
+          }
+          fs.mkdirSync(path.dirname(params.destFilePath), { recursive: true });
+          fs.writeFileSync(params.destFilePath, rawBytes);
+          return { filePath: params.destFilePath, meta };
+        }
+
+        const jsonPayload: unknown = JSON.parse(rawBytes.toString("utf8"));
+        const imageUrl = extractImageUrlFromJsonPayload(jsonPayload);
+        if (!imageUrl) {
+          const rec = asRecord(jsonPayload);
+          const errMsg =
+            typeof rec?.error === "string"
+              ? rec.error
+              : typeof rec?.message === "string"
+                ? rec.message
+                : "Respons JereXD tidak berisi URL gambar.";
+          throw new Error(errMsg);
+        }
+
+        const ok = await streamHttpDownload({
+          url: imageUrl,
+          destPath: params.destFilePath,
+          maxBytes,
+          timeoutMs,
+        });
+        if (!ok || !fs.existsSync(params.destFilePath)) {
+          throw new Error("Gagal mengunduh berkas gambar hasil pemrosesan AI.");
+        }
+
+        return { filePath: params.destFilePath, meta };
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        this.logger?.debug(
+          { keySlot: idx + 1, path: params.path, err: lastError.message },
+          "Upload multipart JereXD gagal",
+        );
+      }
+    }
+
+    throw lastError ?? new Error(`Gagal memproses gambar melalui JereXD (${params.path}).`);
+  }
+
+  public async enhanceImageToHd(params: {
+    readonly inputFilePath: string;
+    readonly destFilePath: string;
+    readonly scale?: "2" | "4";
+  }): Promise<{ readonly filePath: string; readonly engine: string; readonly meta: JereXdResponseMeta }> {
+    const scale = params.scale ?? "2";
+    const attempts: ReadonlyArray<{
+      readonly path: string;
+      readonly engine: string;
+      readonly query: Readonly<Record<string, string>>;
+    }> = [
+      { path: "/api/tools/hd2", engine: "PicsArt Ultra HD", query: { scale } },
+      { path: "/api/tools/hd", engine: "Super HD Upscaler", query: { scale } },
+      { path: "/api/ai/beautyplus", engine: "BeautyPlus Ultra HD", query: { action: "enhance", plus: "true" } },
+    ];
+
+    let lastErr: Error | null = null;
+    for (const attempt of attempts) {
+      try {
+        const res = await this.uploadImageAndSaveOutput({
+          path: attempt.path,
+          inputFilePath: params.inputFilePath,
+          destFilePath: params.destFilePath,
+          query: attempt.query,
+        });
+        return { ...res, engine: attempt.engine };
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+    throw lastErr ?? new Error("Semua engine AI HD sedang sibuk.");
+  }
+
+  public async removeImageBackground(params: {
+    readonly inputFilePath: string;
+    readonly destPngPath: string;
+  }): Promise<{ readonly filePath: string; readonly meta: JereXdResponseMeta }> {
+    const attempts: ReadonlyArray<{
+      readonly path: string;
+      readonly query?: Readonly<Record<string, string>>;
+    }> = [
+      { path: "/api/tools/removebg" },
+      { path: "/api/ai/beautyplus", query: { action: "removebg" } },
+    ];
+
+    let lastErr: Error | null = null;
+    for (const attempt of attempts) {
+      try {
+        return await this.uploadImageAndSaveOutput({
+          path: attempt.path,
+          inputFilePath: params.inputFilePath,
+          destFilePath: params.destPngPath,
+          query: attempt.query,
+        });
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+    throw lastErr ?? new Error("Gagal menghapus background gambar.");
+  }
+
   public async fetchInstagramMedia(url: string): Promise<{
     readonly items: JereXdIgItem[];
     readonly audioUrl: string | null;
@@ -200,7 +455,6 @@ export class JereXdKeyPool {
       return { items: [], audioUrl: null, meta: null };
     }
 
-    // 1. Engine utama JereXD IG: `/api/downloader/savefromins` (mendukung tipe picture/video/audio eksplisit)
     try {
       const { json, meta } = await this.requestJson({
         path: "/api/downloader/savefromins",
@@ -215,7 +469,6 @@ export class JereXdKeyPool {
       this.logger?.debug({ err: String(err) }, "JereXD savefromins gagal, mencoba /api/downloader/instagram");
     }
 
-    // 2. Engine kedua JereXD IG: `/api/downloader/instagram` (Auto Multi-Provider)
     const { json, meta } = await this.requestJson({
       path: "/api/downloader/instagram",
       method: "POST",
@@ -245,6 +498,262 @@ export class JereXdKeyPool {
     const parsed = parseJereXdTikTokPayload(json, mode);
     return { ...parsed, meta };
   }
+
+  public async fetchFacebookMedia(url: string): Promise<{
+    readonly items: JereXdGenericMediaItem[];
+    readonly meta: JereXdResponseMeta | null;
+  }> {
+    if (!this.hasKeys) return { items: [], meta: null };
+    const { json, meta } = await this.requestJson({
+      path: "/api/downloader/facebook",
+      method: "POST",
+      body: { url },
+    });
+    return { items: parseJereXdFacebookPayload(json), meta };
+  }
+
+  public async fetchPinterestMedia(url: string): Promise<{
+    readonly items: JereXdGenericMediaItem[];
+    readonly meta: JereXdResponseMeta | null;
+  }> {
+    if (!this.hasKeys) return { items: [], meta: null };
+    for (const ep of ["/api/downloader/pin", "/api/downloader/pinterest-downloader"] as const) {
+      try {
+        const { json, meta } = await this.requestJson({
+          path: ep,
+          method: "GET",
+          query: { url },
+        });
+        const items = parseJereXdGenericPayload(json);
+        if (items.length > 0) return { items, meta };
+      } catch {
+        // Lanjut ke endpoint cadangan
+      }
+    }
+    return { items: [], meta: null };
+  }
+
+  public async fetchThreadsMedia(url: string): Promise<{
+    readonly items: JereXdGenericMediaItem[];
+    readonly meta: JereXdResponseMeta | null;
+  }> {
+    if (!this.hasKeys) return { items: [], meta: null };
+    for (const ep of [
+      "/api/downloader/threadsv2",
+      "/api/downloader/sssthreads",
+      "/api/downloader/threads",
+    ] as const) {
+      try {
+        const { json, meta } = await this.requestJson({
+          path: ep,
+          method: "GET",
+          query: { url },
+        });
+        const items = parseJereXdGenericPayload(json);
+        if (items.length > 0) return { items, meta };
+      } catch {
+        // Lanjut ke endpoint berikutnya
+      }
+    }
+    return { items: [], meta: null };
+  }
+
+  public async fetchCapcutMedia(url: string): Promise<{
+    readonly items: JereXdGenericMediaItem[];
+    readonly meta: JereXdResponseMeta | null;
+  }> {
+    if (!this.hasKeys) return { items: [], meta: null };
+    const { json, meta } = await this.requestJson({
+      path: "/api/downloader/capcut",
+      method: "GET",
+      query: { url },
+    });
+    return { items: parseJereXdGenericPayload(json, "video"), meta };
+  }
+
+  public async fetchSpotifyTrack(url: string): Promise<{
+    readonly track: JereXdAudioTrackResult | null;
+    readonly meta: JereXdResponseMeta | null;
+  }> {
+    if (!this.hasKeys) return { track: null, meta: null };
+    const { json, meta } = await this.requestJson({
+      path: "/api/downloader/spotify",
+      method: "POST",
+      body: { url },
+    });
+    return { track: parseJereXdAudioTrackPayload(json), meta };
+  }
+
+  public async fetchYoutubePlay(queryOrUrl: string): Promise<{
+    readonly track: JereXdAudioTrackResult | null;
+    readonly meta: JereXdResponseMeta | null;
+  }> {
+    if (!this.hasKeys) return { track: null, meta: null };
+    const { json, meta } = await this.requestJson({
+      path: "/api/downloader/play",
+      method: "GET",
+      query: { q: queryOrUrl },
+      timeoutMs: 25_000,
+    });
+    return { track: parseJereXdAudioTrackPayload(json), meta };
+  }
+
+  public async fetchYoutubeMp4(
+    url: string,
+    quality: string = "720",
+  ): Promise<{
+    readonly items: JereXdGenericMediaItem[];
+    readonly meta: JereXdResponseMeta | null;
+  }> {
+    if (!this.hasKeys) return { items: [], meta: null };
+    const cleanQ = ["144", "360", "480", "720", "1080"].includes(quality) ? quality : "720";
+    const { json, meta } = await this.requestJson({
+      path: "/api/downloader/ytmp4",
+      method: "GET",
+      query: { url, quality: cleanQ },
+      timeoutMs: 25_000,
+    });
+    return { items: parseJereXdGenericPayload(json, "video"), meta };
+  }
+}
+
+export function parseJereXdFacebookPayload(payload: unknown): JereXdGenericMediaItem[] {
+  const root = asRecord(payload);
+  if (!root || root.status === false) return [];
+  const data = asRecord(root.result) ?? asRecord(root.data) ?? root;
+  const title = typeof data.title === "string" ? data.title.trim() : undefined;
+
+  const chosenUrl =
+    (isHttpUrl(data.video_hd) ? data.video_hd : null) ??
+    (isHttpUrl(data.hd) ? data.hd : null) ??
+    (isHttpUrl(data.video_sd) ? data.video_sd : null) ??
+    (isHttpUrl(data.sd) ? data.sd : null) ??
+    (isHttpUrl(data.download_url) ? data.download_url : null) ??
+    (isHttpUrl(data.url) && !String(data.url).includes("facebook.com/") ? data.url : null);
+
+  if (chosenUrl) {
+    return [{ url: chosenUrl.trim(), kind: "video", ext: ".mp4", ...(title ? { title } : {}) }];
+  }
+  return parseJereXdGenericPayload(payload, "video");
+}
+
+export function parseJereXdAudioTrackPayload(payload: unknown): JereXdAudioTrackResult | null {
+  const root = asRecord(payload);
+  if (!root || root.status === false) return null;
+  const data = asRecord(root.result) ?? asRecord(root.data) ?? root;
+
+  let dlUrl: string | null = null;
+  for (const k of ["downloadUrl", "download_url", "download", "audio", "mp3"]) {
+    if (isHttpUrl(data[k])) {
+      dlUrl = (data[k] as string).trim();
+      break;
+    }
+    if (isHttpUrl(root[k])) {
+      dlUrl = (root[k] as string).trim();
+      break;
+    }
+  }
+  if (!dlUrl) return null;
+
+  const title =
+    (typeof data.title === "string" && data.title.trim()) ||
+    (typeof root.title === "string" && root.title.trim()) ||
+    "Audio";
+  const artist =
+    (typeof data.artist === "string" && data.artist.trim()) ||
+    (typeof data.channel === "string" && data.channel.trim()) ||
+    (typeof root.artist === "string" && root.artist.trim()) ||
+    "";
+  const duration =
+    (typeof data.duration === "string" && data.duration.trim()) ||
+    (typeof root.duration === "string" && root.duration.trim()) ||
+    "";
+  const sourceUrl = isHttpUrl(data.url) ? data.url.trim() : undefined;
+
+  return {
+    title,
+    artist,
+    duration,
+    downloadUrl: dlUrl,
+    ...(sourceUrl ? { sourceUrl } : {}),
+  };
+}
+
+export function parseJereXdGenericPayload(
+  payload: unknown,
+  defaultKind?: "video" | "image" | "audio",
+): JereXdGenericMediaItem[] {
+  const root = asRecord(payload);
+  if (!root || root.status === false) return [];
+  const data = asRecord(root.result) ?? asRecord(root.data) ?? root;
+  const title = typeof data.title === "string" ? data.title.trim() : undefined;
+  const items: JereXdGenericMediaItem[] = [];
+  const seen = new Set<string>();
+
+  const addCandidate = (urlVal: unknown, typeHint?: string) => {
+    if (!isHttpUrl(urlVal)) return;
+    const mapped = inferGenericMediaFromUrl(urlVal, typeHint ?? defaultKind, title);
+    if (mapped && !seen.has(mapped.url)) {
+      seen.add(mapped.url);
+      items.push(mapped);
+    }
+  };
+
+  // Array `downloads` (Pinterest: ambil kualitas tertinggi item pertama bila semua variasi resolusi gambar yang sama)
+  if (Array.isArray(data.downloads) && data.downloads.length > 0) {
+    const first = asRecord(data.downloads[0]);
+    if (first) {
+      addCandidate(
+        first.direct_url ?? first.url,
+        typeof first.format === "string" ? first.format : undefined,
+      );
+      if (items.length > 0) return items;
+    }
+  }
+
+  for (const arrKey of ["media", "urls", "videos", "images"] as const) {
+    const arr = data[arrKey];
+    if (Array.isArray(arr)) {
+      for (const entry of arr) {
+        if (typeof entry === "string") {
+          addCandidate(entry, arrKey === "videos" ? "video" : defaultKind);
+        } else {
+          const rec = asRecord(entry);
+          if (rec) {
+            addCandidate(
+              rec.direct_url ?? rec.download_url ?? rec.url,
+              `${typeof rec.type === "string" ? rec.type : ""} ${typeof rec.format === "string" ? rec.format : ""}`,
+            );
+          }
+        }
+      }
+      if (items.length > 0) return items;
+    }
+  }
+
+  for (const key of [
+    "downloadUrl",
+    "download_url",
+    "download",
+    "video_hd",
+    "video_url",
+    "video",
+    "image_url",
+    "url",
+  ]) {
+    const val = data[key];
+    if (
+      isHttpUrl(val) &&
+      !/^https?:\/\/(?:www\.)?(?:pinterest\.com\/pin|threads\.(?:net|com)|facebook\.com|youtube\.com\/watch)/i.test(
+        val,
+      )
+    ) {
+      addCandidate(val, key.includes("video") ? "video" : defaultKind);
+      if (items.length > 0) return items;
+    }
+  }
+
+  return items;
 }
 
 export function parseJereXdInstagramPayload(payload: unknown): {

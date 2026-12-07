@@ -7,12 +7,14 @@ const AccessModeSchema = z.enum(["whitelist", "owner", "everyone"]);
 const GeminiThinkingLevelSchema = z.enum(["minimal", "low", "medium", "high", "xhigh"]);
 const WaAuthMethodSchema = z.enum(["qr", "pairing"]);
 const WaBrowserProfileSchema = z.enum(["web", "desktop", "android"]);
+const AuthStorageSchema = z.enum(["file", "sqlite"]);
 
 export type LogLevel = z.infer<typeof LogLevelSchema>;
 export type AccessMode = z.infer<typeof AccessModeSchema>;
 export type GeminiThinkingLevel = z.infer<typeof GeminiThinkingLevelSchema>;
 export type WaAuthMethod = z.infer<typeof WaAuthMethodSchema>;
 export type WaBrowserProfile = z.infer<typeof WaBrowserProfileSchema>;
+export type AuthStorage = z.infer<typeof AuthStorageSchema>;
 
 export interface AppEnv {
   readonly botName: string;
@@ -25,7 +27,9 @@ export interface AppEnv {
   readonly dmOnly: boolean;
   readonly logLevel: LogLevel;
   readonly dbPath: string;
+  readonly authStorage: AuthStorage;
   readonly authDir: string;
+  readonly authDbPath: string;
   readonly cookiesDir: string;
   readonly rapidApiKey: string;
   readonly jerexdApiKeys: readonly string[];
@@ -70,7 +74,14 @@ const RawEnvSchema = z.object({
   DM_ONLY: parseBoolFlag("true"),
   LOG_LEVEL: LogLevelSchema.default("info"),
   DB_PATH: z.string().trim().min(1).default("./data/bot.db"),
+  AUTH_STORAGE: z
+    .string()
+    .optional()
+    .default("file")
+    .transform((v) => v.trim().toLowerCase())
+    .pipe(AuthStorageSchema),
   AUTH_DIR: z.string().trim().min(1).default("./data/auth"),
+  AUTH_DB_PATH: z.string().trim().min(1).default("./data/auth.db"),
   COOKIES_DIR: z.string().trim().min(1).default("./data/cookies"),
   RAPIDAPI_KEY: z.string().optional().default(""),
   JEREXD_API_KEYS: z.string().optional().default(""),
@@ -184,7 +195,9 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     dmOnly: data.DM_ONLY,
     logLevel: data.LOG_LEVEL,
     dbPath: data.DB_PATH,
+    authStorage: data.AUTH_STORAGE,
     authDir: data.AUTH_DIR,
+    authDbPath: data.AUTH_DB_PATH,
     cookiesDir: data.COOKIES_DIR,
     rapidApiKey: data.RAPIDAPI_KEY.trim(),
     jerexdApiKeys: extractJerexdApiKeys(raw),

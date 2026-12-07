@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
+import type { JereXdKeyPool } from "../jerexd-client.js";
 import type {
   DownloadedMediaFile,
   YoutubeQualityOption,
   YoutubeVideoInfo,
 } from "../types.js";
+import { streamHttpDownload } from "../url-guard.js";
 import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
 
 const MAX_DURATION_SEC = 3 * 3600; // 3 hours max (aligned with muhayara_kai_bot)
@@ -182,6 +184,7 @@ export async function downloadYoutubeMedia(params: {
   readonly jobDir: string;
   readonly maxWhatsappBytes: number;
   readonly cookiesDir: string;
+  readonly jerexdPool?: JereXdKeyPool;
   readonly logger?: Logger;
 }): Promise<{
   files: DownloadedMediaFile[];
@@ -288,6 +291,64 @@ export async function downloadYoutubeMedia(params: {
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
       break;
+    }
+  }
+
+  // Fallback JereXD Multi-Key Pool bila yt-dlp lokal diblokir 403 / bot-check oleh YouTube
+  if (params.jerexdPool?.hasKeys) {
+    try {
+      if (isAudio) {
+        const playRes = await params.jerexdPool.fetchYoutubePlay(params.url);
+        if (playRes.track) {
+          const dest = path.join(params.jobDir, "yt_jerexd.mp3");
+          const ok = await streamHttpDownload({
+            url: playRes.track.downloadUrl,
+            destPath: dest,
+            maxBytes: params.maxWhatsappBytes,
+          });
+          if (ok && fs.existsSync(dest)) {
+            const safeName =
+              playRes.track.title.replace(/[<>:"/\\|?*\x00-\x1F]/g, " ").trim().slice(0, 70) ||
+              "youtube_audio";
+            return {
+              files: [
+                {
+                  filePath: dest,
+                  kind: "audio",
+                  sizeBytes: fs.statSync(dest).size,
+                  fileName: `${safeName}.mp3`,
+                },
+              ],
+              errors: [],
+            };
+          }
+        }
+      } else {
+        const mp4Res = await params.jerexdPool.fetchYoutubeMp4(params.url, params.quality);
+        if (mp4Res.items[0]) {
+          const dest = path.join(params.jobDir, "yt_jerexd.mp4");
+          const ok = await streamHttpDownload({
+            url: mp4Res.items[0].url,
+            destPath: dest,
+            maxBytes: params.maxWhatsappBytes,
+          });
+          if (ok && fs.existsSync(dest)) {
+            return {
+              files: [
+                {
+                  filePath: dest,
+                  kind: "video",
+                  sizeBytes: fs.statSync(dest).size,
+                  fileName: `${(mp4Res.items[0].title ?? "youtube_video").replace(/[<>:"/\\|?*\x00-\x1F]/g, " ").trim().slice(0, 70)}.mp4`,
+                },
+              ],
+              errors: [],
+            };
+          }
+        }
+      }
+    } catch (err) {
+      params.logger?.debug({ err: String(err) }, "Fallback JereXD YouTube gagal");
     }
   }
 

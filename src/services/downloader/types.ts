@@ -1,4 +1,15 @@
-export type DownloadPlatform = "ig" | "yt" | "x" | "reddit" | "tiktok";
+export type DownloadPlatform =
+  | "ig"
+  | "yt"
+  | "x"
+  | "reddit"
+  | "tiktok"
+  | "fb"
+  | "threads"
+  | "pin"
+  | "capcut"
+  | "spotify"
+  | "soundcloud";
 
 export const PLATFORM_LABELS: Record<DownloadPlatform, string> = {
   ig: "Instagram",
@@ -6,6 +17,12 @@ export const PLATFORM_LABELS: Record<DownloadPlatform, string> = {
   x: "Twitter/X",
   reddit: "Reddit",
   tiktok: "TikTok",
+  fb: "Facebook",
+  threads: "Threads",
+  pin: "Pinterest",
+  capcut: "CapCut",
+  spotify: "Spotify",
+  soundcloud: "SoundCloud",
 };
 
 export interface DownloadedMediaFile {

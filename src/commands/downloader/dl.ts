@@ -8,7 +8,8 @@ export function createDlCommand(downloader: DownloaderService): Command {
     name: "dl",
     aliases: ["download"],
     category: "downloader",
-    description: "Unduh otomatis media tanpa watermark dari TikTok, Instagram, YouTube, X/Twitter, atau Reddit.",
+    description:
+      "Unduh otomatis media dari 11 platform (TikTok, IG, YouTube, X, Reddit, FB, Threads, Pinterest, CapCut, Spotify, SoundCloud).",
     usage: "dl <link>",
     permission: "whitelist",
     cooldownMs: 3_000,
@@ -16,7 +17,12 @@ export function createDlCommand(downloader: DownloaderService): Command {
       const urls = extractTargetUrls(ctx, rawArgs);
       if (urls.length === 0) {
         await ctx.reply(
-          "📥 *Auto Downloader*\nKirim perintah diikuti link (atau reply pesan berisi link):\n• `.dl https://vt.tiktok.com/...`\n• `.dl https://www.instagram.com/reel/...`\n• `.dl https://x.com/...`\n• `.dl https://youtu.be/...`\n• `.dl https://www.reddit.com/...`",
+          [
+            "📥 *Auto Multi-Platform Downloader (11 Platform)*",
+            "Kirim `.dl <link>` atau reply pesan berisi link dari:",
+            "• TikTok, Instagram, YouTube, X/Twitter, Reddit",
+            "• Facebook, Threads, Pinterest, CapCut, Spotify, SoundCloud",
+          ].join("\n"),
         );
         return;
       }
@@ -25,7 +31,7 @@ export function createDlCommand(downloader: DownloaderService): Command {
         const platform = detectPlatformFromUrl(url);
         if (!platform) {
           await ctx.reply(
-            `⚠️ Domain belum didukung: ${url}\nPlatform didukung: TikTok, Instagram, YouTube, X/Twitter, Reddit.`,
+            `⚠️ Domain belum didukung: ${url}\nPlatform didukung: TikTok, IG, YouTube, X, Reddit, FB, Threads, Pinterest, CapCut, Spotify, SoundCloud.`,
           );
           continue;
         }

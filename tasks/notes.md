@@ -58,15 +58,27 @@
 - Passive hooks di Grup Whitelist: **Anti-Link WA** (menghapus `chat.whatsapp.com/...` & `whatsapp.com/channel/...` dari non-admin) serta sapaan otomatis **Welcome** (`add`) & **Goodbye** (`remove`) pada event `group-participants.update` (dibatasi maks. 5 mention sekaligus anti-spam).
 - 15 command grup seimbang (`1 Command = 1 File`): `.groupinfo`, `.antilink`, `.welcome`, `.goodbye` (alias `.left`, `.bye`), `.mute`, `.group`, `.hidetag`, `.tagall`, `.addmember` (alias `.undang`, `.invite`, `.addm` — otomatis fallback tautan undangan jika privasi target `403`), `.kick`, `.linkgrup`, `.revokelink`, `.promote`, `.demote`, dan `.del`.
 
-### 10. Klasifikasi 3 Jenis Media Instagram (`.ig`) & Integrasi Multi-Key JereXD (`src/services/downloader/providers/ig.ts`, `src/services/downloader/jerexd-client.ts`)
+### 10. Klasifikasi 3 Jenis Media Instagram (`.ig`) & Perluasan 11-Platform Downloader + AI Media Tools via Dual-Key JereXD (`src/services/downloader/`, `src/commands/downloader/`, `src/commands/media/`)
 - Membedakan **Gambar Biasa** (`image`), **Gambar + Musik IG** (`image_with_audio`, otomatis menggabungkan gambar + trek `music_metadata` menggunakan `ffmpeg` menjadi MP4 H.264 + AAC bersuara), dan **Video/Reels Bersuara** (`video_with_audio`).
-- Mendukung **Multi-Account JereXD API Pool** (`JEREXD_API_KEYS` maupun variabel bernomor `jere_xd1`, `jere_xd2`, dst.) dengan rotasi *round-robin* (menggandakan throughput `60 req/m` per akun) dan *automatic cooldown failover* (`429`/`401`/`403`) untuk Instagram & TikTok, serta terpantau langsung pada `.health`.
+- Mendukung **Multi-Account JereXD API Pool** (`JEREXD_API_KEYS` maupun variabel bernomor `jere_xd1`, `jere_xd2`, dst.) dengan rotasi *round-robin* (`120 req/m` gabungan 2 akun) dan *automatic cooldown failover* (`429`/`401`/`403`).
+- Diperluas dari 5 menjadi **11 platform downloader** (`.dl` auto-detect + command individual): TikTok (`.tt`), Instagram (`.ig`), YouTube (`.yt`, `.yta`), Cari Lagu Instan (`.play`), Twitter/X (`.x`), Reddit (`.reddit`), Facebook (`.fb`), Threads (`.threads`), Pinterest (`.pin`), CapCut (`.capcut`), Spotify (`.spotify`), dan SoundCloud (`.soundcloud`).
+- **AI Media Tools JereXD:** `.hd` / `.remini` (`2x` & `4x` Ultra HD photo/sticker enhancer) dan `.removebg` / `.nobg` (penghapus background menjadi PNG transparan atau `.removebg s` langsung menjadi Stiker WA transparan).
+
+### 11. Utilitas Produktivitas & Pengingat Persisten — Slice 4 (`src/services/scheduler/scheduler-service.ts`, `src/commands/tools/`)
+- **`.remind` / `.ingatkan` / `.alarm`**: Pengingat waktu otomatis berbasis SQLite (`reminders` table, zona waktu WIB `Asia/Jakarta`, durasi relatif `15m`/`1h30m`, jam `07:30`, tanggal `YYYY-MM-DD HH:mm`, maks. 10 pengingat aktif per user, penanda `_(terlambat)_` `< 15m` dan `missed` `>= 15m`, serta housekeeping berkala setiap 1 jam).
+- **`.calc` / `.hitung`**: Kalkulator ilmiah *recursive-descent* murni TypeScript (0 `eval`, 0 `new Function`) mendukung `+ - * / % ^`, persentase `15%`, tanda kurung, `sqrt`, `abs`, `round`, `floor`, `ceil`, `sin`, `cos`, `tan`, `log`, `ln`, `min`, `max`, `pi`, `e`.
+- **`.tr` / `.translate`**: Penerjemah multibahasa *stateless* instan via Gemini (mendukung kode bahasa maupun reply pesan langsung).
+
+### 12. Hardening SQLite Auth & Kit Deployment Server HP Rooted ARM64 — Slice 5 (`src/core/auth/sqlite-auth-provider.ts`, `scripts/`, `deploy/`, `docs/ARM64-DEPLOY.md`)
+- **`SqliteAuthProvider` (`AUTH_STORAGE=file|sqlite`)**: Menyimpan `creds` dan seluruh `signal_keys` Baileys v7 secara atomik (`BEGIN IMMEDIATE ... COMMIT`) di database terpisah `./data/auth.db` memakai `node:sqlite` WAL (0 dependensi C++ native, ramah memori flash UFS/eMMC HP).
+- **Migrasi 1:1 Aman (`pnpm auth:migrate`)**: Memigrasikan dan memverifikasi seluruh sesi `./data/auth/` ke `./data/auth.db` tanpa perlu scan QR ulang dan tanpa menghapus folder lama secara otomatis.
+- **Deployment & 1-Command Git Sync**: `deploy/systemd/wa-bot.service`, supervisor POSIX ringan `deploy/chroot/run-wabot.sh` (`~2 MB` RAM untuk chroot tanpa `systemd`), skrip tarik update `./scripts/update-bot.sh`, serta dokumentasi `docs/ARM64-DEPLOY.md`.
 
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)
 
-_Seluruh rencana Slice 1, Slice 2, dan Slice 3 telah selesai dieksekusi._
+_Seluruh rencana Slice 1 hingga Slice 5 beserta perluasan 11-Platform Downloader & AI Media Tools JereXD telah selesai 100% dieksekusi._
 
 ---
 

@@ -721,4 +721,68 @@ export class AiService {
 
     return outcome;
   }
+
+  /**
+   * Penerjemah stateless: tidak mengubah riwayat percakapan `.ai` (`ai_sessions`) milik chat.
+   */
+  public async translateStateless(params: {
+    readonly actorId: string;
+    readonly actorName?: string;
+    readonly targetLanguage: string;
+    readonly text: string;
+  }): Promise<string> {
+    if (!this.client) {
+      throw new Error(
+        "GEMINI_API_KEY belum dikonfigurasi di file `.env`. Isi API key Google AI Studio terlebih dahulu.",
+      );
+    }
+
+    const startedAt = Date.now();
+    const model = this.activeModel;
+    const effectiveThinkingLevel = resolveThinkingLevelForModel(model, "minimal");
+
+    this.activeRunning += 1;
+    try {
+      const interaction = await this.client.interactions.create(
+        {
+          model,
+          input: `Terjemahkan teks berikut ke bahasa "${params.targetLanguage}". Balas HANYA dengan hasil terjemahan yang alami tanpa penjelasan tambahan:\n\n${params.text.slice(0, 4_000)}`,
+          system_instruction:
+            "Kamu adalah penerjemah multibahasa presisi tinggi. Pertahankan format baris dan makna asli tanpa komentar pembuka/penutup.",
+          generation_config: {
+            thinking_level: effectiveThinkingLevel,
+          },
+        },
+        {
+          timeout: this.env.geminiTimeoutMs,
+          maxRetries: DEFAULT_INTERACTION_MAX_RETRIES,
+        },
+      );
+
+      const translated = extractInteractionOutputText(interaction);
+      if (!translated) {
+        throw new Error("Model AI tidak mengembalikan hasil terjemahan.");
+      }
+
+      this.audit?.record({
+        actorId: params.actorId,
+        actorName: params.actorName,
+        action: "AI_QUERY",
+        target: `${model}:translate`,
+        status: "ok",
+        severity: "info",
+        detail: {
+          model,
+          targetLang: params.targetLanguage,
+          durationMs: Date.now() - startedAt,
+        },
+      });
+
+      return translated;
+    } catch (err) {
+      throw formatGeminiError(err, model, this.env.geminiTimeoutMs);
+    } finally {
+      this.activeRunning = Math.max(0, this.activeRunning - 1);
+    }
+  }
 }

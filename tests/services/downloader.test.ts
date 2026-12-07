@@ -1,10 +1,16 @@
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDlCommand } from "../../src/commands/downloader/dl.js";
 import { createMystatsCommand } from "../../src/commands/downloader/mystats.js";
 import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
 import {
   JereXdKeyPool,
+  parseJereXdAudioTrackPayload,
+  parseJereXdFacebookPayload,
+  parseJereXdGenericPayload,
   parseJereXdInstagramPayload,
   parseJereXdTikTokPayload,
 } from "../../src/services/downloader/jerexd-client.js";
@@ -31,9 +37,19 @@ import { BotDatabase } from "../../src/services/db/store.js";
 describe("Multi-Platform Downloader Guards & Parsers", () => {
   it("validates official domains per platform and blocks SSRF / spoofed query URLs", () => {
     expect(detectPlatformFromUrl("https://www.instagram.com/reel/ABC123/")).toBe("ig");
+    expect(detectPlatformFromUrl("https://www.tiktok.com/@user/video/123")).toBe("tiktok");
     expect(detectPlatformFromUrl("https://youtu.be/dQw4w9WgXcQ")).toBe("yt");
     expect(detectPlatformFromUrl("https://x.com/user/status/1234567890")).toBe("x");
     expect(detectPlatformFromUrl("https://old.reddit.com/r/linux/comments/abc/title/")).toBe("reddit");
+    expect(detectPlatformFromUrl("https://www.facebook.com/reel/123456789/")).toBe("fb");
+    expect(detectPlatformFromUrl("https://fb.watch/abcXYZ/")).toBe("fb");
+    expect(detectPlatformFromUrl("https://www.threads.net/@zuck/post/C9abc")).toBe("threads");
+    expect(detectPlatformFromUrl("https://www.threads.com/@zuck/post/C9abc")).toBe("threads");
+    expect(detectPlatformFromUrl("https://id.pinterest.com/pin/123456789/")).toBe("pin");
+    expect(detectPlatformFromUrl("https://pin.it/3xyzAbc")).toBe("pin");
+    expect(detectPlatformFromUrl("https://www.capcut.com/t/Zs8abc/")).toBe("capcut");
+    expect(detectPlatformFromUrl("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT")).toBe("spotify");
+    expect(detectPlatformFromUrl("https://soundcloud.com/artist/track-name")).toBe("soundcloud");
 
     // Spoofed / SSRF attempts must be rejected
     expect(detectPlatformFromUrl("https://evil.com/?url=https://instagram.com/p/123")).toBeNull();
@@ -442,6 +458,103 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
       expect(hitKeys).toEqual(["KEY_ACC_1", "KEY_ACC_2", "KEY_ACC_1", "KEY_ACC_2"]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("parses JereXD Facebook, Pinterest, Spotify/Play audio payloads and saves binary PNG from removebg", async () => {
+    const fbItems = parseJereXdFacebookPayload({
+      status: true,
+      title: "FB Reel Test",
+      video_hd: "https://video.xx.fbcdn.net/v/hd_reel.mp4",
+      video_sd: "https://video.xx.fbcdn.net/v/sd_reel.mp4",
+    });
+    expect(fbItems).toEqual([
+      {
+        url: "https://video.xx.fbcdn.net/v/hd_reel.mp4",
+        kind: "video",
+        ext: ".mp4",
+        title: "FB Reel Test",
+      },
+    ]);
+
+    const pinItems = parseJereXdGenericPayload(
+      {
+        status: true,
+        data: {
+          url: "https://www.pinterest.com/pin/123/",
+          downloads: [
+            {
+              direct_url: "https://i.pinimg.com/originals/ab/cd/ef.jpg",
+              format: "JPG",
+              quality: "HD",
+            },
+            {
+              direct_url: "https://i.pinimg.com/736x/ab/cd/ef.jpg",
+              format: "JPG",
+              quality: "736x",
+            },
+          ],
+        },
+      },
+      "image",
+    );
+    expect(pinItems).toEqual([
+      { url: "https://i.pinimg.com/originals/ab/cd/ef.jpg", kind: "image", ext: ".jpg" },
+    ]);
+
+    const spotifyTrack = parseJereXdAudioTrackPayload({
+      status: true,
+      title: "Bohemian Rhapsody",
+      artist: "Queen",
+      duration: "05:55",
+      downloadUrl: "https://cdn.jerexd.my.id/dl/queen.mp3",
+    });
+    expect(spotifyTrack).toEqual({
+      title: "Bohemian Rhapsody",
+      artist: "Queen",
+      duration: "05:55",
+      downloadUrl: "https://cdn.jerexd.my.id/dl/queen.mp3",
+    });
+
+    const playTrack = parseJereXdAudioTrackPayload({
+      status: true,
+      result: {
+        title: "Numb",
+        channel: "Linkin Park",
+        duration: "03:07",
+        download_url: "https://cdn.jerexd.my.id/dl/numb.mp3",
+        url: "https://www.youtube.com/watch?v=kXYiU_JCYtU",
+      },
+    });
+    expect(playTrack?.artist).toBe("Linkin Park");
+    expect(playTrack?.downloadUrl).toBe("https://cdn.jerexd.my.id/dl/numb.mp3");
+
+    // Verify multipart binary PNG handling for /api/tools/removebg
+    const fakePngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-jerexd-nobg-"));
+    const inputImg = path.join(tmpDir, "in.png");
+    const outputImg = path.join(tmpDir, "out.png");
+    fs.writeFileSync(inputImg, fakePngBytes);
+
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "image/png" });
+      res.end(fakePngBytes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      const pool = new JereXdKeyPool(["KEY_TEST_1"], undefined, `http://127.0.0.1:${port}`);
+      const res = await pool.removeImageBackground({
+        inputFilePath: inputImg,
+        destPngPath: outputImg,
+      });
+      expect(res.filePath).toBe(outputImg);
+      expect(fs.readFileSync(outputImg).equals(fakePngBytes)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

@@ -10,10 +10,17 @@ if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === "function") {
 }
 import { createAiCommand } from "./commands/ai/ai.js";
 import { createAiModelCommand } from "./commands/ai/aimodel.js";
+import { createCapcutCommand } from "./commands/downloader/capcut.js";
 import { createDlCommand } from "./commands/downloader/dl.js";
+import { createFbCommand } from "./commands/downloader/fb.js";
 import { createIgCommand } from "./commands/downloader/ig.js";
 import { createMystatsCommand } from "./commands/downloader/mystats.js";
+import { createPinCommand } from "./commands/downloader/pin.js";
+import { createPlayCommand } from "./commands/downloader/play.js";
 import { createRedditCommand } from "./commands/downloader/reddit.js";
+import { createSoundCloudCommand } from "./commands/downloader/soundcloud.js";
+import { createSpotifyCommand } from "./commands/downloader/spotify.js";
+import { createThreadsCommand } from "./commands/downloader/threads.js";
 import { createTikTokCommand } from "./commands/downloader/tt.js";
 import { createXCommand } from "./commands/downloader/x.js";
 import { createYtCommand } from "./commands/downloader/yt.js";
@@ -36,11 +43,8 @@ import { createPromoteCommand } from "./commands/group/promote.js";
 import { createRevokeLinkCommand } from "./commands/group/revokelink.js";
 import { createTagallCommand } from "./commands/group/tagall.js";
 import { createWelcomeCommand } from "./commands/group/welcome.js";
-import { createAddCommand } from "./commands/owner/add.js";
-import { createHealthCommand } from "./commands/owner/health.js";
-import { createLogExportCommand } from "./commands/owner/logexport.js";
-import { createLogsCommand } from "./commands/owner/logs.js";
-import { createWhitelistCommand } from "./commands/owner/whitelist.js";
+import { createHdCommand } from "./commands/media/hd.js";
+import { createRemoveBgCommand } from "./commands/media/removebg.js";
 import { createViewOnceCommand } from "./commands/media/rvo.js";
 import {
   createSoundStickerCommand,
@@ -49,8 +53,17 @@ import {
 import { createSoundStickerCropCommand } from "./commands/media/soundstickerc.js";
 import { createStickerCommand } from "./commands/media/sticker.js";
 import { createToImgCommand } from "./commands/media/toimg.js";
+import { createAddCommand } from "./commands/owner/add.js";
+import { createHealthCommand } from "./commands/owner/health.js";
+import { createLogExportCommand } from "./commands/owner/logexport.js";
+import { createLogsCommand } from "./commands/owner/logs.js";
+import { createWhitelistCommand } from "./commands/owner/whitelist.js";
+import { createCalcCommand } from "./commands/tools/calc.js";
+import { createRemindCommand } from "./commands/tools/remind.js";
+import { createTranslateCommand } from "./commands/tools/translate.js";
 import { parseEnv } from "./config/env.js";
 import { MultiFileAuthProvider } from "./core/auth/multifile-auth-provider.js";
+import { SqliteAuthProvider } from "./core/auth/sqlite-auth-provider.js";
 import { ConnectionManager } from "./core/connection.js";
 import { IntakeFilter } from "./core/intake.js";
 import { CommandRegistry } from "./core/registry.js";
@@ -64,6 +77,7 @@ import { HealthService } from "./services/health/health-service.js";
 import { ensureSoundStickerProtoPatched } from "./services/media/audio-sticker-proto.js";
 import { StickerService } from "./services/media/sticker-service.js";
 import { ViewOnceCache } from "./services/media/view-once.js";
+import { SchedulerService } from "./services/scheduler/scheduler-service.js";
 import { toPnJid } from "./utils/jid.js";
 import { createLogger } from "./utils/logger.js";
 
@@ -125,7 +139,10 @@ async function main(): Promise<void> {
     logger,
   });
 
-  const authProvider = new MultiFileAuthProvider(env.authDir, logger);
+  const authProvider =
+    env.authStorage === "sqlite"
+      ? new SqliteAuthProvider(env.authDbPath, logger)
+      : new MultiFileAuthProvider(env.authDir, logger);
   const viewOnceCache = new ViewOnceCache();
   const connection = new ConnectionManager(
     {
@@ -153,6 +170,20 @@ async function main(): Promise<void> {
   const downloader = new DownloaderService(env, store, logger, audit);
   const stickerService = new StickerService(env, logger, audit);
   const aiService = new AiService(env, store, logger, audit);
+  const scheduler = new SchedulerService({
+    store,
+    logger,
+    audit,
+    tmpRoot,
+    isConnected: () => connection.getConnectionStatus().connected,
+    sendReminder: async ({ chatId, text, mentions }) => {
+      if (mentions && mentions.length > 0) {
+        await connection.sender.replyWithMentions(chatId, text, mentions);
+      } else {
+        await connection.sender.reply(chatId, text);
+      }
+    },
+  });
   const healthService = new HealthService({
     env,
     store,
@@ -195,20 +226,29 @@ async function main(): Promise<void> {
   registry.register(createLogExportCommand(audit, tmpRoot, defaultPrefix));
   registry.register(createHealthCommand(healthService, audit, defaultPrefix));
 
-  // 2. Multi-Platform Downloader Commands (TikTok, IG, YouTube, X/Twitter, Reddit)
+  // 2. Multi-Platform Downloader Commands (11 Platforms + Instant Song Play)
   registry.register(createDlCommand(downloader));
   registry.register(createTikTokCommand(downloader, defaultPrefix));
   registry.register(createIgCommand(downloader));
   registry.register(createYtCommand(downloader, defaultPrefix));
   registry.register(createYtaCommand(downloader));
+  registry.register(createPlayCommand(downloader));
   registry.register(createXCommand(downloader));
   registry.register(createRedditCommand(downloader));
+  registry.register(createFbCommand(downloader));
+  registry.register(createThreadsCommand(downloader));
+  registry.register(createPinCommand(downloader));
+  registry.register(createCapcutCommand(downloader));
+  registry.register(createSpotifyCommand(downloader));
+  registry.register(createSoundCloudCommand(downloader));
   registry.register(createMystatsCommand(store));
 
-  // 3. Sticker Maker, WhatsApp Beta Sound Sticker & View-Once Commands
+  // 3. Sticker Maker, WhatsApp Beta Sound Sticker, AI Image Tools & View-Once Commands
   const soundStickerDrafts = createSoundStickerDraftStore();
   registry.register(createStickerCommand(stickerService, defaultPrefix));
   registry.register(createToImgCommand(stickerService, defaultPrefix));
+  registry.register(createHdCommand(downloader, stickerService, defaultPrefix));
+  registry.register(createRemoveBgCommand(downloader, stickerService, defaultPrefix));
   registry.register(
     createSoundStickerCommand(
       stickerService,
@@ -240,7 +280,12 @@ async function main(): Promise<void> {
   registry.register(createAiCommand(aiService, defaultPrefix));
   registry.register(createAiModelCommand(aiService, defaultPrefix));
 
-  // 5. Group Moderation & Utility Commands (Slice 3 — Whitelisted Groups)
+  // 5. Personal Productivity & Utility Tools (Slice 4)
+  registry.register(createRemindCommand(store, defaultPrefix));
+  registry.register(createCalcCommand(defaultPrefix));
+  registry.register(createTranslateCommand(aiService, defaultPrefix));
+
+  // 6. Group Moderation & Utility Commands (Slice 3 — Whitelisted Groups)
   registry.register(createGroupInfoCommand(store, defaultPrefix));
   registry.register(createAntilinkCommand(store, audit, defaultPrefix));
   registry.register(createWelcomeCommand(store, audit, defaultPrefix));
@@ -287,6 +332,7 @@ async function main(): Promise<void> {
 
     logger.info({ signal }, "Menerima sinyal berhenti, menutup koneksi dan menyimpan WAL SQLite...");
     try {
+      scheduler.stop();
       audit.record({
         actorId: "system",
         actorName: env.botName,
@@ -313,6 +359,7 @@ async function main(): Promise<void> {
   logger.info(
     {
       botName: env.botName,
+      authStorage: env.authStorage,
       dmOnly: env.dmOnly,
       accessMode: env.accessMode,
       prefixes: env.prefixes,
@@ -320,11 +367,13 @@ async function main(): Promise<void> {
       whitelistedGroupsCount: store.listWhitelistedGroups().length,
       commandsCount: registry.listAll().length,
       aiModel: aiService.getActiveModel(),
+      jerexdKeysCount: env.jerexdApiKeys.length,
       soundSticker: env.enableSoundSticker,
     },
-    "🚀 Memulai bot WhatsApp (AAA Audit + Health + Downloader + Sound Sticker + Gemini 4 AI)...",
+    "🚀 Memulai bot WhatsApp (AAA Audit + Health + 11-Platform Downloader + Sound Sticker + Gemini 4 AI + Scheduler)...",
   );
 
+  scheduler.start();
   await connection.start();
 }
 

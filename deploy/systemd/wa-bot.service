@@ -1,0 +1,26 @@
+[Unit]
+Description=Muhayara.Kai Personal WhatsApp Bot (Baileys v7 + SQLite WAL)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Sesuaikan User dan WorkingDirectory dengan lokasi repo di partisi ext4/f2fs (JANGAN di /sdcard!)
+User=kai
+WorkingDirectory=/opt/wa-bot
+Environment=NODE_ENV=production
+Environment=TZ=Asia/Jakarta
+Environment=NODE_OPTIONS=--max-old-space-size=256
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning dist/index.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# Guardrail Memori & Keamanan untuk Server HP ARM64 24/7
+MemoryMax=320M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -12,7 +12,8 @@
     "start": "node --disable-warning=ExperimentalWarning dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "auth:migrate": "tsx scripts/migrate-auth-to-sqlite.ts"
   },
   "dependencies": {
     "@google/genai": "^3.5.0",
