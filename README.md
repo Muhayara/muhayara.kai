@@ -59,3 +59,6 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
 - `pnpm start` — Menjalankan hasil build produksi (`node dist/index.js`)
 - `pnpm typecheck` — Pemeriksaan tipe TypeScript ketat (`tsc --noEmit`)
 - `pnpm test` — Menjalankan unit & integration test (`vitest run`)
+
+## Lisensi
+Proyek ini dirilis di bawah [MIT License](LICENSE).
