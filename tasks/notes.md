@@ -30,7 +30,9 @@
   - Stiker statis → Gambar **PNG**.
   - Stiker animasi tanpa suara → **GIF WhatsApp** (`gifPlayback: true`, full `ANMF` RGBA delta canvas compositor).
   - Stiker bersuara (*Sound Sticker*) → **Video MP4 ringan bersuara**, atau **file `.mp3`** dengan `.toimg mp3` / `.tomp3`.
-- `.ssound` / `.stikersound` / `.sa`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`9.9 detik`** (`MAX_SOUND_DURATION_SEC = 9.9`) dengan **Auto Crop 1:1 Tengah** (plus opsi `full`/`atas`/`bawah`), encode WebP + Opus paralel, dan stanza `relayMessage` bertipe `<message type="media">` + `<enc mediatype="sticker">` tanpa retry delay.
+- `.ssound` & `.ssoundc`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`9.9 detik`** (`MAX_SOUND_DURATION_SEC = 9.9`) lengkap dengan header Big-Endian TIFF EXIF `0x5741` `"sound-sha256"`:
+  - `.ssound` (alias `.stikersound`, `.sa`, `.stickersound`): default **tanpa crop (`full`)** menjaga proporsi asli media dengan padding transparan.
+  - `.ssoundc` (alias `.stikersoundc`, `.sac`, `.stickersoundc`): default **Auto Crop 1:1 Tengah (`center`)**.
 
 ### 8. Pembuka & Pengunduh Media View-Once / 1x Lihat (`src/services/media/view-once.ts`, `src/commands/media/rvo.ts`, `src/core/connection.ts`)
 - Login memakai **QR Code (`WA_AUTH_METHOD=qr`)** + profil stabil anti-ban **`WA_BROWSER_PROFILE=web` (`Browsers.ubuntu("Chrome")`)** secara default dengan auto-reset `creds.json` setengah jadi (`registered=false`), dilengkapi percobaan pemulihan on-demand PDO (`requestPlaceholderResend`) serta tangkapan cache di jalur `notify`, `append`, `messages.update`, dan `messaging-history.set`.
@@ -50,11 +52,19 @@
   - `.add <jid@g.us> [catatan]`, `.wl list` (menampilkan User + Grup), `.wl del <nomor | nama grup | jid@g.us>`, serta tampilan ringkasan grup aktif pada `.info` dan `.health`.
   - Grup asing di luar `whitelisted_groups` tetap **diabaikan 100% secara senyap** di `IntakeFilter` demi keamanan anti-ban.
 
+### 9. Moderasi & Utilitas Grup Whitelist — Slice 3 (`src/commands/group/`, `src/core/hooks/passive-group-hooks.ts`, `src/core/connection.ts`, `src/core/router.ts`)
+- Pengaturan moderasi per grup tersimpan persisten di kolom `whitelisted_groups.settings_json` SQLite (`antilink`, `welcome`, `muted`, `welcomeText`) lengkap dengan migrasi otomatis database lama.
+- Passive hooks di Grup Whitelist: **Anti-Link WA** (menghapus `chat.whatsapp.com/...` & `whatsapp.com/channel/...` dari non-admin) dan **Welcome Message** pada event `group-participants.update` (dibatasi maks. 5 mention sekaligus anti-raid spam).
+- 11 command baru (`1 Command = 1 File`): `.groupinfo`, `.antilink`, `.welcome`, `.mute`, `.group`, `.hidetag`, `.tagall`, `.kick`, `.promote`, `.demote`, dan `.del` — mendukung penuh grup beralamat `@lid` maupun `@s.whatsapp.net` tanpa mengekspos raw `WASocket` ke file command, serta tercatat di AAA Audit Log (`GROUP_MOD`).
+
+### 10. Klasifikasi 3 Jenis Media Instagram (`.ig`) (`src/services/downloader/providers/ig.ts`)
+- Membedakan **Gambar Biasa** (`image`), **Gambar + Musik IG** (`image_with_audio`, otomatis menggabungkan gambar + trek `music_metadata` menggunakan `ffmpeg` menjadi MP4 H.264 + AAC bersuara), dan **Video/Reels Bersuara** (`video_with_audio`).
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)
 
-_Seluruh rencana Slice 1 & Slice 2 telah selesai dieksekusi._
+_Seluruh rencana Slice 1, Slice 2, dan Slice 3 telah selesai dieksekusi._
 
 ---
 

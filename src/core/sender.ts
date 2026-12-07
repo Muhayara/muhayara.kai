@@ -295,6 +295,71 @@ export class Sender implements MessageResponder {
     return lastSentId;
   }
 
+  public async replyWithMentions(
+    chatId: string,
+    text: string,
+    mentions: readonly string[],
+    quotedRaw?: RawInboundMessage,
+  ): Promise<string | undefined> {
+    const chunks = splitLongText(text);
+    const uniqueMentions = [...new Set(mentions.filter(Boolean))];
+    let lastSentId: string | undefined;
+
+    for (const [index, chunk] of chunks.entries()) {
+      const sentId = await this.textQueue.add(async () => {
+        const sock = this.getSocket();
+        if (!sock) {
+          this.logger.warn({ chatId }, "Tidak dapat mengirim balasan mention: socket belum aktif.");
+          return undefined;
+        }
+
+        await sleep(randomJitter(150, 380));
+        const sent = await sock.sendMessage(
+          chatId,
+          {
+            text: chunk,
+            mentions: uniqueMentions,
+          },
+          index === 0 && quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : undefined,
+        );
+
+        const id = sent?.key?.id ?? undefined;
+        if (id) {
+          this.intake.markBotSent(id);
+          if (sent?.message) {
+            this.sentProtoCache.set(id, sent.message);
+          }
+        }
+        return id;
+      });
+
+      if (typeof sentId === "string") {
+        lastSentId = sentId;
+      }
+    }
+
+    return lastSentId;
+  }
+
+  public async deleteMessage(chatId: string, key: RawMessageKey): Promise<void> {
+    await this.textQueue.add(async () => {
+      const sock = this.getSocket();
+      if (!sock || !key.id) return;
+      await sleep(randomJitter(80, 220));
+      const sent = await sock.sendMessage(chatId, {
+        delete: {
+          id: key.id,
+          remoteJid: key.remoteJid ?? chatId,
+          fromMe: Boolean(key.fromMe),
+          ...(key.participant ? { participant: key.participant } : {}),
+        },
+      });
+      if (sent?.key?.id) {
+        this.intake.markBotSent(sent.key.id);
+      }
+    });
+  }
+
   public async sendMedia(
     chatId: string,
     media: OutboundMediaPayload,

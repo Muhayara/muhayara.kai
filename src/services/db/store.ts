@@ -21,6 +21,16 @@ export interface WhitelistedGroupRow {
   readonly createdAt: number;
 }
 
+export interface GroupModerationSettings {
+  readonly antilink: boolean;
+  readonly welcome: boolean;
+  readonly muted: boolean;
+  readonly welcomeText: string;
+}
+
+export const DEFAULT_GROUP_WELCOME_TEXT =
+  "👋 Selamat datang @user di grup *@grup*!\nKetik `.help` untuk melihat menu bot.";
+
 export interface CommandStatRow {
   readonly command: string;
   readonly count: number;
@@ -158,7 +168,8 @@ export class BotDatabase {
         name TEXT NOT NULL,
         note TEXT NOT NULL DEFAULT '',
         added_by TEXT NOT NULL,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        settings_json TEXT NOT NULL DEFAULT '{}'
       );
 
       CREATE TABLE IF NOT EXISTS command_stats (
@@ -205,6 +216,15 @@ export class BotDatabase {
         updated_at INTEGER NOT NULL
       );
     `);
+
+    const groupCols = this.sqlite
+      .prepare(`PRAGMA table_info(whitelisted_groups)`)
+      .all() as Array<{ name?: string }>;
+    if (!groupCols.some((c) => c.name === "settings_json")) {
+      this.sqlite.exec(
+        `ALTER TABLE whitelisted_groups ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'`,
+      );
+    }
   }
 
   public getSetting(key: string): string | null {
@@ -456,6 +476,68 @@ export class BotDatabase {
     }
 
     return { removed: null, ambiguous: [] };
+  }
+
+  public getGroupSettings(groupJid: string | null | undefined): GroupModerationSettings {
+    const defaults: GroupModerationSettings = {
+      antilink: false,
+      welcome: false,
+      muted: false,
+      welcomeText: DEFAULT_GROUP_WELCOME_TEXT,
+    };
+    if (!groupJid || !isGroupJid(groupJid)) {
+      return defaults;
+    }
+
+    const row = this.sqlite
+      .prepare(`SELECT settings_json FROM whitelisted_groups WHERE jid = ? LIMIT 1`)
+      .get(groupJid.trim()) as { settings_json?: string } | undefined;
+
+    if (!row || typeof row.settings_json !== "string" || !row.settings_json.trim()) {
+      return defaults;
+    }
+
+    try {
+      const parsed = JSON.parse(row.settings_json) as Record<string, unknown>;
+      return {
+        antilink: typeof parsed.antilink === "boolean" ? parsed.antilink : defaults.antilink,
+        welcome: typeof parsed.welcome === "boolean" ? parsed.welcome : defaults.welcome,
+        muted: typeof parsed.muted === "boolean" ? parsed.muted : defaults.muted,
+        welcomeText:
+          typeof parsed.welcomeText === "string" && parsed.welcomeText.trim().length > 0
+            ? parsed.welcomeText.trim()
+            : defaults.welcomeText,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  public updateGroupSettings(
+    groupJid: string,
+    patch: Partial<GroupModerationSettings>,
+  ): GroupModerationSettings {
+    const cleanJid = groupJid.trim();
+    if (!isGroupJid(cleanJid)) {
+      throw new Error("JID grup tidak valid (harus berakhiran @g.us).");
+    }
+
+    const current = this.getGroupSettings(cleanJid);
+    const next: GroupModerationSettings = {
+      antilink: typeof patch.antilink === "boolean" ? patch.antilink : current.antilink,
+      welcome: typeof patch.welcome === "boolean" ? patch.welcome : current.welcome,
+      muted: typeof patch.muted === "boolean" ? patch.muted : current.muted,
+      welcomeText:
+        typeof patch.welcomeText === "string"
+          ? patch.welcomeText.trim() || DEFAULT_GROUP_WELCOME_TEXT
+          : current.welcomeText,
+    };
+
+    this.sqlite
+      .prepare(`UPDATE whitelisted_groups SET settings_json = ? WHERE jid = ?`)
+      .run(JSON.stringify(next), cleanJid);
+
+    return next;
   }
 
   public incrementCommandStat(command: string): void {

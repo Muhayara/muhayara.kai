@@ -14,6 +14,7 @@ import {
 } from "../utils/jid.js";
 import type {
   BotContext,
+  GroupContextOperations,
   InboundMediaDescriptor,
   MessageResponder,
   QuotedContext,
@@ -192,6 +193,13 @@ export interface NormalizeMessageParams {
   readonly viewOnceCache?: ViewOnceCache;
   readonly lidToPnLookup?: (lid: string) => string | null | undefined;
   readonly responder: MessageResponder;
+  readonly createGroupOperations?: (params: {
+    readonly groupJid: string;
+    readonly senderPn: string | null;
+    readonly senderLid: string | null;
+    readonly mentions: readonly string[];
+    readonly quoted: QuotedContext | null;
+  }) => GroupContextOperations;
 }
 
 export function normalizeInboundMessage(params: NormalizeMessageParams): BotContext | null {
@@ -290,6 +298,16 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   }
 
   const pushName = (params.msg.pushName ?? "").trim() || (senderDigits || "User");
+  const groupOps =
+    isGroup && params.createGroupOperations
+      ? params.createGroupOperations({
+          groupJid: chatId,
+          senderPn,
+          senderLid,
+          mentions,
+          quoted,
+        })
+      : undefined;
 
   return {
     raw: params.msg,
@@ -308,7 +326,15 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     viewOnceMedia: directViewOnce,
     quoted,
     mentions,
+    ...(groupOps ? { group: groupOps } : {}),
     reply: (replyText: string) => params.responder.reply(chatId, replyText, params.msg),
+    replyWithMentions: (replyText, mentionJids, options) => {
+      const quotedMsg = options?.quoted === false ? undefined : params.msg;
+      if (params.responder.replyWithMentions) {
+        return params.responder.replyWithMentions(chatId, replyText, mentionJids, quotedMsg);
+      }
+      return params.responder.reply(chatId, replyText, quotedMsg);
+    },
     react: (emoji: string) => params.responder.react(chatId, key ?? { id: msgId, remoteJid: chatId }, emoji),
     sendMedia: (media) =>
       params.responder.sendMedia

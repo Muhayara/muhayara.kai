@@ -7,6 +7,11 @@ import { proto } from "@whiskeysockets/baileys";
 import { describe, expect, it } from "vitest";
 import { parseEnv } from "../../src/config/env.js";
 import { createViewOnceCommand } from "../../src/commands/media/rvo.js";
+import {
+  createSoundStickerCommand,
+  createSoundStickerDraftStore,
+} from "../../src/commands/media/soundsticker.js";
+import { createSoundStickerCropCommand } from "../../src/commands/media/soundstickerc.js";
 import { createToImgCommand } from "../../src/commands/media/toimg.js";
 import { normalizeInboundMessage } from "../../src/core/normalizer.js";
 import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
@@ -410,12 +415,20 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
 });
 
 describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture", () => {
-  it("defaults .s and .ssound to 1:1 center crop while supporting full/atas/bawah and custom pack names", () => {
+  it("defaults .s and .ssoundc to 1:1 center crop while .ssound defaults to full (no crop)", async () => {
     const def = { packName: "Muhayara.Kai", publisher: "Kai" };
 
     expect(parseStickerCommandOptions("", def)).toEqual({
       cropMode: "center",
       packMeta: def,
+    });
+    expect(parseStickerCommandOptions("", def, "full")).toEqual({
+      cropMode: "full",
+      packMeta: def,
+    });
+    expect(parseStickerCommandOptions("Custom Pack | Kai", def, "full")).toEqual({
+      cropMode: "full",
+      packMeta: { packName: "Custom Pack", publisher: "Kai" },
     });
     expect(parseStickerCommandOptions("full", def)).toEqual({
       cropMode: "full",
@@ -433,6 +446,64 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       cropMode: "center",
       packMeta: { packName: "Custom Pack", publisher: "Kai" },
     });
+
+    const recordedCrops: string[] = [];
+    const fakeService = {
+      getDefaultPackMeta: () => def,
+      createSoundStickerFromVideo: async (params: { cropMode?: string }) => {
+        recordedCrops.push(params.cropMode ?? "unset");
+        return {
+          stickerFilePath: "/tmp/s.webp",
+          audioFilePath: "/tmp/s.ogg",
+          audioSeconds: 4,
+          isAnimated: true,
+          cleanup: () => {},
+        };
+      },
+    };
+
+    const sharedDrafts = createSoundStickerDraftStore();
+    const ssoundCmd = createSoundStickerCommand(fakeService as never, true, ".", sharedDrafts);
+    const ssoundCropCmd = createSoundStickerCropCommand(
+      fakeService as never,
+      true,
+      ".",
+      sharedDrafts,
+    );
+
+    const makeVideoCtx = (text: string): BotContext => ({
+      raw: { key: { id: "v1", remoteJid: "6281234567890@s.whatsapp.net" } },
+      msgId: "v1",
+      chatId: "6281234567890@s.whatsapp.net",
+      senderId: "6281234567890@s.whatsapp.net",
+      senderPn: "6281234567890@s.whatsapp.net",
+      senderLid: null,
+      pushName: "Kai",
+      isGroup: false,
+      isOwner: true,
+      isWhitelisted: true,
+      text,
+      media: {
+        kind: "video",
+        mimetype: "video/mp4",
+        fileName: null,
+        fileLengthBytes: 20_000,
+        seconds: 4,
+        isAnimated: true,
+        rawMediaMessage: { url: "https://mmg.whatsapp.net/vid" },
+      },
+      quoted: null,
+      mentions: [],
+      reply: async () => "r",
+      react: async () => {},
+      downloadMedia: async () => ({ filePath: "/tmp/vid.mp4", cleanup: () => {} }),
+      sendMedia: async () => "m",
+      sendSoundSticker: async () => "ss",
+    });
+
+    await ssoundCmd.run(makeVideoCtx(".ssound"), [], "");
+    await ssoundCropCmd.run(makeVideoCtx(".ssoundc"), [], "");
+    expect(recordedCrops).toEqual(["full", "center"]);
 
     const centerVf = buildStickerVideoFilter("center", 15);
     expect(centerVf).toContain("fps=15");

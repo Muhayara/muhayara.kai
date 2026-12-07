@@ -53,6 +53,7 @@ export function createHelpCommand(
           `• Cara pakai: \`${usageText}\``,
           `• Alias: ${aliasText}`,
           `• Akses: ${target.permission ?? "whitelist"}`,
+          ...(target.groupOnly ? ["• Ruang: Khusus Grup Whitelist"] : []),
         ];
         await ctx.reply(detailLines.join("\n"));
         return;
@@ -69,8 +70,9 @@ export function createHelpCommand(
         grouped.set(cmd.category, bucket);
       }
 
+      const menuScopeLabel = ctx.isGroup ? "Menu Grup Whitelist" : "Menu Chat Personal";
       const sections: string[] = [
-        `🤖 *${botName}* — Menu Chat Personal`,
+        `🤖 *${botName}* — ${menuScopeLabel}`,
         `Halo, *${ctx.pushName}*! Ketik \`${prefix}help <perintah>\` untuk detail.`,
       ];
 

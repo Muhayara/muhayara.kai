@@ -158,12 +158,13 @@ const CROP_MODE_KEYWORDS: Readonly<Record<string, StickerCropMode>> = {
 export function parseStickerCommandOptions(
   rawArgs: string,
   fallbackMeta: StickerExifMetadata,
+  defaultCropMode: StickerCropMode = "center",
 ): {
   readonly cropMode: StickerCropMode;
   readonly packMeta: StickerExifMetadata;
 } {
   let remaining = rawArgs.trim();
-  let cropMode: StickerCropMode = "center";
+  let cropMode: StickerCropMode = defaultCropMode;
 
   if (remaining && !["batal", "cancel", "reset"].includes(remaining.toLowerCase())) {
     const firstToken = remaining.split(/\s+/)[0] ?? "";

@@ -1,6 +1,6 @@
 import type { ViewOnceMediaDescriptor } from "../services/media/view-once.js";
 
-export type Permission = "everyone" | "whitelist" | "owner";
+export type Permission = "everyone" | "whitelist" | "admin" | "owner";
 export type Category = "general" | "owner" | "tools" | "ai" | "media" | "downloader" | "group";
 
 export interface RawMessageKey {
@@ -92,9 +92,61 @@ export interface DownloadedInboundMedia {
   cleanup(): void;
 }
 
+export interface GroupParticipantSummary {
+  readonly id: string;
+  readonly pn: string | null;
+  readonly lid: string | null;
+  readonly isAdmin: boolean;
+  readonly isSuperAdmin: boolean;
+}
+
+export interface GroupMetadataSnapshot {
+  readonly jid: string;
+  readonly subject: string;
+  readonly description: string;
+  readonly isAnnounce: boolean;
+  readonly isLocked: boolean;
+  readonly participants: readonly GroupParticipantSummary[];
+}
+
+export type GroupParticipantsAction = "remove" | "promote" | "demote";
+export type GroupSettingAction = "announcement" | "not_announcement" | "locked" | "unlocked";
+
+export interface ResolvedGroupTarget {
+  readonly participantId: string;
+  readonly mentionTag: string;
+  readonly pn: string | null;
+  readonly lid: string | null;
+  readonly isAdmin: boolean;
+  readonly isSuperAdmin: boolean;
+  readonly isOwner: boolean;
+  readonly isBotSelf: boolean;
+}
+
+export interface GroupContextOperations {
+  getMetadata(forceRefresh?: boolean): Promise<GroupMetadataSnapshot | null>;
+  isSenderAdmin(): Promise<boolean>;
+  isBotAdmin(): Promise<boolean>;
+  isBotMessage(stanzaId: string | null | undefined, senderId?: string | null): Promise<boolean>;
+  resolveTargetMember(rawTarget?: string): Promise<ResolvedGroupTarget | null>;
+  updateParticipants(
+    participants: readonly string[],
+    action: GroupParticipantsAction,
+  ): Promise<void>;
+  updateSettings(setting: GroupSettingAction): Promise<void>;
+  deleteMessage(targetKey: RawMessageKey): Promise<void>;
+}
+
 export interface MessageResponder {
   reply(chatId: string, text: string, quotedRaw?: RawInboundMessage): Promise<string | undefined>;
+  replyWithMentions?(
+    chatId: string,
+    text: string,
+    mentions: readonly string[],
+    quotedRaw?: RawInboundMessage,
+  ): Promise<string | undefined>;
   react(chatId: string, key: RawMessageKey, emoji: string): Promise<void>;
+  deleteMessage?(chatId: string, key: RawMessageKey): Promise<void>;
   sendMedia?(
     chatId: string,
     media: OutboundMediaPayload,
@@ -132,7 +184,13 @@ export interface BotContext {
   readonly viewOnceMedia?: ViewOnceMediaDescriptor | null;
   readonly quoted: QuotedContext | null;
   readonly mentions: readonly string[];
+  readonly group?: GroupContextOperations;
   reply(text: string): Promise<string | undefined>;
+  replyWithMentions?(
+    text: string,
+    mentions: readonly string[],
+    options?: { readonly quoted?: boolean },
+  ): Promise<string | undefined>;
   react(emoji: string): Promise<void>;
   sendMedia(media: OutboundMediaPayload): Promise<string | undefined>;
   sendMediaTo?(targetChatId: string, media: OutboundMediaPayload): Promise<string | undefined>;
@@ -150,6 +208,7 @@ export interface Command {
   readonly description: string;
   readonly usage?: string;
   readonly permission?: Permission;
+  readonly groupOnly?: boolean;
   readonly cooldownMs?: number;
   run(ctx: BotContext, args: readonly string[], rawArgs: string): Promise<void>;
 }

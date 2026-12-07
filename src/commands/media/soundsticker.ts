@@ -7,11 +7,23 @@ import {
   type StickerService,
 } from "../../services/media/sticker-service.js";
 
-interface PendingSoundDraft {
+export interface PendingSoundDraft {
   readonly storedKind: "visual" | "audio";
   readonly visualKind?: "sticker" | "image" | "video";
   readonly cropMode?: StickerCropMode;
   readonly filePath: string;
+}
+
+export type SoundStickerDraftStore = LRUCache<string, PendingSoundDraft>;
+
+export function createSoundStickerDraftStore(): SoundStickerDraftStore {
+  return new LRUCache<string, PendingSoundDraft>({
+    max: 200,
+    ttl: 1000 * 60 * 5, // 5 menit
+    dispose: (draft) => {
+      fs.rmSync(draft.filePath, { force: true });
+    },
+  });
 }
 
 function isAudioLike(m?: InboundMediaDescriptor | null): m is InboundMediaDescriptor {
@@ -38,26 +50,37 @@ function toVisualKind(m: InboundMediaDescriptor): "sticker" | "image" | "video" 
   return "image";
 }
 
-export function createSoundStickerCommand(
-  stickerService: StickerService,
-  enabled: boolean,
-  defaultPrefix: string = ".",
-): Command {
-  const draftByUser = new LRUCache<string, PendingSoundDraft>({
-    max: 200,
-    ttl: 1000 * 60 * 5, // 5 menit
-    dispose: (draft) => {
-      fs.rmSync(draft.filePath, { force: true });
-    },
-  });
+export interface BuildSoundStickerVariantParams {
+  readonly name: string;
+  readonly aliases: readonly string[];
+  readonly description: string;
+  readonly usage: string;
+  readonly defaultCropMode: StickerCropMode;
+  readonly stickerService: StickerService;
+  readonly enabled: boolean;
+  readonly defaultPrefix: string;
+  readonly draftStore?: SoundStickerDraftStore;
+}
+
+export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariantParams): Command {
+  const {
+    name,
+    aliases,
+    description,
+    usage,
+    defaultCropMode,
+    stickerService,
+    enabled,
+    defaultPrefix,
+  } = params;
+  const draftByUser = params.draftStore ?? createSoundStickerDraftStore();
 
   return {
-    name: "ssound",
-    aliases: ["stikersound", "sa", "stickersound"],
+    name,
+    aliases,
     category: "media",
-    description:
-      "Buat Stiker Bersuara 1:1 (otomatis crop tengah, mendukung mode full/atas/bawah) dari video atau stiker + audio/VN.",
-    usage: "ssound [full|atas|bawah] [Nama Pack | Author]",
+    description,
+    usage,
     permission: "whitelist",
     cooldownMs: 3_500,
     async run(ctx, args, rawArgs) {
@@ -89,9 +112,10 @@ export function createSoundStickerCommand(
       const { cropMode, packMeta } = parseStickerCommandOptions(
         rawArgs,
         stickerService.defaultPackMeta,
+        defaultCropMode,
       );
 
-      // Jalur 1 (1 Langkah): User mengirim Gambar/Video sambil me-reply Audio/VN (atau sebaliknya)
+      // Jalur 1 (1 Langkah): User mengirim Gambar/Video sambil me-reply Audio/VN
       if (isVisualLike(direct) && isAudioLike(quoted)) {
         await ctx.react("⏳").catch(() => {});
         const [dlVis, dlAud] = await Promise.all([
@@ -129,12 +153,10 @@ export function createSoundStickerCommand(
         return;
       }
 
-      // Cek apakah ada draft langkah 1 yang sudah disimpan sebelumnya untuk user ini
       const existingDraft = draftByUser.get(ctx.senderId);
       const pickedMedia = direct ?? quoted;
 
       if (existingDraft && pickedMedia) {
-        // User sebelumnya sudah simpan VISUAL, sekarang mengirim/reply AUDIO -> langsung gabungkan!
         if (existingDraft.storedKind === "visual" && isAudioLike(pickedMedia)) {
           draftByUser.delete(ctx.senderId);
           await ctx.react("⏳").catch(() => {});
@@ -142,7 +164,7 @@ export function createSoundStickerCommand(
 
           try {
             const effectiveCrop =
-              rawArgs.trim().length > 0 ? cropMode : (existingDraft.cropMode ?? "center");
+              rawArgs.trim().length > 0 ? cropMode : (existingDraft.cropMode ?? defaultCropMode);
             const built = await stickerService.createSoundStickerFromPair({
               actorId: ctx.senderId,
               visualPath: existingDraft.filePath,
@@ -172,7 +194,6 @@ export function createSoundStickerCommand(
           return;
         }
 
-        // User sebelumnya sudah simpan AUDIO, sekarang mengirim/reply STIKER/GAMBAR -> langsung gabungkan!
         if (existingDraft.storedKind === "audio" && isVisualLike(pickedMedia)) {
           draftByUser.delete(ctx.senderId);
           await ctx.react("⏳").catch(() => {});
@@ -209,7 +230,7 @@ export function createSoundStickerCommand(
         }
       }
 
-      // Jalur 2 (1 Langkah dari Video Bersuara): kirim/reply video pendek dengan `.ssound`
+      // Jalur 2 (1 Langkah dari Video Bersuara): kirim/reply video pendek
       if (
         pickedMedia &&
         (pickedMedia.kind === "video" ||
@@ -260,8 +281,8 @@ export function createSoundStickerCommand(
         await ctx.reply(
           [
             "🎨 *Visual Stiker Tersimpan! (Langkah 1/2)*",
-            `Sekarang *reply* sebuah **Voice Note / Audio** dengan \`${defaultPrefix}ssound\` dalam 5 menit untuk menggabungkannya jadi Stiker Bersuara.`,
-            `_(Ketik \`${defaultPrefix}ssound batal\` jika ingin membatalkan)_`,
+            `Sekarang *reply* sebuah **Voice Note / Audio** dengan \`${defaultPrefix}${name}\` dalam 5 menit untuk menggabungkannya jadi Stiker Bersuara.`,
+            `_(Ketik \`${defaultPrefix}${name} batal\` jika ingin membatalkan)_`,
           ].join("\n"),
         );
         return;
@@ -280,23 +301,48 @@ export function createSoundStickerCommand(
         await ctx.reply(
           [
             "🎵 *Audio Tersimpan! (Langkah 1/2)*",
-            `Sekarang kirim atau *reply* **Stiker / Gambar** dengan \`${defaultPrefix}ssound\` dalam 5 menit untuk menjadikannya Stiker Bersuara.`,
-            `_(Ketik \`${defaultPrefix}ssound batal\` jika ingin membatalkan)_`,
+            `Sekarang kirim atau *reply* **Stiker / Gambar** dengan \`${defaultPrefix}${name}\` dalam 5 menit untuk menjadikannya Stiker Bersuara.`,
+            `_(Ketik \`${defaultPrefix}${name} batal\` jika ingin membatalkan)_`,
           ].join("\n"),
         );
         return;
       }
 
+      const modeBadge =
+        defaultCropMode === "center"
+          ? "Auto Crop 1:1 Tengah"
+          : "Utuh Tanpa Crop (Rasio Asli)";
+
       await ctx.reply(
         [
-          "🔊 *WhatsApp Beta Sound Sticker (Auto Crop 1:1 Tengah)*",
-          "Pilih salah satu cara paling mudah berikut:",
-          `1️⃣ *Dari Video Bersuara (1 langkah):* Kirim/reply video (9:16 / 16:9 otomatis di-crop 1:1 tengah) dengan \`${defaultPrefix}ssound\``,
-          `2️⃣ *Gambar + VN sekaligus (1 langkah):* Reply sebuah Audio/VN sambil mengirim foto ber-caption \`${defaultPrefix}ssound\``,
-          `3️⃣ *Stiker + Audio terpisah (2 langkah):* Reply stiker/foto dengan \`${defaultPrefix}ssound\`, lalu reply audio/VN dengan \`${defaultPrefix}ssound\``,
-          `💡 _Tambahkan \`full\`, \`atas\`, atau \`bawah\` jika ingin ubah posisi crop (contoh: \`${defaultPrefix}ssound full\`)._`,
+          `🔊 *WhatsApp Beta Sound Sticker — ${modeBadge}*`,
+          "Pilih salah satu cara berikut:",
+          `1️⃣ *Dari Video Bersuara (1 langkah):* Kirim/reply video dengan \`${defaultPrefix}${name}\``,
+          `2️⃣ *Gambar + VN sekaligus (1 langkah):* Reply Audio/VN sambil mengirim foto ber-caption \`${defaultPrefix}${name}\``,
+          `3️⃣ *Stiker + Audio terpisah (2 langkah):* Reply stiker/foto dengan \`${defaultPrefix}${name}\`, lalu reply audio/VN dengan \`${defaultPrefix}${name}\``,
+          `💡 _Tanpa crop (rasio utuh): \`${defaultPrefix}ssound\` | Auto crop 1:1 tengah: \`${defaultPrefix}ssoundc\`_`,
         ].join("\n"),
       );
     },
   };
+}
+
+export function createSoundStickerCommand(
+  stickerService: StickerService,
+  enabled: boolean,
+  defaultPrefix: string = ".",
+  draftStore?: SoundStickerDraftStore,
+): Command {
+  return buildSoundStickerCommandVariant({
+    name: "ssound",
+    aliases: ["stikersound", "sa", "stickersound"],
+    description:
+      "Buat Stiker Bersuara utuh tanpa crop (rasio asli) dari video atau stiker/foto + audio/VN.",
+    usage: "ssound [Nama Pack | Author]",
+    defaultCropMode: "full",
+    stickerService,
+    enabled,
+    defaultPrefix,
+    draftStore,
+  });
 }

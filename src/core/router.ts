@@ -87,7 +87,19 @@ export class CommandRouter {
       return;
     }
 
-    // 2. Anti-Spam Sliding Window (applies to non-owners on valid command triggers only)
+    // 2. Group Mute Gate (when bot is muted in a whitelisted group, only Group Admins & Owner can run commands)
+    if (ctx.isGroup && !ctx.isOwner && this.store.getGroupSettings(ctx.chatId).muted) {
+      const isSenderAdmin = (await ctx.group?.isSenderAdmin()) ?? false;
+      if (!isSenderAdmin) {
+        this.logger?.debug(
+          { cmd: command.name, chatId: ctx.chatId, senderId: ctx.senderId },
+          "Command diabaikan karena mode mute grup aktif untuk member non-admin.",
+        );
+        return;
+      }
+    }
+
+    // 3. Anti-Spam Sliding Window (applies to non-owners on valid command triggers only)
     const now = Date.now();
     if (!ctx.isOwner) {
       const timestamps = (this.spamWindowMap.get(ctx.senderId) ?? []).filter(
@@ -110,7 +122,12 @@ export class CommandRouter {
       this.spamWindowMap.set(ctx.senderId, timestamps);
     }
 
-    // 3. Command Permission Gate
+    // 4. Group-Only & Command Permission Gate
+    if (command.groupOnly && !ctx.isGroup) {
+      await ctx.reply("ℹ️ Perintah ini hanya dapat digunakan di dalam Grup Whitelist.");
+      return;
+    }
+
     const requiredPerm = command.permission ?? "whitelist";
     if (requiredPerm === "owner" && !ctx.isOwner) {
       this.audit?.logAccessDenied({
@@ -121,6 +138,23 @@ export class CommandRouter {
       });
       await ctx.reply("⛔ Perintah ini khusus Owner.");
       return;
+    }
+    if (requiredPerm === "admin" && !ctx.isOwner) {
+      if (!ctx.isGroup) {
+        await ctx.reply("ℹ️ Perintah ini hanya dapat digunakan di dalam Grup Whitelist.");
+        return;
+      }
+      const isSenderAdmin = (await ctx.group?.isSenderAdmin()) ?? false;
+      if (!isSenderAdmin) {
+        this.audit?.logAccessDenied({
+          actorId: ctx.senderId,
+          actorName: ctx.pushName,
+          target: cmdLabel,
+          reason: "group_admin_only_command",
+        });
+        await ctx.reply("⛔ Perintah ini khusus Admin Grup atau Owner.");
+        return;
+      }
     }
     if (requiredPerm === "whitelist" && !ctx.isOwner && !ctx.isWhitelisted && this.accessMode !== "everyone") {
       this.audit?.logAccessDenied({

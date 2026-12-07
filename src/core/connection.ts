@@ -25,6 +25,10 @@ import {
   toPnJid,
 } from "../utils/jid.js";
 import type { AuthProvider, LoadedAuthState } from "./auth/auth-provider.js";
+import {
+  formatWelcomeMessage,
+  runPassiveGroupHooks,
+} from "./hooks/passive-group-hooks.js";
 import type { IntakeFilter } from "./intake.js";
 import {
   extractTextFromMessage,
@@ -33,7 +37,16 @@ import {
 } from "./normalizer.js";
 import type { CommandRouter } from "./router.js";
 import type { Sender } from "./sender.js";
-import type { RawInboundMessage } from "./types.js";
+import type {
+  GroupContextOperations,
+  GroupMetadataSnapshot,
+  GroupParticipantSummary,
+  GroupParticipantsAction,
+  GroupSettingAction,
+  QuotedContext,
+  RawInboundMessage,
+  ResolvedGroupTarget,
+} from "./types.js";
 
 const qrToString: typeof QRCodeNamespace.toString =
   (QRCodeNamespace as unknown as { default?: typeof QRCodeNamespace }).default?.toString ??
@@ -232,9 +245,8 @@ export class ConnectionManager {
 
     try {
       const meta = await sock.groupMetadata(groupJid);
-      this.groupMetadataCache.set(groupJid, meta);
+      this.cacheAndIngestGroupMetadata(meta);
       const subject = (meta.subject ?? "").trim() || groupJid;
-      this.deps.store.updateWhitelistedGroupName(groupJid, subject);
       return {
         jid: meta.id,
         subject,
@@ -243,6 +255,282 @@ export class ConnectionManager {
     } catch {
       return null;
     }
+  }
+
+  private cacheAndIngestGroupMetadata(meta: GroupMetadata): void {
+    if (!meta?.id || !isGroupJid(meta.id)) return;
+    this.groupMetadataCache.set(meta.id, meta);
+    const subject = (meta.subject ?? "").trim();
+    if (subject) {
+      this.deps.store.updateWhitelistedGroupName(meta.id, subject);
+    }
+
+    if (Array.isArray(meta.participants)) {
+      for (const p of meta.participants) {
+        const rawId = normalizeUserJid(p.id);
+        const rawLid = normalizeUserJid(p.lid) ?? (isLidJid(rawId) ? rawId : null);
+        const rawPn =
+          (p.phoneNumber ? toPnJid(p.phoneNumber) : null) ?? (isPnJid(rawId) ? rawId : null);
+        if (rawLid && rawPn) {
+          this.deps.store.upsertJidMapping(rawLid, rawPn);
+        }
+      }
+      this.seedKnownOwnerLidsFromStore();
+    }
+  }
+
+  public async getGroupMetadataSnapshot(
+    groupJid: string,
+    forceRefresh: boolean = false,
+  ): Promise<GroupMetadataSnapshot | null> {
+    if (!isGroupJid(groupJid)) return null;
+
+    let meta = !forceRefresh ? this.groupMetadataCache.get(groupJid) : undefined;
+    if (!meta) {
+      const sock = this.activeSocket;
+      if (!sock) return null;
+      try {
+        meta = await sock.groupMetadata(groupJid);
+        this.cacheAndIngestGroupMetadata(meta);
+      } catch (err) {
+        this.deps.logger.debug(
+          { groupJid, err: String(err) },
+          "Gagal mengambil metadata grup dari WhatsApp",
+        );
+        return null;
+      }
+    }
+
+    const participants: GroupParticipantSummary[] = (meta.participants ?? []).map((p) => {
+      const normId = normalizeUserJid(p.id) ?? p.id;
+      const lid =
+        normalizeUserJid(p.lid) ??
+        (isLidJid(normId) ? normId : normId ? this.deps.store.getLidForPn(normId) : null);
+      const pn =
+        (p.phoneNumber ? toPnJid(p.phoneNumber) : null) ??
+        (isPnJid(normId) ? normId : lid ? this.deps.store.getPnForLid(lid) : null);
+      const isSuperAdmin = p.admin === "superadmin" || Boolean(p.isSuperAdmin);
+      const isAdmin = isSuperAdmin || p.admin === "admin" || Boolean(p.isAdmin);
+      return {
+        id: normId,
+        pn,
+        lid,
+        isAdmin,
+        isSuperAdmin,
+      };
+    });
+
+    return {
+      jid: meta.id,
+      subject: (meta.subject ?? "").trim() || meta.id,
+      description: (meta.desc ?? "").trim(),
+      isAnnounce: Boolean(meta.announce),
+      isLocked: Boolean(meta.restrict),
+      participants,
+    };
+  }
+
+  private findParticipantInSnapshot(
+    snapshot: GroupMetadataSnapshot,
+    identifiers: {
+      readonly pn?: string | null;
+      readonly lid?: string | null;
+      readonly rawJidOrDigits?: string | null;
+    },
+  ): GroupParticipantSummary | null {
+    const candidatePn = identifiers.pn ? toPnJid(identifiers.pn) : null;
+    const candidateLid = identifiers.lid ? normalizeUserJid(identifiers.lid) : null;
+    const rawClean = (identifiers.rawJidOrDigits ?? "").trim().replace(/^@+/, "");
+    const rawNorm = normalizeUserJid(rawClean);
+    const rawDigits = jidToDigits(rawClean);
+
+    const targetPns = new Set<string>();
+    const targetLids = new Set<string>();
+    const targetDigits = new Set<string>();
+
+    if (candidatePn) {
+      targetPns.add(candidatePn);
+      targetDigits.add(jidToDigits(candidatePn));
+      const mappedLid = this.deps.store.getLidForPn(candidatePn);
+      if (mappedLid) targetLids.add(mappedLid);
+    }
+    if (candidateLid && isLidJid(candidateLid)) {
+      targetLids.add(candidateLid);
+      targetDigits.add(jidToDigits(candidateLid));
+      const mappedPn = this.deps.store.getPnForLid(candidateLid);
+      if (mappedPn) {
+        targetPns.add(mappedPn);
+        targetDigits.add(jidToDigits(mappedPn));
+      }
+    }
+    if (rawNorm) {
+      if (isLidJid(rawNorm)) {
+        targetLids.add(rawNorm);
+        const mappedPn = this.deps.store.getPnForLid(rawNorm);
+        if (mappedPn) targetPns.add(mappedPn);
+      } else if (isPnJid(rawNorm)) {
+        targetPns.add(rawNorm);
+        const mappedLid = this.deps.store.getLidForPn(rawNorm);
+        if (mappedLid) targetLids.add(mappedLid);
+      }
+    }
+    if (rawDigits.length >= 6) {
+      targetDigits.add(rawDigits);
+      const asPn = toPnJid(rawDigits);
+      if (asPn) {
+        targetPns.add(asPn);
+        const mappedLid = this.deps.store.getLidForPn(asPn);
+        if (mappedLid) targetLids.add(mappedLid);
+      }
+    }
+
+    for (const p of snapshot.participants) {
+      if (p.pn && targetPns.has(p.pn)) return p;
+      if (p.lid && targetLids.has(p.lid)) return p;
+      if (targetPns.has(p.id) || targetLids.has(p.id)) return p;
+
+      const pIdDigits = jidToDigits(p.id);
+      const pPnDigits = p.pn ? jidToDigits(p.pn) : "";
+      const pLidDigits = p.lid ? jidToDigits(p.lid) : "";
+      if (
+        (pIdDigits && targetDigits.has(pIdDigits)) ||
+        (pPnDigits && targetDigits.has(pPnDigits)) ||
+        (pLidDigits && targetDigits.has(pLidDigits))
+      ) {
+        return p;
+      }
+    }
+
+    return null;
+  }
+
+  private getBotSelfIdentifiers(): { readonly pn: string | null; readonly lid: string | null } {
+    const sock = this.activeSocket;
+    const rawPn = normalizeUserJid(sock?.user?.id);
+    const pn = isPnJid(rawPn) ? rawPn : null;
+    const rawLid = normalizeUserJid((sock?.user as { lid?: string } | undefined)?.lid);
+    const lid = isLidJid(rawLid) ? rawLid : pn ? this.deps.store.getLidForPn(pn) : null;
+    return { pn, lid };
+  }
+
+  private createGroupOperationsForMessage(params: {
+    readonly groupJid: string;
+    readonly senderPn: string | null;
+    readonly senderLid: string | null;
+    readonly mentions: readonly string[];
+    readonly quoted: QuotedContext | null;
+  }): GroupContextOperations {
+    const { groupJid, senderPn, senderLid, mentions, quoted } = params;
+
+    const getSnapshotWithFallback = async (
+      matcher: (snap: GroupMetadataSnapshot) => GroupParticipantSummary | null,
+    ): Promise<{
+      readonly snapshot: GroupMetadataSnapshot | null;
+      readonly matched: GroupParticipantSummary | null;
+    }> => {
+      let snap = await this.getGroupMetadataSnapshot(groupJid, false);
+      let matched = snap ? matcher(snap) : null;
+      if (!matched) {
+        snap = await this.getGroupMetadataSnapshot(groupJid, true);
+        matched = snap ? matcher(snap) : null;
+      }
+      return { snapshot: snap, matched };
+    };
+
+    return {
+      getMetadata: (forceRefresh = false) =>
+        this.getGroupMetadataSnapshot(groupJid, forceRefresh),
+
+      isSenderAdmin: async (): Promise<boolean> => {
+        const { matched } = await getSnapshotWithFallback((snap) =>
+          this.findParticipantInSnapshot(snap, { pn: senderPn, lid: senderLid }),
+        );
+        return Boolean(matched?.isAdmin);
+      },
+
+      isBotAdmin: async (): Promise<boolean> => {
+        const botSelf = this.getBotSelfIdentifiers();
+        const { matched } = await getSnapshotWithFallback((snap) =>
+          this.findParticipantInSnapshot(snap, { pn: botSelf.pn, lid: botSelf.lid }),
+        );
+        return Boolean(matched?.isAdmin);
+      },
+
+      isBotMessage: async (
+        stanzaId: string | null | undefined,
+        targetSenderId?: string | null,
+      ): Promise<boolean> => {
+        if (stanzaId && this.sender.getCachedSentMessage(stanzaId)) {
+          return true;
+        }
+        if (!targetSenderId) return false;
+        const normTarget = normalizeUserJid(targetSenderId);
+        if (!normTarget) return false;
+        const botSelf = this.getBotSelfIdentifiers();
+        return normTarget === botSelf.pn || normTarget === botSelf.lid;
+      },
+
+      resolveTargetMember: async (rawTarget?: string): Promise<ResolvedGroupTarget | null> => {
+        const candidateStr = mentions[0] ?? quoted?.senderId ?? rawTarget?.trim() ?? "";
+        if (!candidateStr) return null;
+
+        const { matched } = await getSnapshotWithFallback((snap) =>
+          this.findParticipantInSnapshot(snap, { rawJidOrDigits: candidateStr }),
+        );
+        if (!matched) return null;
+
+        const botSelf = this.getBotSelfIdentifiers();
+        const isBotSelf = Boolean(
+          (matched.pn && matched.pn === botSelf.pn) ||
+            (matched.lid && matched.lid === botSelf.lid) ||
+            matched.id === botSelf.pn ||
+            matched.id === botSelf.lid,
+        );
+
+        const pnDigits = matched.pn ? jidToDigits(matched.pn) : "";
+        const isOwner = Boolean(
+          (pnDigits && this.deps.env.ownerNumbers.includes(pnDigits)) ||
+            (matched.lid && this.ownerLids.has(matched.lid)),
+        );
+
+        const tagUserPart = matched.id.split("@")[0] ?? (pnDigits || matched.id);
+        return {
+          participantId: matched.id,
+          mentionTag: `@${tagUserPart}`,
+          pn: matched.pn,
+          lid: matched.lid,
+          isAdmin: matched.isAdmin,
+          isSuperAdmin: matched.isSuperAdmin,
+          isOwner,
+          isBotSelf,
+        };
+      },
+
+      updateParticipants: async (
+        participants: readonly string[],
+        action: GroupParticipantsAction,
+      ): Promise<void> => {
+        const sock = this.activeSocket;
+        if (!sock) {
+          throw new Error("Koneksi WhatsApp sedang tidak aktif.");
+        }
+        await sock.groupParticipantsUpdate(groupJid, [...participants], action);
+        this.groupMetadataCache.delete(groupJid);
+      },
+
+      updateSettings: async (setting: GroupSettingAction): Promise<void> => {
+        const sock = this.activeSocket;
+        if (!sock) {
+          throw new Error("Koneksi WhatsApp sedang tidak aktif.");
+        }
+        await sock.groupSettingUpdate(groupJid, setting);
+        this.groupMetadataCache.delete(groupJid);
+      },
+
+      deleteMessage: async (targetKey): Promise<void> => {
+        await this.sender.deleteMessage(groupJid, targetKey);
+      },
+    };
   }
 
   private captureInboundViewOnce(rawMsg: RawInboundMessage): void {
@@ -602,6 +890,52 @@ export class ConnectionManager {
         event: BaileysEventMap["group-participants.update"],
       ): void => {
         this.groupMetadataCache.delete(event.id);
+
+        if (event.action !== "add" || !isGroupJid(event.id)) return;
+        if (!this.deps.store.isGroupWhitelisted(event.id)) return;
+
+        const groupSettings = this.deps.store.getGroupSettings(event.id);
+        if (!groupSettings.welcome) return;
+
+        void (async () => {
+          try {
+            const rawParticipants = Array.isArray(event.participants) ? event.participants : [];
+            const botSelf = this.getBotSelfIdentifiers();
+            const joinedJids: string[] = [];
+
+            for (const item of rawParticipants) {
+              const rawId =
+                typeof item === "string"
+                  ? item
+                  : typeof item === "object" && item !== null && typeof item.id === "string"
+                    ? item.id
+                    : "";
+              const norm = normalizeUserJid(rawId);
+              if (!norm) continue;
+              if (norm === botSelf.pn || norm === botSelf.lid) continue;
+              joinedJids.push(norm);
+            }
+
+            if (joinedJids.length === 0) return;
+
+            // Batasi maksimal 5 sapaan sekaligus untuk mencegah spam saat terjadi mass-join
+            const cappedJids = joinedJids.slice(0, 5);
+            const summary = await this.getGroupSummary(event.id);
+            const groupName = summary?.subject ?? "Grup";
+            const mentionTags = cappedJids.map((jid) => `@${jid.split("@")[0] ?? jid}`);
+            const welcomeText = formatWelcomeMessage(groupSettings.welcomeText, {
+              mentionTags,
+              groupName,
+            });
+
+            await this.sender.replyWithMentions(event.id, welcomeText, cappedJids);
+          } catch (err) {
+            this.deps.logger.warn(
+              { groupJid: event.id, err: String(err) },
+              "Gagal mengirim pesan sambutan member baru",
+            );
+          }
+        })();
       };
       sock.ev.on("group-participants.update", onGroupParticipantsUpdate);
       this.socketDisposers.push(() =>
@@ -793,9 +1127,19 @@ export class ConnectionManager {
               store: this.deps.store,
               viewOnceCache: this.deps.viewOnceCache,
               responder: this.sender,
+              createGroupOperations: (groupParams) =>
+                this.createGroupOperationsForMessage(groupParams),
             });
 
             if (!ctx) continue;
+
+            const hookOutcome = await runPassiveGroupHooks({
+              ctx,
+              store: this.deps.store,
+              audit: this.deps.audit,
+              logger: this.deps.logger,
+            });
+            if (hookOutcome.halted) continue;
 
             await this.deps.router.dispatch(ctx);
           }

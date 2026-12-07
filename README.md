@@ -12,16 +12,18 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
   - Memeriksa koneksi WA, `creds.json`, integritas SQLite (`PRAGMA quick_check`), ketersediaan `yt-dlp` / `ffmpeg` / `ffprobe` + encoder (`libwebp`, `libwebp_anim`, `libopus`, `libmp3lame`), API keys, masa berlaku file cookie, antrean proses, pembersih file temp gantung, dan telemetri 24 jam.
 - **Multi-Platform Downloader Tanpa Watermark:** Unduh langsung ke WhatsApp (streaming dari disk, file > 100 MB otomatis dikirim sebagai Dokumen WA):
   - **TikTok** (`.tt`, `.tiktok`): Video HD tanpa watermark, foto slideshow, & ekstraksi audio MP3 (`.tt audio <link>`) + fallback `yt-dlp`
-  - **Instagram** (`.ig`): Cascade RapidAPI + Meta Anycast CDN fallback + fallback `yt-dlp`
+  - **Instagram** (`.ig`): Deteksi cerdas 3 jenis postingan (`Gambar Biasa`, `Gambar + Musik IG` otomatis dimux menjadi MP4 bersuara, dan `Video/Reels Bersuara`) dengan cascade RapidAPI + Meta Anycast CDN + V1 `ig_cookies.txt` + `yt-dlp`
   - **YouTube** (`.yt`, `.yta`): Analisa pilihan resolusi interaktif (`360p`–`1080p` / `MP3`) maupun mode cepat
   - **Twitter / X** (`.x`): Video bitrate tertinggi, multi-foto, dan GIF via FixTweet + fallback `yt-dlp`
   - **Reddit** (`.reddit`): Video `v.redd.it` dengan audio (merge via `ffmpeg`), galeri foto, GIF
   - **Auto-Detect & Statistik:** `.dl <link>` dan `.mystats`
-- **Sticker Maker, WhatsApp Beta Sound Sticker & View-Once Opener (`.s`, `.toimg`, `.ssound`, `.rvo`):**
-  - Pembuatan stiker statis (`<= 100 KB`) & animasi (`<= 500 KB`) dengan **Auto Crop 1:1 Tengah** otomatis untuk media `9:16` / `16:9` (plus mode opsional `full`, `atas`, `bawah`) dan metadata RIFF EXIF pack/author.
+- **Sticker Maker, WhatsApp Beta Sound Sticker & View-Once Opener (`.s`, `.toimg`, `.ssound`, `.ssoundc`, `.rvo`):**
+  - Pembuatan stiker statis (`<= 100 KB`) & animasi (`<= 500 KB`) dengan **Auto Crop 1:1 Tengah** otomatis untuk `.s` (plus mode opsional `full`, `atas`, `bawah`) dan metadata RIFF EXIF pack/author.
   - Konversi balik cerdas (`.toimg`: stiker statis → PNG, stiker animasi → GIF, Sound Sticker → Video MP4 ringan atau `.toimg mp3` / `.tomp3`).
-  - **Stiker Bersuara (WhatsApp Beta Sound Sticker, maks. `9.9 detik`)** dari video pendek maupun penggabungan stiker/gambar + Voice Note/audio (`.ssound`).
+  - **Stiker Bersuara (WhatsApp Beta Sound Sticker, maks. `9.9 detik`)**: `.ssound` untuk rasio utuh tanpa crop (`full` + padding transparan) dan `.ssoundc` untuk otomatis crop `1:1` tepat di tengah (`center`), lengkap dengan header EXIF `0x5741` `"sound-sha256"` agar audio berbunyi di WhatsApp.
   - **Pembuka Media View-Once / 1x Lihat (`.rvo`, `.vo`, `.buka`, `.rvo dm`)** lengkap dengan cache metadata RAM anti-*stripped mediaKey* untuk Foto, Video, dan Voice Note 1x lihat.
+- **Moderasi & Utilitas Grup Whitelist (`.groupinfo`, `.antilink`, `.welcome`, `.mute`, `.group`, `.hidetag`, `.tagall`, `.kick`, `.promote`, `.demote`, `.del`):**
+  - Perlindungan **Anti-Link WA** otomatis (menghapus tautan undangan grup/saluran WA dari non-admin), sambutan anggota baru kustom (`.welcome`), mode senyap member biasa (`.mute`), kontrol buka/tutup chat grup (`.group open/close/lock/unlock`), pengumuman `.hidetag` & `.tagall`, serta manajemen anggota & hapus pesan spam (`.kick`, `.promote`, `.demote`, `.del`).
 - **AI Assistant & Vision Terbaru (`.ai`, `.aimodel`):**
   - Berbasis SDK resmi `@google/genai` (`Interactions API` `v1`) dengan default `gemini-4-hydrogen`, mendukung percakapan berlanjut (*stateful multi-turn*), analisa foto/gambar (*Vision*), rangkuman pesan yang di-reply, dan pergantian model secara live (`.aimodel`).
 

@@ -17,6 +17,7 @@ export type AuditAction =
   | "RATE_LIMITED"
   | "SECURITY_ALERT"
   | "ROLE_CHANGE"
+  | "GROUP_MOD"
   | "DOWNLOAD"
   | "STICKER"
   | "SOUND_STICKER"
@@ -181,8 +182,14 @@ export function resolveAuditFilterPreset(
     case "admin":
     case "owner":
       return {
-        label: "Perubahan Admin / Whitelist",
-        filter: { actions: ["ROLE_CHANGE", "CLEANUP", "AI_MODEL"] },
+        label: "Perubahan Admin / Whitelist / Grup",
+        filter: { actions: ["ROLE_CHANGE", "GROUP_MOD", "CLEANUP", "AI_MODEL"] },
+      };
+    case "group":
+    case "grup":
+      return {
+        label: "Moderasi Grup Whitelist",
+        filter: { actions: ["GROUP_MOD"] },
       };
     case "system":
     case "sys":
@@ -419,6 +426,7 @@ export class AuditService {
       `• AI & Vision: *${(summary.byAction["AI_QUERY"] ?? 0) + (summary.byAction["AI_MODEL"] ?? 0)}*`,
       `• Sticker & Sound: *${(summary.byAction["STICKER"] ?? 0) + (summary.byAction["SOUND_STICKER"] ?? 0)}*`,
       `• Perubahan Admin/WL: *${summary.byAction["ROLE_CHANGE"] ?? 0}*`,
+      `• Moderasi Grup: *${summary.byAction["GROUP_MOD"] ?? 0}*`,
       `• Event Sistem/Koneksi: *${summary.byAction["SYSTEM"] ?? 0}*`,
     ];
 

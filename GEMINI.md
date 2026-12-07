@@ -15,6 +15,7 @@ description: Aturan kerja utama, arsitektur, keamanan anti-ban, dan alur Git unt
   4. `pnpm build` (`tsc -p tsconfig.build.json` — pastikan hasil kompilasi `dist/` mutakhir)
   5. `git status` *(pastikan tidak ada file sensitif seperti `.env` atau `data/` yang ikut ter-stage)*
   - **Catatan:** Jika lingkungan terminal agen terblokir atau tidak bisa mengeksekusi perintah shell, wajib jelaskan secara transparan dan berikan perintah lengkap `pnpm typecheck && pnpm test && pnpm build` agar dijalankan user sebelum commit/restart bot.
+- **Kolaborasi Human-in-the-Loop (Proaktif Beritahu Tindakan Manual User):** Apabila dalam pengembangan atau pengoperasian bot terdapat langkah yang **hanya bisa dilakukan oleh User (manusia)** dan tidak bisa dieksekusi langsung oleh agen AI (misalnya: Scan QR WhatsApp, mengangkat akun bot menjadi Admin Grup di HP, mengekspor file cookie browser seperti `ig_cookies.txt`, mengatur privasi Komunitas/Username di aplikasi WhatsApp resmi, membuat API Key eksternal, atau konfigurasi hardware/root di HP fisik), agen **WAJIB langsung memberitahu User secara jelas beserta langkah-langkah praktisnya** agar User dapat melakukannya dan perkembangan bot tidak pernah terhambat.
 
 ## 2. Arsitektur & Konvensi Kode Inti
 - **1 Command = 1 File:** Setiap perintah wajib berada di file terpisah di bawah `src/commands/<kategori>/<nama>.ts` dan didaftarkan lewat `CommandRegistry` di `src/index.ts`.

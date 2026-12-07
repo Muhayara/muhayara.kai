@@ -21,13 +21,28 @@ import { createYtaCommand } from "./commands/downloader/yta.js";
 import { createHelpCommand } from "./commands/general/help.js";
 import { createInfoCommand } from "./commands/general/info.js";
 import { pingCommand } from "./commands/general/ping.js";
+import { createAntilinkCommand } from "./commands/group/antilink.js";
+import { createDelCommand } from "./commands/group/del.js";
+import { createDemoteCommand } from "./commands/group/demote.js";
+import { createGroupSettingCommand } from "./commands/group/group.js";
+import { createGroupInfoCommand } from "./commands/group/groupinfo.js";
+import { createHidetagCommand } from "./commands/group/hidetag.js";
+import { createKickCommand } from "./commands/group/kick.js";
+import { createMuteCommand } from "./commands/group/mute.js";
+import { createPromoteCommand } from "./commands/group/promote.js";
+import { createTagallCommand } from "./commands/group/tagall.js";
+import { createWelcomeCommand } from "./commands/group/welcome.js";
 import { createAddCommand } from "./commands/owner/add.js";
 import { createHealthCommand } from "./commands/owner/health.js";
 import { createLogExportCommand } from "./commands/owner/logexport.js";
 import { createLogsCommand } from "./commands/owner/logs.js";
 import { createWhitelistCommand } from "./commands/owner/whitelist.js";
 import { createViewOnceCommand } from "./commands/media/rvo.js";
-import { createSoundStickerCommand } from "./commands/media/soundsticker.js";
+import {
+  createSoundStickerCommand,
+  createSoundStickerDraftStore,
+} from "./commands/media/soundsticker.js";
+import { createSoundStickerCropCommand } from "./commands/media/soundstickerc.js";
 import { createStickerCommand } from "./commands/media/sticker.js";
 import { createToImgCommand } from "./commands/media/toimg.js";
 import { parseEnv } from "./config/env.js";
@@ -172,9 +187,25 @@ async function main(): Promise<void> {
   registry.register(createMystatsCommand(store));
 
   // 3. Sticker Maker, WhatsApp Beta Sound Sticker & View-Once Commands
+  const soundStickerDrafts = createSoundStickerDraftStore();
   registry.register(createStickerCommand(stickerService, defaultPrefix));
   registry.register(createToImgCommand(stickerService, defaultPrefix));
-  registry.register(createSoundStickerCommand(stickerService, env.enableSoundSticker, defaultPrefix));
+  registry.register(
+    createSoundStickerCommand(
+      stickerService,
+      env.enableSoundSticker,
+      defaultPrefix,
+      soundStickerDrafts,
+    ),
+  );
+  registry.register(
+    createSoundStickerCropCommand(
+      stickerService,
+      env.enableSoundSticker,
+      defaultPrefix,
+      soundStickerDrafts,
+    ),
+  );
   registry.register(
     createViewOnceCommand({
       audit,
@@ -190,7 +221,20 @@ async function main(): Promise<void> {
   registry.register(createAiCommand(aiService, defaultPrefix));
   registry.register(createAiModelCommand(aiService, defaultPrefix));
 
-  // 5. Help Command (registered last so all commands appear in menu)
+  // 5. Group Moderation & Utility Commands (Slice 3 — Whitelisted Groups)
+  registry.register(createGroupInfoCommand(store, defaultPrefix));
+  registry.register(createAntilinkCommand(store, audit, defaultPrefix));
+  registry.register(createWelcomeCommand(store, audit, defaultPrefix));
+  registry.register(createMuteCommand(store, audit, defaultPrefix));
+  registry.register(createGroupSettingCommand(audit, defaultPrefix));
+  registry.register(createHidetagCommand(audit));
+  registry.register(createTagallCommand(audit));
+  registry.register(createKickCommand(audit, defaultPrefix));
+  registry.register(createPromoteCommand(audit, defaultPrefix));
+  registry.register(createDemoteCommand(audit, defaultPrefix));
+  registry.register(createDelCommand(audit, defaultPrefix));
+
+  // 6. Help Command (registered last so all commands appear in menu)
   registry.register(
     createHelpCommand(registry, {
       botName: env.botName,
