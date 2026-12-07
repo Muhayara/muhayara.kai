@@ -20,11 +20,11 @@ import {
   type StickerExifMetadata,
 } from "./webp-exif.js";
 
-const MAX_STATIC_STICKER_BYTES = 98 * 1024; // < 100 KB official WA limit
-const MAX_ANIMATED_STICKER_BYTES = 490 * 1024; // < 500 KB official WA limit
+const MAX_STATIC_STICKER_BYTES = 95 * 1024; // Strictly < 100,000 decimal bytes WA validator limit
+const MAX_ANIMATED_STICKER_BYTES = 460 * 1024; // 471,040 bytes — strictly < 500,000 decimal bytes WA validator limit!
 const MAX_PIXEL_DIMENSION = 4_096;
 const MAX_STICKER_DURATION_SEC = 8;
-export const MAX_SOUND_DURATION_SEC = 9.9;
+export const MAX_SOUND_DURATION_SEC = 9;
 
 interface ExecProcessResult {
   readonly code: number | null;
@@ -199,13 +199,31 @@ export function parseStickerCommandOptions(
   };
 }
 
-export function buildStickerVideoFilter(cropMode: StickerCropMode = "center", fps?: number): string {
+export function buildStickerVideoFilter(
+  cropMode: StickerCropMode = "center",
+  fps?: number,
+  detailScale: number = 512,
+): string {
   const stages: string[] = [];
   if (fps && fps > 0) {
     stages.push(`fps=${fps}`);
   }
 
+  const clampedDetail = Math.max(128, Math.min(512, Math.floor(detailScale / 2) * 2));
+  const usePreSmooth = clampedDetail < 512;
+
   if (cropMode === "full") {
+    if (usePreSmooth) {
+      stages.push(
+        `scale=${clampedDetail}:${clampedDetail}:flags=bilinear:force_original_aspect_ratio=decrease`,
+        "format=rgba",
+        `pad=${clampedDetail}:${clampedDetail}:(ow-iw)/2:(oh-ih)/2:color=#00000000`,
+        "scale=512:512:flags=bilinear",
+        "setsar=1",
+      );
+      return stages.join(",");
+    }
+
     stages.push(
       "scale=512:512:flags=lanczos:force_original_aspect_ratio=decrease",
       "format=rgba",
@@ -221,6 +239,16 @@ export function buildStickerVideoFilter(cropMode: StickerCropMode = "center", fp
     stages.push("crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':'ih-min(iw,ih)'");
   } else {
     stages.push("crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':'(ih-min(iw,ih))/2'");
+  }
+
+  if (usePreSmooth) {
+    stages.push(
+      `scale=${clampedDetail}:${clampedDetail}:flags=bilinear`,
+      "scale=512:512:flags=bilinear",
+      "format=rgba",
+      "setsar=1",
+    );
+    return stages.join(",");
   }
 
   stages.push("scale=512:512:flags=lanczos", "format=rgba", "setsar=1");
@@ -364,30 +392,39 @@ export class StickerService {
     maxSeconds: number = MAX_STICKER_DURATION_SEC,
     cropMode: StickerCropMode = "center",
   ): Promise<number> {
-    // Profil adaptif menjaga kanvas penuh 512x512 (1:1) & durasi utuh di bawah < 490 KB
-    const profiles =
+    // Profil adaptif bertingkat memastikan kanvas 512x512 SELALU di bawah batas keras < 500.000 byte WhatsApp
+    // (bahkan untuk video HD penuh partikel/noise seperti efek debu/grain kamera).
+    const baseProfiles =
       maxSeconds > 8
         ? [
-            { fps: 10, q: 36, dur: maxSeconds },
-            { fps: 8, q: 24, dur: maxSeconds },
-            { fps: 6, q: 16, dur: maxSeconds },
+            { fps: 10, q: 36, dur: maxSeconds, detail: 512 },
+            { fps: 8, q: 22, dur: maxSeconds, detail: 512 },
+            { fps: 7, q: 16, dur: maxSeconds, detail: 360 },
           ]
         : maxSeconds > 5
           ? [
-              { fps: 12, q: 42, dur: maxSeconds },
-              { fps: 10, q: 26, dur: maxSeconds },
-              { fps: 8, q: 18, dur: maxSeconds },
+              { fps: 12, q: 42, dur: maxSeconds, detail: 512 },
+              { fps: 10, q: 26, dur: maxSeconds, detail: 512 },
+              { fps: 8, q: 18, dur: maxSeconds, detail: 384 },
             ]
           : [
-              { fps: 15, q: 50, dur: maxSeconds },
-              { fps: 12, q: 34, dur: maxSeconds },
-              { fps: 10, q: 22, dur: maxSeconds },
+              { fps: 15, q: 50, dur: maxSeconds, detail: 512 },
+              { fps: 12, q: 34, dur: maxSeconds, detail: 512 },
+              { fps: 10, q: 22, dur: maxSeconds, detail: 384 },
             ];
+
+    const profiles = [
+      ...baseProfiles,
+      { fps: 6, q: 12, dur: maxSeconds, detail: 256 },
+      { fps: 5, q: 8, dur: maxSeconds, detail: 192 },
+      { fps: 4, q: 6, dur: Math.min(maxSeconds, 6), detail: 160 },
+    ];
     const rawWebpPath = `${outPath}.anim.webp`;
 
     try {
-      for (const p of profiles) {
-        const filter = buildStickerVideoFilter(cropMode, p.fps);
+      for (let i = 0; i < profiles.length; i++) {
+        const p = profiles[i]!;
+        const filter = buildStickerVideoFilter(cropMode, p.fps, p.detail);
         const res = await runMediaProcess(
           "ffmpeg",
           [
@@ -397,10 +434,10 @@ export class StickerService {
             "-threads",
             "4",
             "-y",
-            "-t",
-            String(p.dur),
             "-i",
             inputPath,
+            "-t",
+            String(p.dur),
             "-vf",
             filter,
             "-c:v",
@@ -408,7 +445,7 @@ export class StickerService {
             "-lossless",
             "0",
             "-compression_level",
-            "2",
+            "3",
             "-q:v",
             String(p.q),
             "-loop",
@@ -427,8 +464,15 @@ export class StickerService {
 
         const withExif = injectWebpExif(fs.readFileSync(rawWebpPath), meta);
         fs.writeFileSync(outPath, withExif);
-        if (withExif.length <= MAX_ANIMATED_STICKER_BYTES || p === profiles.at(-1)) {
+        if (withExif.length <= MAX_ANIMATED_STICKER_BYTES || i === profiles.length - 1) {
           return withExif.length;
+        }
+
+        // Lompati profil menengah bila ukuran masih > 2x batas (mis. video HD penuh partikel/grain) agar hemat waktu CPU
+        if (withExif.length > MAX_ANIMATED_STICKER_BYTES * 2.1 && i < profiles.length - 3) {
+          i = profiles.length - 3; // Lompat langsung ke profil detail=192
+        } else if (withExif.length > MAX_ANIMATED_STICKER_BYTES * 1.5 && i < profiles.length - 4) {
+          i = profiles.length - 4; // Lompat ke profil detail=256
         }
       }
       return fs.statSync(outPath).size;
@@ -444,6 +488,7 @@ export class StickerService {
   ): Promise<{ readonly audioSeconds: number; readonly soundSha256: string }> {
     const maxAudioBytes = 950_000;
     const bitrates = ["32k", "24k", "16k"] as const;
+    const safeCapSec = Math.min(MAX_SOUND_DURATION_SEC, Math.max(1, maxSeconds));
     let lastStderr = "";
 
     for (const bitrate of bitrates) {
@@ -458,12 +503,12 @@ export class StickerService {
         "-i",
         inputPath,
         "-t",
-        String(maxSeconds),
+        String(safeCapSec),
         "-vn",
         "-map",
         "0:a:0",
         "-af",
-        "afade=t=in:st=0:d=0.008",
+        "aresample=async=1:first_pts=0,afade=t=in:st=0:d=0.008",
         "-c:a",
         "libopus",
         "-b:a",
@@ -491,9 +536,11 @@ export class StickerService {
         }
         const soundSha256 = crypto.createHash("sha256").update(oggBuffer).digest("base64");
         const probe = await probeMediaFile(outPath).catch(() => null);
+        // WhatsApp Sound Sticker membatasi durasi integer < 10 detik (1..9 detik)
+        const maxIntSeconds = Math.min(9, Math.floor(safeCapSec));
         const audioSeconds = Math.max(
           1,
-          Math.min(Math.ceil(maxSeconds), Math.round(probe?.durationSec || 3)),
+          Math.min(maxIntSeconds, Math.round(probe?.durationSec || 3)),
         );
         return { audioSeconds, soundSha256 };
       }

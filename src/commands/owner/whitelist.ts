@@ -118,7 +118,7 @@ export function createWhitelistCommand(
           const noteInfo = saved.note ? `\n• Catatan: ${saved.note}` : "";
           const lidInfo = saved.lid ? `\n• LID: \`${saved.lid}\`` : "";
           await ctx.reply(
-            `✅ Nomor *${digits}* berhasil ditambahkan ke whitelist.${noteInfo}${lidInfo}`,
+            `Nomor *${digits}* berhasil ditambahkan ke whitelist.${noteInfo}${lidInfo}`,
           );
           return;
         }
@@ -152,7 +152,7 @@ export function createWhitelistCommand(
           });
           const noteInfo = saved.note ? `\n• Catatan: ${saved.note}` : "";
           await ctx.reply(
-            `✅ Grup *${saved.name}* (\`${saved.jid}\`) berhasil ditambahkan ke whitelist.${noteInfo}`,
+            `Grup *${saved.name}* (\`${saved.jid}\`) berhasil ditambahkan ke whitelist.${noteInfo}`,
           );
           return;
         }
@@ -199,7 +199,7 @@ export function createWhitelistCommand(
         });
         const noteInfo = saved.note ? `\n• Catatan: ${saved.note}` : "";
         await ctx.reply(
-          `✅ Grup *${saved.name}* (\`${saved.jid}\`) berhasil ditambahkan ke whitelist.${noteInfo}`,
+          `Grup *${saved.name}* (\`${saved.jid}\`) berhasil ditambahkan ke whitelist.${noteInfo}`,
         );
         return;
       }

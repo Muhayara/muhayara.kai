@@ -243,4 +243,104 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
     expect(ctx?.chatId).toBe(allowedGroupJid);
     expect(ctx?.senderId).toBe("628777000111@s.whatsapp.net");
   });
+
+  it("blocks duplicate WhatsApp [HD] Video / Image dual-upload child stanzas while allowing MEDIA_ALBUM captions", () => {
+    const intake = new IntakeFilter({ dmOnly: true, botStartedAtMs: nowMs });
+
+    // 1. Parent SD upload arrives first -> accepted
+    expect(
+      intake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "HD_PARENT_1", remoteJid: "6281234567890@s.whatsapp.net", fromMe: false },
+          messageTimestamp: nowSec,
+          message: {
+            videoMessage: { caption: ".ssound", mimetype: "video/mp4" },
+          },
+        },
+      }),
+    ).toEqual({ ok: true });
+
+    // 2. 8 seconds later, HD child stanza arrives wrapped in associatedChildMessage (HD_VIDEO_DUAL_UPLOAD = 5) -> rejected!
+    expect(
+      intake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "HD_CHILD_2", remoteJid: "6281234567890@s.whatsapp.net", fromMe: false },
+          messageTimestamp: nowSec + 8,
+          message: {
+            associatedChildMessage: {
+              message: {
+                videoMessage: { caption: ".ssound", mimetype: "video/mp4" },
+                messageContextInfo: {
+                  messageAssociation: {
+                    associationType: 5, // HD_VIDEO_DUAL_UPLOAD
+                    parentMessageKey: { id: "HD_PARENT_1" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ).toEqual({ ok: false, reason: "duplicate" });
+
+    // 3. Even without associatedChildMessage wrapper, messageAssociation HD_IMAGE_DUAL_UPLOAD (10) / HEVC (19) is rejected
+    expect(
+      intake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "HEVC_CHILD_3", remoteJid: "6281234567890@s.whatsapp.net", fromMe: false },
+          messageTimestamp: nowSec + 9,
+          message: {
+            videoMessage: { caption: ".ssound", mimetype: "video/mp4" },
+            messageContextInfo: {
+              messageAssociation: {
+                associationType: 19, // HEVC_VIDEO_DUAL_UPLOAD
+                parentMessageKey: { id: "HD_PARENT_1" },
+              },
+            },
+          },
+        },
+      }),
+    ).toEqual({ ok: false, reason: "duplicate" });
+
+    // 4. Multi-photo MEDIA_ALBUM (associationType = 1) child #0 with caption is still accepted once!
+    expect(
+      intake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "ALBUM_PARENT_1", remoteJid: "6281234567890@s.whatsapp.net", fromMe: false },
+          messageTimestamp: nowSec,
+          message: {
+            albumMessage: { expectedImageCount: 2 },
+          },
+        },
+      }),
+    ).toEqual({ ok: true });
+
+    expect(
+      intake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "ALBUM_ITEM_0", remoteJid: "6281234567890@s.whatsapp.net", fromMe: false },
+          messageTimestamp: nowSec,
+          message: {
+            associatedChildMessage: {
+              message: {
+                imageMessage: { caption: ".s", mimetype: "image/jpeg" },
+                messageContextInfo: {
+                  messageAssociation: {
+                    associationType: 1, // MEDIA_ALBUM
+                    parentMessageKey: { id: "ALBUM_PARENT_1" },
+                    messageIndex: 0,
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ).toEqual({ ok: true });
+  });
 });

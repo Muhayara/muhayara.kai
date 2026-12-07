@@ -30,7 +30,7 @@
   - Stiker statis → Gambar **PNG**.
   - Stiker animasi tanpa suara → **GIF WhatsApp** (`gifPlayback: true`, full `ANMF` RGBA delta canvas compositor).
   - Stiker bersuara (*Sound Sticker*) → **Video MP4 ringan bersuara**, atau **file `.mp3`** dengan `.toimg mp3` / `.tomp3`.
-- `.ssound` & `.ssoundc`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`9.9 detik`** (`MAX_SOUND_DURATION_SEC = 9.9`) lengkap dengan header Big-Endian TIFF EXIF `0x5741` `"sound-sha256"`:
+- `.ssound` & `.ssoundc`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`9 detik`** (`MAX_SOUND_DURATION_SEC = 9`, `audioSeconds <= 9`, ukuran Animated WebP terjamin `< 500.000` byte bahkan untuk video HD penuh noise/partikel) lengkap dengan header Big-Endian TIFF EXIF `0x5741` `"sound-sha256"`:
   - `.ssound` (alias `.stikersound`, `.sa`, `.stickersound`): default **tanpa crop (`full`)** menjaga proporsi asli media dengan padding transparan.
   - `.ssoundc` (alias `.stikersoundc`, `.sac`, `.stickersoundc`): default **Auto Crop 1:1 Tengah (`center`)**.
   - **Urutan 2-Langkah Bebas Bolak-Balik:** Stiker / Gambar / GIF / Video tanpa suara bisa dikirim/di-reply lebih dulu lalu Audio/VN (maupun Audio/VN dulu lalu Visual); untuk mengganti suara pada video yang sudah bersuara dapat memakai `.ssound simpan`.

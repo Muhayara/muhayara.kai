@@ -443,7 +443,9 @@ export async function uploadAndBuildSoundSticker(params: {
         audio: { url: params.audioFilePath },
         mimetype: "audio/ogg; codecs=opus",
         ptt: false,
-        ...(params.audioSeconds ? { seconds: Math.max(1, Math.round(params.audioSeconds)) } : {}),
+        ...(params.audioSeconds
+          ? { seconds: Math.min(9, Math.max(1, Math.round(params.audioSeconds))) }
+          : {}),
       },
       {
         upload: params.sock.waUploadToServer,
@@ -460,7 +462,9 @@ export async function uploadAndBuildSoundSticker(params: {
   }
 
   if (params.audioSeconds && !audioMedia.audioMessage.seconds) {
-    audioMedia.audioMessage.seconds = Math.max(1, Math.round(params.audioSeconds));
+    audioMedia.audioMessage.seconds = Math.min(9, Math.max(1, Math.round(params.audioSeconds)));
+  } else if ((audioMedia.audioMessage.seconds ?? 0) > 9) {
+    audioMedia.audioMessage.seconds = 9;
   }
 
   return buildSoundStickerMessageProto({

@@ -25,6 +25,91 @@ export interface IntakeFilterOptions {
   readonly canOwnerBootstrapGroup?: (msg: RawInboundMessage) => boolean;
 }
 
+const DUAL_UPLOAD_ASSOCIATION_TYPES = new Set<number | string>([
+  5, // HD_VIDEO_DUAL_UPLOAD
+  10, // HD_IMAGE_DUAL_UPLOAD
+  12, // MOTION_PHOTO
+  19, // HEVC_VIDEO_DUAL_UPLOAD
+  "HD_VIDEO_DUAL_UPLOAD",
+  "HD_IMAGE_DUAL_UPLOAD",
+  "MOTION_PHOTO",
+  "HEVC_VIDEO_DUAL_UPLOAD",
+]);
+
+function asObj(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * Saat user mengirim Foto HD atau Video HD di WhatsApp Android, klien WA mengirim 2 pesan terpisah:
+ * 1) Pesan utama (SD preview) dengan `key.id` pertama + caption command (mis. `.ssound`).
+ * 2) ~5-10 detik kemudian: pesan kedua (`associatedChildMessage` / `HD_VIDEO_DUAL_UPLOAD` / `HEVC_VIDEO_DUAL_UPLOAD` /
+ *    `HD_IMAGE_DUAL_UPLOAD`) dengan `key.id` berbeda yang juga membawa ulang caption yang sama!
+ * Fungsi ini mendeteksi stanza anak dual-upload tersebut agar command hanya dieksekusi TEPAT 1x.
+ */
+export function detectDualUploadChildMessage(
+  rawMessage: Record<string, unknown> | null | undefined,
+): { readonly isDualChild: boolean; readonly parentMsgId: string | null } {
+  let current = asObj(rawMessage);
+  let sawAssociatedChildWrapper = false;
+  let associationType: unknown = undefined;
+  let parentMsgId: string | null = null;
+
+  for (let depth = 0; depth < 6 && current; depth++) {
+    const mci = asObj(current.messageContextInfo);
+    const assoc = asObj(mci?.messageAssociation);
+    if (assoc) {
+      if (assoc.associationType !== undefined && assoc.associationType !== null) {
+        associationType = assoc.associationType;
+      }
+      const parentKey = asObj(assoc.parentMessageKey);
+      if (typeof parentKey?.id === "string" && parentKey.id.length > 0) {
+        parentMsgId = parentKey.id;
+      }
+    }
+
+    if (current.associatedChildMessage != null) {
+      sawAssociatedChildWrapper = true;
+      const wrapper = asObj(current.associatedChildMessage);
+      const inner = asObj(wrapper?.message) ?? wrapper;
+      if (inner && inner !== current) {
+        current = inner;
+        continue;
+      }
+    }
+
+    let descended = false;
+    for (const key of ["deviceSentMessage", "ephemeralMessage", "groupMentionedMessage"] as const) {
+      const wrapper = asObj(current[key]);
+      const inner = asObj(wrapper?.message);
+      if (inner && inner !== current) {
+        current = inner;
+        descended = true;
+        break;
+      }
+    }
+    if (!descended) break;
+  }
+
+  if (
+    (typeof associationType === "number" || typeof associationType === "string") &&
+    DUAL_UPLOAD_ASSOCIATION_TYPES.has(associationType)
+  ) {
+    return { isDualChild: true, parentMsgId };
+  }
+
+  // Jika dibungkus `associatedChildMessage` dan BUKAN `MEDIA_ALBUM` (1), maka itu child stream (mis. HD upload / motion photo)
+  if (
+    sawAssociatedChildWrapper &&
+    associationType !== 1 &&
+    associationType !== "MEDIA_ALBUM"
+  ) {
+    return { isDualChild: true, parentMsgId };
+  }
+
+  return { isDualChild: false, parentMsgId };
+}
+
 function parseTimestampMs(raw: RawInboundMessage["messageTimestamp"]): number | null {
   if (raw == null) return null;
   if (typeof raw === "number" && Number.isFinite(raw)) {
@@ -58,6 +143,10 @@ export class IntakeFilter {
   private readonly isGroupWhitelisted?: (groupJid: string) => boolean;
   private readonly canOwnerBootstrapGroup?: (msg: RawInboundMessage) => boolean;
   private readonly seenMsgIds = new LRUCache<string, true>({ max: 2_000, ttl: 1000 * 60 * 15 });
+  private readonly seenNonAlbumParentIds = new LRUCache<string, true>({
+    max: 2_000,
+    ttl: 1000 * 60 * 15,
+  });
   private readonly botSentIds = new LRUCache<string, true>({ max: 1_000, ttl: 1000 * 60 * 15 });
 
   constructor(options: IntakeFilterOptions) {
@@ -127,12 +216,24 @@ export class IntakeFilter {
       return { ok: false, reason: "duplicate" };
     }
 
+    const dualCheck = detectDualUploadChildMessage(params.msg.message);
+    if (
+      dualCheck.isDualChild ||
+      (dualCheck.parentMsgId !== null && this.seenNonAlbumParentIds.has(dualCheck.parentMsgId))
+    ) {
+      this.seenMsgIds.set(msgId, true);
+      return { ok: false, reason: "duplicate" };
+    }
+
     const msgTsMs = parseTimestampMs(params.msg.messageTimestamp);
     if (msgTsMs !== null && msgTsMs < this.botStartedAtMs - this.clockSkewGraceMs) {
       return { ok: false, reason: "stale" };
     }
 
     this.seenMsgIds.set(msgId, true);
+    if (params.msg.message.albumMessage == null) {
+      this.seenNonAlbumParentIds.set(msgId, true);
+    }
     return { ok: true };
   }
 }

@@ -331,7 +331,7 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
   });
 
   it("routes .toimg on animated stickers to GIF, Sound Stickers to lightweight MP4 video, and .toimg mp3 to MP3", async () => {
-    expect(MAX_SOUND_DURATION_SEC).toBe(9.9);
+    expect(MAX_SOUND_DURATION_SEC).toBe(9);
     const sentMedia: OutboundMediaPayload[] = [];
     const fakeStickerService = {
       async convertStickerMedia(params: {
@@ -798,62 +798,77 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
     }
   });
 
-  it("embeds exact Ogg Opus base64 sound-sha256 inside WebP 0x5741 EXIF on createSoundStickerFromVideo", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-ssound-e2e-"));
-    const synthVideo = path.join(tmpDir, "synth_6s.mp4");
-    try {
-      execFileSync(
-        "ffmpeg",
-        [
-          "-y",
-          "-hide_banner",
-          "-loglevel",
-          "error",
-          "-f",
-          "lavfi",
-          "-i",
-          "testsrc=size=360x640:rate=12:duration=1.2",
-          "-f",
-          "lavfi",
-          "-i",
-          "sine=frequency=440:sample_rate=44100:duration=1.2",
-          "-c:v",
-          "libx264",
-          "-pix_fmt",
-          "yuv420p",
-          "-c:a",
-          "aac",
-          synthVideo,
-        ],
-        { timeout: 20_000 },
-      );
-
-      const env = parseEnv({
-        OWNER_NUMBERS: "6281234567890",
-        DB_PATH: path.join(tmpDir, "bot.db"),
-      });
-      const service = new StickerService(env, createLogger("silent"));
-      const built = await service.createSoundStickerFromVideo({
-        actorId: "6281234567890@s.whatsapp.net",
-        videoPath: synthVideo,
-      });
-
+  it(
+    "embeds exact Ogg Opus base64 sound-sha256 inside WebP 0x5741 EXIF and keeps even 10s high-noise particle HD video < 500,000 bytes & audioSeconds <= 9",
+    async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-ssound-e2e-"));
+      const synthNoisyHdVideo = path.join(tmpDir, "synth_noisy_10s.mp4");
       try {
-        const webpBytes = fs.readFileSync(built.stickerFilePath);
-        const oggBytes = fs.readFileSync(built.audioFilePath);
-        const expectedSha = crypto.createHash("sha256").update(oggBytes).digest("base64");
-        const exifMeta = extractWhatsappExifJson(webpBytes);
+        execFileSync(
+          "ffmpeg",
+          [
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=540x960:rate=20:duration=10,noise=alls=90:allf=t+u",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=10",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            synthNoisyHdVideo,
+          ],
+          { timeout: 25_000 },
+        );
 
-        expect(isAnimatedWebp(webpBytes)).toBe(true);
-        expect(exifMeta?.["sound-sha256"]).toBe(expectedSha);
-        expect(exifMeta?.["emojis"]).toEqual(["🔊"]);
+        const env = parseEnv({
+          OWNER_NUMBERS: "6281234567890",
+          DB_PATH: path.join(tmpDir, "bot.db"),
+        });
+        const service = new StickerService(env, createLogger("silent"));
+        const built = await service.createSoundStickerFromVideo({
+          actorId: "6281234567890@s.whatsapp.net",
+          videoPath: synthNoisyHdVideo,
+          cropMode: "full",
+        });
+
+        try {
+          const webpBytes = fs.readFileSync(built.stickerFilePath);
+          const oggBytes = fs.readFileSync(built.audioFilePath);
+          const expectedSha = crypto.createHash("sha256").update(oggBytes).digest("base64");
+          const exifMeta = extractWhatsappExifJson(webpBytes);
+          const anim = extractAnimatedWebpFrames(webpBytes, 300);
+          const totalAnmfMs = anim.frames.reduce((acc, f) => acc + f.durationMs, 0);
+
+          expect(isAnimatedWebp(webpBytes)).toBe(true);
+          // Strictly under WhatsApp Android's 500,000 decimal byte limit even on heavy particle noise!
+          expect(webpBytes.length).toBeLessThan(500_000);
+          expect(anim.canvasWidth).toBe(512);
+          expect(anim.canvasHeight).toBe(512);
+          expect(totalAnmfMs).toBeLessThan(10_000);
+          expect(built.audioSeconds).toBeLessThanOrEqual(9);
+          expect(exifMeta?.["sound-sha256"]).toBe(expectedSha);
+          expect(exifMeta?.["emojis"]).toEqual(["🔊"]);
+        } finally {
+          built.cleanup();
+        }
       } finally {
-        built.cleanup();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
       }
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
+    },
+    25_000,
+  );
 
   it("handles all 3 Baileys v7 View-Once formats, recovers stripped mediaKey from ViewOnceCache, and delivers .rvo / .rvo dm", async () => {
     // Format 1: viewOnceMessageV2 wrapper
