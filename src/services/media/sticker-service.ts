@@ -422,42 +422,67 @@ export class StickerService {
     inputPath: string,
     outPath: string,
     maxSeconds: number = MAX_SOUND_DURATION_SEC,
-  ): Promise<number> {
-    const res = await runMediaProcess("ffmpeg", [
-      "-nostdin",
-      "-loglevel",
-      "error",
-      "-threads",
-      "2",
-      "-y",
-      "-t",
-      String(maxSeconds),
-      "-i",
-      inputPath,
-      "-vn",
-      "-c:a",
-      "libopus",
-      "-b:a",
-      "48k",
-      "-vbr",
-      "on",
-      "-ac",
-      "1",
-      "-ar",
-      "48000",
-      "-f",
-      "ogg",
-      outPath,
-    ]);
+  ): Promise<{ readonly audioSeconds: number; readonly soundSha256: string }> {
+    const maxAudioBytes = 950_000;
+    const bitrates = ["32k", "24k", "16k"] as const;
+    let lastStderr = "";
 
-    if (res.code !== 0 || !fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
-      throw new Error(
-        res.stderr.trim() || "Gagal mengekstrak audio Ogg Opus (pastikan video/audio memiliki suara).",
-      );
+    for (const bitrate of bitrates) {
+      const res = await runMediaProcess("ffmpeg", [
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-threads",
+        "2",
+        "-y",
+        "-i",
+        inputPath,
+        "-t",
+        String(maxSeconds),
+        "-vn",
+        "-map",
+        "0:a:0",
+        "-af",
+        "afade=t=in:st=0:d=0.008",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        bitrate,
+        "-vbr",
+        "on",
+        "-ac",
+        "1",
+        "-ar",
+        "48000",
+        "-f",
+        "ogg",
+        outPath,
+      ]);
+
+      if (res.code !== 0 || !fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
+        lastStderr = res.stderr.trim();
+        break;
+      }
+
+      const oggBuffer = fs.readFileSync(outPath);
+      if (oggBuffer.length <= maxAudioBytes || bitrate === bitrates.at(-1)) {
+        if (oggBuffer.length > maxAudioBytes) {
+          throw new Error("Ukuran audio Ogg Opus melebihi batas 950 KB Sound Sticker WhatsApp.");
+        }
+        const soundSha256 = crypto.createHash("sha256").update(oggBuffer).digest("base64");
+        const probe = await probeMediaFile(outPath).catch(() => null);
+        const audioSeconds = Math.max(
+          1,
+          Math.min(Math.ceil(maxSeconds), Math.round(probe?.durationSec || 3)),
+        );
+        return { audioSeconds, soundSha256 };
+      }
     }
 
-    const probe = await probeMediaFile(outPath).catch(() => null);
-    return Math.max(1, Math.min(Math.ceil(maxSeconds), Math.round(probe?.durationSec || 3)));
+    throw new Error(
+      lastStderr || "Gagal mengekstrak audio Ogg Opus (pastikan video/audio memiliki suara).",
+    );
   }
 
   public async createSticker(params: {
@@ -1025,15 +1050,25 @@ export class StickerService {
 
         const rawDur = probe.durationSec > 0 ? probe.durationSec : 5;
         const clipSec = Number(Math.min(MAX_SOUND_DURATION_SEC, Math.max(1, rawDur)).toFixed(2));
-        const [, audioSeconds] = await Promise.all([
+        const [, opus] = await Promise.all([
           this.renderAnimatedWebpWithExif(params.videoPath, stickerPath, meta, clipSec, cropMode),
           this.transcodeAudioToOpus(params.videoPath, audioPath, clipSec),
         ]);
 
+        const soundMeta: StickerExifMetadata = {
+          ...meta,
+          emojis: meta.emojis && meta.emojis.length > 0 ? meta.emojis : ["🔊"],
+          soundSha256: opus.soundSha256,
+        };
+        const linkedWebp = injectWebpExif(fs.readFileSync(stickerPath), soundMeta, {
+          forceAnimatedDurationMs: Math.round(opus.audioSeconds * 1000),
+        });
+        fs.writeFileSync(stickerPath, linkedWebp);
+
         return {
           stickerFilePath: stickerPath,
           audioFilePath: audioPath,
-          audioSeconds,
+          audioSeconds: opus.audioSeconds,
           isAnimated: true,
           cleanup: () => {
             fs.rmSync(stickerPath, { force: true });
@@ -1092,16 +1127,11 @@ export class StickerService {
 
     try {
       const result = await this.queue.add(async (): Promise<GeneratedSoundStickerResult> => {
-        let isAnimated = false;
-
         const renderVisualTask = async (): Promise<void> => {
           if (params.visualKind === "sticker") {
             const rawWebp = fs.readFileSync(params.visualPath);
-            isAnimated = isAnimatedWebp(rawWebp);
-            const withExif = injectWebpExif(rawWebp, meta);
-            fs.writeFileSync(stickerPath, withExif);
+            fs.writeFileSync(stickerPath, rawWebp);
           } else if (params.visualKind === "video") {
-            isAnimated = true;
             await this.renderAnimatedWebpWithExif(
               params.visualPath,
               stickerPath,
@@ -1114,16 +1144,26 @@ export class StickerService {
           }
         };
 
-        const [, audioSeconds] = await Promise.all([
+        const [, opus] = await Promise.all([
           renderVisualTask(),
           this.transcodeAudioToOpus(params.audioInputPath, audioPath),
         ]);
 
+        const soundMeta: StickerExifMetadata = {
+          ...meta,
+          emojis: meta.emojis && meta.emojis.length > 0 ? meta.emojis : ["🔊"],
+          soundSha256: opus.soundSha256,
+        };
+        const linkedWebp = injectWebpExif(fs.readFileSync(stickerPath), soundMeta, {
+          forceAnimatedDurationMs: Math.round(opus.audioSeconds * 1000),
+        });
+        fs.writeFileSync(stickerPath, linkedWebp);
+
         return {
           stickerFilePath: stickerPath,
           audioFilePath: audioPath,
-          audioSeconds,
-          isAnimated,
+          audioSeconds: opus.audioSeconds,
+          isAnimated: true,
           cleanup: () => {
             fs.rmSync(stickerPath, { force: true });
             fs.rmSync(audioPath, { force: true });

@@ -4,13 +4,23 @@ import type { Logger } from "pino";
 
 /**
  * WhatsApp Beta Sound Sticker Wire Format:
- * - On `proto.Message.StickerMessage`: field 26 (wire type 2 => tag 210) holds embedded `AudioMessage`.
- * - On `proto.Message`: field 134 (wire type 2 => tag 1074) holds `audioStickerMessage` (`FutureProofMessage`
- *   wrapping `{ message: { stickerMessage } }`).
+ * - On `proto.Message.StickerMessage`:
+ *   - field 24 (wire type 0 => tag 192): `premium` (uint32, default 0)
+ *   - field 25 (wire type 2 => tag 202): `emojis` (string, default "🔊")
+ *   - field 26 (wire type 2 => tag 210): embedded `AudioMessage` (`audio/ogg; codecs=opus`, `ptt: false`)
+ * - On `proto.Message`:
+ *   - field 134 (wire type 2 => tag 1074): `audioStickerMessage` (`FutureProofMessage`
+ *     wrapping `{ message: { stickerMessage } }`).
  *
  * Patching is strictly opt-in (`ensureSoundStickerProtoPatched()`) and is a byte-for-byte no-op
  * on every regular message that does not carry `audioStickerMessage`.
  */
+
+const STICKER_PREMIUM_FIELD_NUMBER = 24;
+const STICKER_PREMIUM_WIRE_TAG = (STICKER_PREMIUM_FIELD_NUMBER << 3) | 0; // 192
+
+const STICKER_EMOJIS_FIELD_NUMBER = 25;
+const STICKER_EMOJIS_WIRE_TAG = (STICKER_EMOJIS_FIELD_NUMBER << 3) | 2; // 202
 
 const STICKER_AUDIO_FIELD_NUMBER = 26;
 const STICKER_AUDIO_WIRE_TAG = (STICKER_AUDIO_FIELD_NUMBER << 3) | 2; // 210
@@ -20,6 +30,7 @@ const MESSAGE_AUDIO_STICKER_WIRE_TAG = (MESSAGE_AUDIO_STICKER_FIELD_NUMBER << 3)
 
 interface ProtoWriterLike {
   uint32(value: number): ProtoWriterLike;
+  string(value: string): ProtoWriterLike;
   fork(): ProtoWriterLike;
   ldelim(): ProtoWriterLike;
   finish(): Uint8Array;
@@ -32,6 +43,8 @@ interface ProtoReaderLike {
 }
 
 export interface StickerMessageWithAudio extends proto.Message.IStickerMessage {
+  premium?: number | null;
+  emojis?: string | null;
   audioMessage?: proto.Message.IAudioMessage | null;
 }
 
@@ -64,7 +77,7 @@ export function ensureSoundStickerProtoPatched(protoRoot: typeof proto = proto):
   };
   if (!M || M[PATCHED_FLAG]) return;
 
-  // 1. Patch StickerMessage.encode & StickerMessage.decode for field 26 (embedded AudioMessage)
+  // 1. Patch StickerMessage.encode & StickerMessage.decode for fields 24 (premium), 25 (emojis), 26 (audioMessage)
   const StickerCodec = M.StickerMessage as unknown as {
     encode(message: StickerMessageWithAudio, writer?: ProtoWriterLike, depth?: number): ProtoWriterLike;
     decode(
@@ -84,16 +97,33 @@ export function ensureSoundStickerProtoPatched(protoRoot: typeof proto = proto):
     const hasEmbeddedAudio =
       Boolean(message?.audioMessage) &&
       Object.prototype.hasOwnProperty.call(message, "audioMessage");
-    const embeddedAudio = hasEmbeddedAudio ? message.audioMessage : null;
+    const hasCustomPremium =
+      message != null && Object.prototype.hasOwnProperty.call(message, "premium");
+    const hasCustomEmojis =
+      message != null && Object.prototype.hasOwnProperty.call(message, "emojis");
 
-    if (hasEmbeddedAudio) {
-      delete message.audioMessage;
-    }
+    const embeddedAudio = hasEmbeddedAudio ? message.audioMessage : null;
+    const savedPremium = hasCustomPremium ? message.premium : undefined;
+    const savedEmojis = hasCustomEmojis ? message.emojis : undefined;
+
+    if (hasEmbeddedAudio) delete message.audioMessage;
+    if (hasCustomPremium) delete message.premium;
+    if (hasCustomEmojis) delete message.emojis;
 
     const w = origStickerEncode.call(this, message, writer, depth);
 
+    if (hasCustomPremium) message.premium = savedPremium;
+    if (hasCustomEmojis) message.emojis = savedEmojis;
+    if (embeddedAudio) message.audioMessage = embeddedAudio;
+
     if (embeddedAudio) {
-      message.audioMessage = embeddedAudio;
+      const premiumVal = typeof savedPremium === "number" ? savedPremium : 0;
+      const emojisVal =
+        typeof savedEmojis === "string" && savedEmojis.length > 0 ? savedEmojis : "🔊";
+
+      w.uint32(STICKER_PREMIUM_WIRE_TAG).uint32(premiumVal >>> 0);
+      w.uint32(STICKER_EMOJIS_WIRE_TAG).string(emojisVal);
+
       const AudioCodec = M.AudioMessage as unknown as {
         encode(
           msg: proto.Message.IAudioMessage,
@@ -123,6 +153,14 @@ export function ensureSoundStickerProtoPatched(protoRoot: typeof proto = proto):
 
     if (rawSlice && rawSlice.length > 2) {
       try {
+        const premiumVal = scanVarintField(rawSlice, STICKER_PREMIUM_FIELD_NUMBER);
+        if (premiumVal !== null) {
+          decoded.premium = premiumVal;
+        }
+        const emojisBytes = scanLengthDelimitedField(rawSlice, STICKER_EMOJIS_FIELD_NUMBER);
+        if (emojisBytes) {
+          decoded.emojis = Buffer.from(emojisBytes).toString("utf8");
+        }
         const embeddedAudioBytes = scanLengthDelimitedField(rawSlice, STICKER_AUDIO_FIELD_NUMBER);
         if (embeddedAudioBytes) {
           decoded.audioMessage = M.AudioMessage.decode(embeddedAudioBytes);
@@ -273,6 +311,28 @@ function skipWireValue(buf: Uint8Array, pos: number, wireType: number): number |
   }
 }
 
+export function scanVarintField(buf: Uint8Array, targetFieldNumber: number): number | null {
+  let pos = 0;
+  while (pos < buf.length) {
+    const tagVar = readVarint32(buf, pos);
+    if (!tagVar) return null;
+    const tag = tagVar.value;
+    const fieldNo = Math.floor(tag / 8);
+    const wireType = tag & 7;
+    pos = tagVar.nextPos;
+
+    if (fieldNo === targetFieldNumber && wireType === 0) {
+      const valVar = readVarint32(buf, pos);
+      return valVar ? valVar.value : null;
+    }
+
+    const skipped = skipWireValue(buf, pos, wireType);
+    if (skipped === null) return null;
+    pos = skipped;
+  }
+  return null;
+}
+
 export function scanLengthDelimitedField(
   buf: Uint8Array,
   targetFieldNumber: number,
@@ -306,19 +366,29 @@ export function buildSoundStickerMessageProto(params: {
   readonly stickerMessage: proto.Message.IStickerMessage;
   readonly audioMessage: proto.Message.IAudioMessage;
   readonly contextInfo?: proto.IContextInfo | null;
+  readonly premium?: number;
+  readonly emojis?: string;
 }): MessageWithAudioSticker {
   ensureSoundStickerProtoPatched();
 
   const stickerClone = proto.Message.StickerMessage.create({
     ...params.stickerMessage,
+    width: params.stickerMessage.width || 512,
+    height: params.stickerMessage.height || 512,
+    mimetype: params.stickerMessage.mimetype || "image/webp",
+    isAnimated: true,
+    stickerSentTs: params.stickerMessage.stickerSentTs || Date.now(),
     ...(params.contextInfo ? { contextInfo: params.contextInfo } : {}),
   }) as StickerMessageWithAudio;
 
   const audioClone = proto.Message.AudioMessage.create({
     ...params.audioMessage,
+    mimetype: params.audioMessage.mimetype || "audio/ogg; codecs=opus",
     ptt: false,
   });
 
+  stickerClone.premium = params.premium ?? 0;
+  stickerClone.emojis = params.emojis && params.emojis.length > 0 ? params.emojis : "🔊";
   stickerClone.audioMessage = audioClone;
 
   const innerMessage = proto.Message.create({
@@ -331,7 +401,7 @@ export function buildSoundStickerMessageProto(params: {
 
   // Sertakan `stickerMessage` pada objek JS (otomatis di-strip dari wire oleh encoder field 134 di atas)
   // agar `getMediaType()` & `getMessageType()` internal Baileys v7 mengirim `<message type="media">`
-  // dan `<enc mediatype="sticker">` secara instan tanpa memicu retry dekripsi di HP penerima.
+  // dan `<enc mediatype="sticker">` + `deviceSentMessage` secara instan tanpa memicu retry dekripsi.
   const rootMsg = proto.Message.create({
     stickerMessage: stickerClone,
     messageContextInfo: {
@@ -358,7 +428,10 @@ export async function uploadAndBuildSoundSticker(params: {
     prepareWAMessageMedia(
       {
         sticker: { url: params.stickerFilePath },
-        isAnimated: Boolean(params.isAnimated),
+        width: 512,
+        height: 512,
+        mimetype: "image/webp",
+        isAnimated: true,
       },
       {
         upload: params.sock.waUploadToServer,

@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,6 +35,7 @@ import {
   disposeRgbaCanvasRect,
   extractAnimatedWebpFrames,
   extractFirstStaticWebpFrame,
+  extractWhatsappExifJson,
   flattenRgbaCanvasToRgb24,
   injectWebpExif,
   isAnimatedWebp,
@@ -89,7 +92,27 @@ describe("WebP RIFF EXIF Injector & Animated Frame Extractor", () => {
 
     const exif = chunks.find((c) => c.fourCC === "EXIF");
     expect(exif).toBeDefined();
+    // Big-endian TIFF 6.0 magic ("MM\0*") + 0x5741 tag + 4-byte nextIFDOffset=0 at offset 22
+    expect(exif!.data[0]).toBe(0x4d);
+    expect(exif!.data[1]).toBe(0x4d);
+    expect(exif!.data.readUInt16BE(10)).toBe(0x5741);
+    expect(exif!.data.readUInt32BE(22)).toBe(0);
     expect(exif!.data.toString("utf8")).toContain("Muhayara.Kai");
+
+    // Static WebP wrapped as 1-frame animated WebP with sound-sha256
+    const wrappedSoundWebp = injectWebpExif(
+      raw,
+      {
+        packName: "Muhayara.Kai",
+        publisher: "Kai",
+        soundSha256: "dGVzdC1zaGEyNTY=",
+      },
+      { forceAnimatedDurationMs: 6_000 },
+    );
+    expect(isAnimatedWebp(wrappedSoundWebp)).toBe(true);
+    const exifJson = extractWhatsappExifJson(wrappedSoundWebp);
+    expect(exifJson?.["sound-sha256"]).toBe("dGVzdC1zaGEyNTY=");
+    expect(exifJson?.["emojis"]).toEqual(["🔊"]);
   });
 
   it("preserves animation flag on animated WebP and extracts valid standalone Frame 1 for .toimg", () => {
@@ -211,7 +234,11 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
     expect(soundMsg.messageContextInfo?.messageSecret?.length).toBe(32);
 
     expect(decoded.stickerMessage?.url).toBe("https://mmg.whatsapp.net/v/t62.15575-24/sticker.enc");
+    expect(decoded.stickerMessage?.width).toBe(512);
+    expect(decoded.stickerMessage?.height).toBe(512);
     const stickerWithAudio = decoded.stickerMessage as StickerMessageWithAudio;
+    expect(stickerWithAudio.premium).toBe(0);
+    expect(stickerWithAudio.emojis).toBe("🔊");
     expect(stickerWithAudio.audioMessage?.url).toBe(
       "https://mmg.whatsapp.net/v/t62.7114-24/sound.enc",
     );
@@ -445,6 +472,63 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
         expect(fs.statSync(soundSticker.audioFilePath).size).toBeGreaterThan(1_000);
       } finally {
         soundSticker.cleanup();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("embeds exact Ogg Opus base64 sound-sha256 inside WebP 0x5741 EXIF on createSoundStickerFromVideo", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-ssound-e2e-"));
+    const synthVideo = path.join(tmpDir, "synth_6s.mp4");
+    try {
+      execFileSync(
+        "ffmpeg",
+        [
+          "-y",
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "testsrc=size=360x640:rate=12:duration=1.2",
+          "-f",
+          "lavfi",
+          "-i",
+          "sine=frequency=440:sample_rate=44100:duration=1.2",
+          "-c:v",
+          "libx264",
+          "-pix_fmt",
+          "yuv420p",
+          "-c:a",
+          "aac",
+          synthVideo,
+        ],
+        { timeout: 20_000 },
+      );
+
+      const env = parseEnv({
+        OWNER_NUMBERS: "6281234567890",
+        DB_PATH: path.join(tmpDir, "bot.db"),
+      });
+      const service = new StickerService(env, createLogger("silent"));
+      const built = await service.createSoundStickerFromVideo({
+        actorId: "6281234567890@s.whatsapp.net",
+        videoPath: synthVideo,
+      });
+
+      try {
+        const webpBytes = fs.readFileSync(built.stickerFilePath);
+        const oggBytes = fs.readFileSync(built.audioFilePath);
+        const expectedSha = crypto.createHash("sha256").update(oggBytes).digest("base64");
+        const exifMeta = extractWhatsappExifJson(webpBytes);
+
+        expect(isAnimatedWebp(webpBytes)).toBe(true);
+        expect(exifMeta?.["sound-sha256"]).toBe(expectedSha);
+        expect(exifMeta?.["emojis"]).toEqual(["🔊"]);
+      } finally {
+        built.cleanup();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

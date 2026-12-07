@@ -1,8 +1,19 @@
+import crypto from "node:crypto";
+
 export interface StickerExifMetadata {
   readonly packId?: string;
   readonly packName: string;
   readonly publisher: string;
   readonly emojis?: readonly string[];
+  readonly soundSha256?: string | null;
+}
+
+export interface InjectWebpExifOptions {
+  /**
+   * Bila > 0 dan input masih berupa WebP statis (`VP8 ` / `VP8L`), otomatis membungkusnya
+   * menjadi 1-frame Animated WebP (`VP8X` + `ANIM` + `ANMF` + `EXIF`) sesuai syarat Sound Sticker WA.
+   */
+  readonly forceAnimatedDurationMs?: number;
 }
 
 interface RiffChunk {
@@ -112,37 +123,161 @@ function writeUInt24LE(buf: Buffer, value: number, offset: number): void {
   buf[offset + 2] = (clamped >>> 16) & 0xff;
 }
 
+function deriveDeterministicPackId(packName: string, publisher: string): string {
+  const hex = crypto
+    .createHash("sha256")
+    .update(`com.muhayara.kai.sticker|${packName}|${publisher}`)
+    .digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 export function buildWhatsappExifPayload(meta: StickerExifMetadata): Buffer {
-  const jsonPayload = {
-    "sticker-pack-id": meta.packId ?? "com.muhayara.kai.sticker",
+  const defaultEmoji = meta.soundSha256 ? "🔊" : "✨";
+  const jsonPayload: Record<string, unknown> = {
+    "sticker-pack-id": meta.packId ?? deriveDeterministicPackId(meta.packName, meta.publisher),
     "sticker-pack-name": meta.packName,
     "sticker-pack-publisher": meta.publisher,
-    emojis: meta.emojis && meta.emojis.length > 0 ? [...meta.emojis] : ["✨"],
+    emojis: meta.emojis && meta.emojis.length > 0 ? [...meta.emojis] : [defaultEmoji],
   };
+  if (meta.soundSha256) {
+    jsonPayload["sound-sha256"] = meta.soundSha256;
+  }
 
   const jsonBytes = Buffer.from(JSON.stringify(jsonPayload), "utf8");
-  const tiffHeader = Buffer.from([
-    0x49, 0x49, 0x2a, 0x00, // Little-endian TIFF header
-    0x08, 0x00, 0x00, 0x00, // First IFD offset = 8
-    0x01, 0x00,             // 1 IFD entry
-    0x41, 0x57,             // Tag 0x5741 ("WA" in LE)
-    0x07, 0x00,             // Type 7 (UNDEFINED)
-    0x00, 0x00, 0x00, 0x00, // Byte count placeholder
-    0x16, 0x00, 0x00, 0x00, // Value offset = 22
-  ]);
-  tiffHeader.writeUInt32LE(jsonBytes.length, 14);
+  // Big-endian TIFF 6.0 header ("MM\0*", 26 bytes termasuk 4-byte nextIFDOffset = 0)
+  // dengan 1 entri IFD0 bertag 0x5741 ("WA") agar "sound-sha256" terbaca oleh parser native WhatsApp.
+  const tiffHeader = Buffer.alloc(26);
+  tiffHeader[0] = 0x4d; // 'M'
+  tiffHeader[1] = 0x4d; // 'M'
+  tiffHeader[2] = 0x00;
+  tiffHeader[3] = 0x2a; // 42 (Big-Endian)
+  tiffHeader.writeUInt32BE(8, 4); // First IFD0 offset = 8
+  tiffHeader.writeUInt16BE(1, 8); // 1 IFD0 entry
+  tiffHeader.writeUInt16BE(0x5741, 10); // Tag 0x5741 ("WA")
+  tiffHeader.writeUInt16BE(7, 12); // Type 7 (UNDEFINED)
+  tiffHeader.writeUInt32BE(jsonBytes.length, 14); // Byte count
+  tiffHeader.writeUInt32BE(26, 18); // Value offset = 26
+  tiffHeader.writeUInt32BE(0, 22); // Next IFD offset = 0
 
   return Buffer.concat([tiffHeader, jsonBytes]);
 }
 
-export function injectWebpExif(webp: Buffer, meta: StickerExifMetadata): Buffer {
-  const chunks = parseWebpChunks(webp).filter((c) => c.fourCC !== "EXIF");
+export function extractWhatsappExifJson(webp: Buffer): Record<string, unknown> | null {
+  const chunks = parseWebpChunks(webp);
+  const exif = chunks.find((c) => c.fourCC === "EXIF");
+  if (!exif || exif.data.length < 22) return null;
+
+  const payload = exif.data;
+  if (
+    payload.length > 26 &&
+    payload[0] === 0x4d &&
+    payload[1] === 0x4d &&
+    payload.readUInt16BE(10) === 0x5741
+  ) {
+    const len = payload.readUInt32BE(14);
+    const off = payload.readUInt32BE(18);
+    if (off + len <= payload.length) {
+      return JSON.parse(payload.subarray(off, off + len).toString("utf8")) as Record<
+        string,
+        unknown
+      >;
+    }
+  }
+
+  const braceIdx = payload.indexOf(0x7b); // '{'
+  if (braceIdx >= 0) {
+    return JSON.parse(payload.subarray(braceIdx).toString("utf8")) as Record<string, unknown>;
+  }
+  return null;
+}
+
+export function injectWebpExif(
+  webp: Buffer,
+  meta: StickerExifMetadata,
+  options?: InjectWebpExifOptions,
+): Buffer {
+  const rawChunks = parseWebpChunks(webp);
+  const chunks = rawChunks.filter((c) => c.fourCC !== "EXIF");
   const exifData = buildWhatsappExifPayload(meta);
 
-  const vp8xIndex = chunks.findIndex((c) => c.fourCC === "VP8X");
-  if (vp8xIndex >= 0) {
-    const existing = chunks[vp8xIndex]!;
-    const updatedVp8x = Buffer.from(existing.data);
+  const hasAnimChunks =
+    chunks.some((c) => c.fourCC === "ANIM") && chunks.some((c) => c.fourCC === "ANMF");
+  const existingVp8x = chunks.find((c) => c.fourCC === "VP8X");
+  const dims = existingVp8x && existingVp8x.data.length >= 10
+    ? {
+        width: readUInt24LE(existingVp8x.data, 4) + 1,
+        height: readUInt24LE(existingVp8x.data, 7) + 1,
+        hasAlpha:
+          ((existingVp8x.data[0] ?? 0) & VP8X_ALPHA_FLAG) !== 0 ||
+          chunks.some((c) => c.fourCC === "ALPH" || c.fourCC === "VP8L"),
+      }
+    : readDimensionsFromSimpleWebp(chunks);
+
+  if (hasAnimChunks) {
+    const xmpChunks = chunks.filter((c) => c.fourCC === "XMP ");
+    const bodyChunks = chunks.filter((c) => c.fourCC !== "VP8X" && c.fourCC !== "XMP ");
+    const vp8xPayload = Buffer.alloc(10, 0);
+    const oldFlags = existingVp8x?.data[0] ?? 0;
+    vp8xPayload[0] =
+      oldFlags | VP8X_ANIM_FLAG | VP8X_EXIF_FLAG | (dims.hasAlpha ? VP8X_ALPHA_FLAG : 0);
+    writeUInt24LE(vp8xPayload, Math.max(0, dims.width - 1), 4);
+    writeUInt24LE(vp8xPayload, Math.max(0, dims.height - 1), 7);
+
+    return assembleWebpChunks([
+      { fourCC: "VP8X", data: vp8xPayload },
+      ...bodyChunks,
+      { fourCC: "EXIF", data: exifData },
+      ...xmpChunks,
+    ]);
+  }
+
+  const forceAnimMs = options?.forceAnimatedDurationMs ?? 0;
+  if (forceAnimMs > 0) {
+    const frameChunks = chunks.filter(
+      (c) => c.fourCC === "ALPH" || c.fourCC === "VP8 " || c.fourCC === "VP8L",
+    );
+    if (frameChunks.some((c) => c.fourCC === "VP8 " || c.fourCC === "VP8L")) {
+      const subParts: Buffer[] = [];
+      for (const fc of frameChunks) {
+        const hdr = Buffer.alloc(8);
+        hdr.write(fc.fourCC, 0, 4, "ascii");
+        hdr.writeUInt32LE(fc.data.length, 4);
+        subParts.push(hdr, fc.data);
+        if (fc.data.length % 2 === 1) {
+          subParts.push(Buffer.from([0x00]));
+        }
+      }
+
+      const vp8xPayload = Buffer.alloc(10, 0);
+      vp8xPayload[0] = VP8X_ANIM_FLAG | VP8X_EXIF_FLAG | (dims.hasAlpha ? VP8X_ALPHA_FLAG : 0);
+      writeUInt24LE(vp8xPayload, Math.max(0, dims.width - 1), 4);
+      writeUInt24LE(vp8xPayload, Math.max(0, dims.height - 1), 7);
+
+      const animPayload = Buffer.alloc(6, 0);
+      const anmfHeader = Buffer.alloc(16, 0);
+      writeUInt24LE(anmfHeader, 0, 0);
+      writeUInt24LE(anmfHeader, 0, 3);
+      writeUInt24LE(anmfHeader, Math.max(0, dims.width - 1), 6);
+      writeUInt24LE(anmfHeader, Math.max(0, dims.height - 1), 9);
+      writeUInt24LE(
+        anmfHeader,
+        Math.max(100, Math.min(0xffffff, Math.round(forceAnimMs))),
+        12,
+      );
+      anmfHeader[15] = 0x02; // Do not alpha-blend over empty background
+
+      return assembleWebpChunks([
+        { fourCC: "VP8X", data: vp8xPayload },
+        { fourCC: "ANIM", data: animPayload },
+        { fourCC: "ANMF", data: Buffer.concat([anmfHeader, ...subParts]) },
+        { fourCC: "EXIF", data: exifData },
+      ]);
+    }
+  }
+
+  if (existingVp8x) {
+    const vp8xIndex = chunks.findIndex((c) => c.fourCC === "VP8X");
+    const updatedVp8x = Buffer.from(existingVp8x.data);
     if (updatedVp8x.length >= 10) {
       updatedVp8x[0] = (updatedVp8x[0] ?? 0) | VP8X_EXIF_FLAG;
     }
@@ -151,7 +286,6 @@ export function injectWebpExif(webp: Buffer, meta: StickerExifMetadata): Buffer 
     return assembleWebpChunks(chunks);
   }
 
-  const dims = readDimensionsFromSimpleWebp(chunks);
   const vp8xPayload = Buffer.alloc(10, 0);
   vp8xPayload[0] = VP8X_EXIF_FLAG | (dims.hasAlpha ? VP8X_ALPHA_FLAG : 0);
   writeUInt24LE(vp8xPayload, Math.max(0, dims.width - 1), 4);
