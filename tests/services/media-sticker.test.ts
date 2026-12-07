@@ -579,4 +579,109 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       fs.rmSync(tmpFile, { force: true });
     }
   });
+
+  it("unwraps group-wrapped View-Once messages, resolves ViewOnceCache.waitFor on PDO resend, and explains Web Companion re-pair clearly when withheld", async () => {
+    // Group wrapper (`groupMentionedMessage` -> `ephemeralMessage` -> `viewOnceMessageV2`)
+    const groupVo = extractViewOnceMedia({
+      groupMentionedMessage: {
+        message: {
+          ephemeralMessage: {
+            message: {
+              viewOnceMessageV2: {
+                message: {
+                  imageMessage: {
+                    url: "https://mmg.whatsapp.net/grpvo.enc",
+                    directPath: "/v/grpvo.enc",
+                    mediaKey: new Uint8Array(32).fill(9),
+                    mimetype: "image/jpeg",
+                    caption: "Grup VO",
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(groupVo?.kind).toBe("image");
+    expect(groupVo?.hasDownloadKeys).toBe(true);
+    expect(groupVo?.caption).toBe("Grup VO");
+
+    // Real-time PDO waiter resolves immediately when primary phone sends placeholder resend
+    const cache = new ViewOnceCache();
+    const waitPromise = cache.waitFor("PDO_VO_1", 2_000);
+    setTimeout(() => {
+      cache.remember("PDO_VO_1", {
+        viewOnceMessageV2: {
+          message: {
+            videoMessage: {
+              url: "https://mmg.whatsapp.net/pdovo.enc",
+              directPath: "/v/pdovo.enc",
+              mediaKey: new Uint8Array(32).fill(4),
+              mimetype: "video/mp4",
+              seconds: 5,
+            },
+          },
+        },
+      });
+    }, 15);
+    const resolvedPdo = await waitPromise;
+    expect(resolvedPdo?.hasDownloadKeys).toBe(true);
+    expect(resolvedPdo?.recoveredFromCache).toBe(true);
+
+    // When session is still old Web Companion and PDO yields null, Owner receives actionable re-pair instructions
+    cache.markWebRestrictedStub("WEB_STUB_1");
+    expect(cache.wasWebRestrictedStub("WEB_STUB_1")).toBe(true);
+
+    const replies: string[] = [];
+    const rvoCmd = createViewOnceCommand({
+      waBrowserProfile: "android",
+      wasWebRestrictedStub: (id) => cache.wasWebRestrictedStub(id),
+      requestViewOnceResend: async () => null,
+    });
+
+    const db = new BotDatabase(":memory:");
+    try {
+      const ctx = normalizeInboundMessage({
+        msg: {
+          key: {
+            id: "RVO_GRP_1",
+            remoteJid: "120363413189345556@g.us",
+            participant: "6281234567890@s.whatsapp.net",
+            fromMe: false,
+          },
+          message: {
+            extendedTextMessage: {
+              text: ".rvo",
+              contextInfo: {
+                stanzaId: "WEB_STUB_1",
+                participant: "628777888999@s.whatsapp.net",
+                quotedMessage: {
+                  imageMessage: {
+                    viewOnce: true,
+                    mimetype: "image/jpeg",
+                  },
+                },
+              },
+            },
+          },
+        },
+        ownerNumbers: ["6281234567890"],
+        store: db,
+        responder: {
+          reply: async (_chatId, text) => {
+            replies.push(text);
+            return "r_diag";
+          },
+          react: async () => {},
+        },
+      });
+
+      await rvoCmd.run(ctx!, [], "");
+      expect(replies).toHaveLength(1);
+      expect(replies[0]).toContain("view_once_unavailable_fanout");
+    } finally {
+      db.close();
+    }
+  });
 });

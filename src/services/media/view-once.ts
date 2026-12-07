@@ -20,6 +20,12 @@ const OUTER_NON_VIEWONCE_WRAPPERS = [
   "ephemeralMessage",
   "documentWithCaptionMessage",
   "editedMessage",
+  "groupMentionedMessage",
+  "associatedChildMessage",
+  "limitSharingMessage",
+  "botForwardedMessage",
+  "groupStatusMessage",
+  "groupStatusMessageV2",
   "protocolMessage",
 ] as const;
 
@@ -46,7 +52,8 @@ function toSafeNumber(value: unknown): number | null {
 }
 
 function hasValidMediaDownloadKeys(mediaObj: Record<string, unknown>): boolean {
-  const hasKey = Boolean(mediaObj.mediaKey) &&
+  const hasKey =
+    Boolean(mediaObj.mediaKey) &&
     (!(mediaObj.mediaKey instanceof Uint8Array) || mediaObj.mediaKey.length > 0);
   const hasPathOrUrl =
     (typeof mediaObj.directPath === "string" && mediaObj.directPath.length > 0) ||
@@ -57,7 +64,7 @@ function hasValidMediaDownloadKeys(mediaObj: Record<string, unknown>): boolean {
 /**
  * Mendeteksi 3 variasi protobuf View-Once (1x Lihat) di Baileys v7:
  * 1. Wrapper `viewOnceMessage`, `viewOnceMessageV2`, `viewOnceMessageV2Extension`
- * 2. Flag `viewOnce: true` langsung pada `imageMessage` / `videoMessage` / `audioMessage`
+ * 2. Flag `viewOnce: true` langsung pada `imageMessage` / `videoMessage` / `audioMessage` / `ptvMessage`
  * 3. Stub quote View-Once yang kunci `mediaKey` / `directPath`-nya telah dihapus klien WA (`hasDownloadKeys: false`)
  */
 export function extractViewOnceMedia(
@@ -68,7 +75,7 @@ export function extractViewOnceMedia(
 
   let insideViewOnceWrapper = false;
 
-  for (let depth = 0; depth < 7 && current; depth++) {
+  for (let depth = 0; depth < 8 && current; depth++) {
     let advanced = false;
 
     for (const voKey of VIEW_ONCE_WRAPPERS) {
@@ -116,7 +123,7 @@ export function extractViewOnceMedia(
     };
   }
 
-  const vid = asRecord(current.videoMessage);
+  const vid = asRecord(current.videoMessage) ?? asRecord(current.ptvMessage);
   if (vid && (insideViewOnceWrapper || vid.viewOnce === true)) {
     return {
       kind: "video",
@@ -152,16 +159,19 @@ export function extractViewOnceMedia(
 
 /**
  * Cache metadata protobuf View-Once ringan di RAM (0 file di disk saat idle).
- * Memulihkan `mediaKey` & `directPath` ketika aplikasi WhatsApp di HP memotongnya dari `quotedMessage`.
+ * Memulihkan `mediaKey` & `directPath` ketika aplikasi WhatsApp di HP memotongnya dari `quotedMessage`,
+ * serta mendukung await real-time ketika bot meminta resend via PDO (`requestPlaceholderResend`).
  */
 export class ViewOnceCache {
   private readonly store: LRUCache<string, ViewOnceMediaDescriptor>;
+  private readonly webRestrictedStubs: LRUCache<string, true>;
+  private readonly waiters = new Map<string, Set<(vo: ViewOnceMediaDescriptor) => void>>();
 
   constructor(options?: { readonly max?: number; readonly ttlMs?: number }) {
-    this.store = new LRUCache<string, ViewOnceMediaDescriptor>({
-      max: options?.max ?? 500,
-      ttl: options?.ttlMs ?? 1000 * 60 * 60, // 60 menit
-    });
+    const max = options?.max ?? 500;
+    const ttl = options?.ttlMs ?? 1000 * 60 * 60; // 60 menit
+    this.store = new LRUCache<string, ViewOnceMediaDescriptor>({ max, ttl });
+    this.webRestrictedStubs = new LRUCache<string, true>({ max, ttl });
   }
 
   public remember(
@@ -174,12 +184,68 @@ export class ViewOnceCache {
       return false;
     }
     this.store.set(msgId, extracted);
+    this.webRestrictedStubs.delete(msgId);
+
+    const pending = this.waiters.get(msgId);
+    if (pending) {
+      this.waiters.delete(msgId);
+      for (const resolve of pending) {
+        resolve(extracted);
+      }
+    }
     return true;
+  }
+
+  public markWebRestrictedStub(msgId: string | null | undefined): void {
+    if (!msgId || this.store.has(msgId)) return;
+    this.webRestrictedStubs.set(msgId, true);
+  }
+
+  public wasWebRestrictedStub(msgId: string | null | undefined): boolean {
+    if (!msgId) return false;
+    return this.webRestrictedStubs.has(msgId);
   }
 
   public get(msgId: string | null | undefined): ViewOnceMediaDescriptor | undefined {
     if (!msgId) return undefined;
     return this.store.get(msgId);
+  }
+
+  public waitFor(
+    msgId: string,
+    timeoutMs: number = 5_500,
+  ): Promise<ViewOnceMediaDescriptor | null> {
+    const existing = this.store.get(msgId);
+    if (existing) {
+      return Promise.resolve({ ...existing, recoveredFromCache: true });
+    }
+
+    return new Promise<ViewOnceMediaDescriptor | null>((resolve) => {
+      let set = this.waiters.get(msgId);
+      if (!set) {
+        set = new Set();
+        this.waiters.set(msgId, set);
+      }
+
+      const onResolved = (vo: ViewOnceMediaDescriptor) => {
+        clearTimeout(timer);
+        resolve({ ...vo, recoveredFromCache: true });
+      };
+
+      const timer = setTimeout(() => {
+        const currentSet = this.waiters.get(msgId);
+        if (currentSet) {
+          currentSet.delete(onResolved);
+          if (currentSet.size === 0) {
+            this.waiters.delete(msgId);
+          }
+        }
+        resolve(null);
+      }, timeoutMs);
+      timer.unref?.();
+
+      set.add(onResolved);
+    });
   }
 
   public get size(): number {

@@ -1,7 +1,11 @@
 import fs from "node:fs";
+import type { WaBrowserProfile } from "../../config/env.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
-import { viewOnceToInboundMedia } from "../../services/media/view-once.js";
+import {
+  viewOnceToInboundMedia,
+  type ViewOnceMediaDescriptor,
+} from "../../services/media/view-once.js";
 
 const MAX_VIEW_ONCE_BYTES = 35 * 1024 * 1024; // 35 MB streaming guard
 
@@ -9,6 +13,13 @@ export interface CreateViewOnceCommandOptions {
   readonly audit?: AuditService;
   readonly primaryOwnerJid?: string | null;
   readonly defaultPrefix?: string;
+  readonly waBrowserProfile?: WaBrowserProfile;
+  readonly wasWebRestrictedStub?: (stanzaId: string | null | undefined) => boolean;
+  readonly requestViewOnceResend?: (params: {
+    readonly chatId: string;
+    readonly stanzaId: string;
+    readonly participant?: string | null;
+  }) => Promise<ViewOnceMediaDescriptor | null>;
 }
 
 export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}): Command {
@@ -23,7 +34,7 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
     permission: "whitelist",
     cooldownMs: 2_000,
     async run(ctx, args) {
-      const targetVo = ctx.quoted?.viewOnceMedia ?? ctx.viewOnceMedia ?? null;
+      let targetVo = ctx.quoted?.viewOnceMedia ?? ctx.viewOnceMedia ?? null;
 
       if (!targetVo) {
         await ctx.reply(
@@ -36,10 +47,27 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
         return;
       }
 
+      const quotedStanzaId = ctx.quoted?.stanzaId ?? null;
+      if (!targetVo.hasDownloadKeys && quotedStanzaId && options.requestViewOnceResend) {
+        await ctx.react("🔄").catch(() => {});
+        const recovered = await options.requestViewOnceResend({
+          chatId: ctx.chatId,
+          stanzaId: quotedStanzaId,
+          participant: ctx.quoted?.senderId ?? null,
+        });
+        if (recovered?.hasDownloadKeys) {
+          targetVo = recovered;
+        }
+      }
+
       if (!targetVo.hasDownloadKeys) {
-        await ctx.reply(
-          "⚠️ *Kunci Dekripsi Tidak Tersedia*\nPesan 1x lihat ini dikirim sebelum bot aktif dan aplikasi WhatsApp di HP telah menghapus `mediaKey` pada quote. Pesan 1x lihat baru yang masuk saat bot menyala akan otomatis bisa dibuka walaupun sudah dilihat.",
-        );
+        await ctx.react("⚠️").catch(() => {});
+        const webRestricted = Boolean(options.wasWebRestrictedStub?.(quotedStanzaId));
+        const reason = webRestricted
+          ? "Server pusat WhatsApp memfilter kunci enkripsi (`view_once_unavailable_fanout`) untuk pesan 1x lihat ini pada perangkat tertaut berbasis Web/Desktop."
+          : "Server WhatsApp tidak menyertakan `mediaKey` pada pesan 1x lihat ini untuk perangkat tertaut (dibatasi kebijakan privasi multi-device WhatsApp terbaru), dan HP utama tidak mengirimkan salinannya via PDO.";
+
+        await ctx.reply(`⚠️ *Media View-Once Dibatasi Server WhatsApp*\n${reason}`);
         return;
       }
 

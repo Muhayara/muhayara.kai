@@ -79,7 +79,7 @@ export function createHealthCommand(
         "🗄️ *2. Database SQLite & Tabel*",
         `• Integritas (\`quick_check\`): ${r.database.ok ? `✅ OK (${r.database.journalMode.toUpperCase()})` : `❌ ${r.database.message}`}`,
         `• Ukuran DB Operasional: *${formatBytesCompact(r.database.dbSizeBytes)}* (WAL: ${formatBytesCompact(r.database.walSizeBytes)})`,
-        `• Baris Tabel: WL *${tc.whitelistedUsers}* | LID *${tc.jidMappings}* | Cmd *${tc.commandStats}* | DL *${tc.downloadStats}* | Audit *${tc.auditLogs}* | AI *${tc.aiSessions}*`,
+        `• Baris Tabel: WL *${tc.whitelistedUsers}* | Grup *${tc.whitelistedGroups}* | LID *${tc.jidMappings}* | Cmd *${tc.commandStats}* | DL *${tc.downloadStats}* | Audit *${tc.auditLogs}* | AI *${tc.aiSessions}*`,
       );
 
       // 3. System Binaries & Codecs

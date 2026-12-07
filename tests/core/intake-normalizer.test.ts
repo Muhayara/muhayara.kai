@@ -157,4 +157,90 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
       }),
     ).toEqual({ ok: false, reason: "empty_message" });
   });
+
+  it("silently rejects unwhitelisted groups, allows Owner bootstrap .add, and grants group whitelist context to members (Slice 2)", () => {
+    const allowedGroupJid = "120363010101@g.us";
+    const unknownGroupJid = "120363099999@g.us";
+
+    db.addWhitelistedGroup({
+      jid: allowedGroupJid,
+      name: "Grup Riset",
+      addedBy: "6281234567890@s.whatsapp.net",
+    });
+
+    const intake = new IntakeFilter({
+      dmOnly: false,
+      botStartedAtMs: nowMs,
+      isGroupWhitelisted: (jid) => db.isGroupWhitelisted(jid),
+      canOwnerBootstrapGroup: (msg) =>
+        msg.key?.participant === "6281234567890@s.whatsapp.net" &&
+        (msg.message as { conversation?: string } | undefined)?.conversation === ".add",
+    });
+
+    // 1. Unknown group from random member -> silently ignored with group_not_whitelisted
+    expect(
+      intake.accept({
+        upsertType: "notify",
+        msg: {
+          key: {
+            id: "GRP_STRANGER_1",
+            remoteJid: unknownGroupJid,
+            participant: "628777000111@s.whatsapp.net",
+            fromMe: false,
+          },
+          messageTimestamp: nowSec,
+          message: { conversation: ".ping" },
+        },
+      }),
+    ).toEqual({ ok: false, reason: "group_not_whitelisted" });
+
+    // 2. Owner typing .add directly inside unknown group -> allowed via bootstrap hook
+    expect(
+      intake.accept({
+        upsertType: "notify",
+        msg: {
+          key: {
+            id: "GRP_OWNER_BOOT_1",
+            remoteJid: unknownGroupJid,
+            participant: "6281234567890@s.whatsapp.net",
+            fromMe: false,
+          },
+          messageTimestamp: nowSec,
+          message: { conversation: ".add" },
+        },
+      }),
+    ).toEqual({ ok: true });
+
+    // 3. Member inside whitelisted group -> accepted and normalized with isWhitelisted=true, isOwner=false
+    const memberMsg = {
+      key: {
+        id: "GRP_MEMBER_1",
+        remoteJid: allowedGroupJid,
+        participant: "628777000111@s.whatsapp.net",
+        fromMe: false,
+      },
+      pushName: "Anggota Grup",
+      messageTimestamp: nowSec,
+      message: { conversation: ".ping" },
+    };
+
+    expect(intake.accept({ upsertType: "notify", msg: memberMsg })).toEqual({ ok: true });
+
+    const ctx = normalizeInboundMessage({
+      msg: memberMsg,
+      ownerNumbers: ["6281234567890"],
+      store: db,
+      responder: {
+        reply: async () => "SENT_GRP",
+        react: async () => {},
+      },
+    });
+
+    expect(ctx?.isGroup).toBe(true);
+    expect(ctx?.isWhitelistedGroup).toBe(true);
+    expect(ctx?.isWhitelisted).toBe(true);
+    expect(ctx?.isOwner).toBe(false);
+    expect(ctx?.chatId).toBe(allowedGroupJid);
+    expect(ctx?.senderId).toBe("628777000111@s.whatsapp.net");
+  });
 });

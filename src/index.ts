@@ -73,9 +73,12 @@ async function main(): Promise<void> {
   audit.purgeExpired();
   store.purgeStaleAiSessions();
 
+  let connectionRef: ConnectionManager | null = null;
   const intake = new IntakeFilter({
     dmOnly: env.dmOnly,
     botStartedAtMs: startedAtMs,
+    isGroupWhitelisted: (groupJid) => store.isGroupWhitelisted(groupJid),
+    canOwnerBootstrapGroup: (msg) => connectionRef?.isOwnerBootstrapGroupCommand(msg) ?? false,
   });
 
   const registry = new CommandRegistry();
@@ -103,6 +106,7 @@ async function main(): Promise<void> {
     },
     (getSocket) => new Sender(getSocket, intake, logger, tmpRoot),
   );
+  connectionRef = connection;
 
   // Sambungkan Auto Security Alert AAA ke WhatsApp Owner utama
   const primaryOwnerJid = toPnJid(env.ownerNumbers[0] ?? "");
@@ -147,8 +151,12 @@ async function main(): Promise<void> {
     }),
   );
   const lidResolver = (pnJid: string) => connection.resolveLidForPn(pnJid);
-  registry.register(createAddCommand(store, lidResolver, audit, defaultPrefix));
-  registry.register(createWhitelistCommand(store, lidResolver, audit));
+  const groupProviders = {
+    listParticipatingGroups: () => connection.listParticipatingGroups(),
+    getGroupSummary: (groupJid: string) => connection.getGroupSummary(groupJid),
+  };
+  registry.register(createAddCommand(store, lidResolver, audit, defaultPrefix, groupProviders));
+  registry.register(createWhitelistCommand(store, lidResolver, audit, defaultPrefix, groupProviders));
   registry.register(createLogsCommand(audit, defaultPrefix));
   registry.register(createLogExportCommand(audit, tmpRoot, defaultPrefix));
   registry.register(createHealthCommand(healthService, audit, defaultPrefix));
@@ -172,6 +180,9 @@ async function main(): Promise<void> {
       audit,
       primaryOwnerJid,
       defaultPrefix,
+      waBrowserProfile: env.waBrowserProfile,
+      wasWebRestrictedStub: (stanzaId) => viewOnceCache.wasWebRestrictedStub(stanzaId),
+      requestViewOnceResend: (params) => connection.requestViewOnceResend(params),
     }),
   );
 
@@ -239,6 +250,7 @@ async function main(): Promise<void> {
       accessMode: env.accessMode,
       prefixes: env.prefixes,
       ownersCount: env.ownerNumbers.length,
+      whitelistedGroupsCount: store.listWhitelistedGroups().length,
       commandsCount: registry.listAll().length,
       aiModel: aiService.getActiveModel(),
       soundSticker: env.enableSoundSticker,

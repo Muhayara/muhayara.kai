@@ -32,8 +32,9 @@
   - Stiker bersuara (*Sound Sticker*) → **Video MP4 ringan bersuara**, atau **file `.mp3`** dengan `.toimg mp3` / `.tomp3`.
 - `.ssound` / `.stikersound` / `.sa`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`9.9 detik`** (`MAX_SOUND_DURATION_SEC = 9.9`) dengan **Auto Crop 1:1 Tengah** (plus opsi `full`/`atas`/`bawah`), encode WebP + Opus paralel, dan stanza `relayMessage` bertipe `<message type="media">` + `<enc mediatype="sticker">` tanpa retry delay.
 
-### 8. Pembuka & Pengunduh Media View-Once / 1x Lihat (`src/services/media/view-once.ts` & `src/commands/media/rvo.ts`)
-- Mendukung 3 variasi protobuf View-Once Baileys v7 (`viewOnceMessage` / `viewOnceMessageV2` / `viewOnceMessageV2Extension`, flag langsung `viewOnce: true`, serta pemulihan `mediaKey` & `directPath` otomatis dari `ViewOnceCache` RAM `LRUCache` TTL 60 menit saat quote klien WA memotong kunci dekripsi).
+### 8. Pembuka & Pengunduh Media View-Once / 1x Lihat (`src/services/media/view-once.ts`, `src/commands/media/rvo.ts`, `src/core/connection.ts`)
+- Login memakai **QR Code (`WA_AUTH_METHOD=qr`)** + profil stabil anti-ban **`WA_BROWSER_PROFILE=web` (`Browsers.ubuntu("Chrome")`)** secara default dengan auto-reset `creds.json` setengah jadi (`registered=false`), dilengkapi percobaan pemulihan on-demand PDO (`requestPlaceholderResend`) serta tangkapan cache di jalur `notify`, `append`, `messages.update`, dan `messaging-history.set`.
+- Mendukung 3 variasi protobuf View-Once Baileys v7 (`viewOnceMessage` / `viewOnceMessageV2` / `viewOnceMessageV2Extension`, wrapper grup `groupMentionedMessage` / `ephemeralMessage`, flag langsung `viewOnce: true`, serta pemulihan `mediaKey` & `directPath` otomatis dari `ViewOnceCache` RAM `LRUCache` TTL 60 menit).
 - Command `.rvo` (alias `.vo`, `.viewonce`, `.buka`) untuk kirim di ruang chat, serta `.rvo dm` untuk mengirim diam-diam ke chat pribadi (DM) lengkap dengan pencatatan AAA Audit Log (`VIEW_ONCE`).
 
 ### 6. AI Assistant & Vision Terbaru + Optimasi IPv4 Keep-Alive (`src/services/ai/` & `src/commands/ai/`)
@@ -41,37 +42,19 @@
 - `.ai` / `.tanya`: percakapan berlanjut (*stateful*), Vision gambar/stiker, konteks reply, serta `.ai reset`.
 - `.aimodel`: mendukung `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-flash-latest`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it`, pengaturan `.aimodel think <level>`, serta preset kilat `.aimodel fast` (`gemini-3.5-flash-lite` + `minimal`).
 
-### 7. Shortcut Tambah Whitelist Cepat `.add` (`src/commands/owner/add.ts`)
-- `.add <nomor_target> [catatan]` khusus Owner: otomatis menormalisasi format lokal `08xx` → `628xx`, format spasi/strip `+62 812-...`, maupun reply pesan user, lengkap dengan resolusi LID otomatis dan pencatatan AAA Audit Log.
+### 7. Shortcut Tambah Whitelist Cepat `.add` — User & Grup (Slice 2) (`src/commands/owner/add.ts`, `src/commands/owner/whitelist.ts`, `src/services/db/store.ts`, `src/core/intake.ts`, `src/core/connection.ts`)
+- **User Whitelist:** `.add <nomor_target> [catatan]` khusus Owner (otomatis normalisasi `08xx` → `628xx`, `+62 812-...`, maupun reply pesan user) lengkap dengan resolusi LID otomatis.
+- **Grup Whitelist (`whitelisted_groups`):**
+  - `.add <nama grup> [| catatan]` mencari grup yang diikuti bot (`groupFetchAllParticipating` ber-cache 60 detik, prioritas *exact match* lalu *unique partial match*, serta daftar kandidat otomatis jika ada nama grup mirip/ambigu).
+  - `.add` tanpa argumen yang diketik Owner langsung di dalam grup (termasuk bootstrap di grup yang belum di-whitelist) langsung mendaftarkan JID & nama grup tersebut.
+  - `.add <jid@g.us> [catatan]`, `.wl list` (menampilkan User + Grup), `.wl del <nomor | nama grup | jid@g.us>`, serta tampilan ringkasan grup aktif pada `.info` dan `.health`.
+  - Grup asing di luar `whitelisted_groups` tetap **diabaikan 100% secara senyap** di `IntakeFilter` demi keamanan anti-ban.
 
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)
 
-### Slice 2 — Dukungan Grup Whitelist & Perintah `.add <nama grup>`
-Tujuan: Membuka akses bot secara selektif hanya ke grup WhatsApp yang diizinkan Owner, menggunakan perintah `.add` yang sama secara cerdas.
-
-1. **Skema Database (`BotDatabase` — `src/services/db/store.ts`):**
-   - Tabel baru `whitelisted_groups`:
-     - `jid TEXT PRIMARY KEY` (format `120363xxxxxx@g.us`)
-     - `name TEXT NOT NULL` (nama subjek grup terakhir saat ditambahkan/diperbarui)
-     - `note TEXT NOT NULL DEFAULT ''`
-     - `added_by TEXT NOT NULL`
-     - `created_at INTEGER NOT NULL`
-2. **Filter Keamanan Grup Anti-Ban (`IntakeFilter` & `CommandRouter`):**
-   - Jika pesan berasal dari `@g.us`:
-     - Hanya grup yang `chatId`-nya terdaftar di `whitelisted_groups` yang boleh lanjut ke `CommandRouter` (kecuali Owner mengetik `.add` langsung di dalam grup tersebut untuk mendaftarkannya!).
-     - Grup asing yang belum di-whitelist **diabaikan 100% secara senyap** (tanpa balasan error dan tanpa typing indicator).
-   - Di dalam grup yang sudah di-whitelist: anggota grup tersebut dapat memakai command kategori umum/downloader/stiker/AI sesuai kebijakan grup, sedangkan command admin tetap terkunci Owner.
-3. **Alur Cerdas Perintah `.add` pada Slice 2 (`src/commands/owner/add.ts`):**
-   - **`.add 62812xxx` / `.add 0812xxx`** → terdeteksi sebagai nomor telepon → masuk ke `whitelisted_users`.
-   - **`.add` (tanpa argumen, diketik Owner langsung di dalam grup)** → otomatis mendaftarkan JID & nama grup tersebut ke `whitelisted_groups`.
-   - **`.add <nama grup>` (diketik Owner dari DM maupun grup, mis. `.add Keluarga Besar` atau `.add Tim NOC`)**:
-     1. Bot memanggil daftar grup yang diikuti bot (`sock.groupFetchAllParticipating()`, di-cache singkat 60 detik agar hemat query ke server WA).
-     2. Mencari kecocokan nama grup secara *case-insensitive*:
-        - Prioritas 1: **Exact match** (sama persis) → langsung tambahkan ke `whitelisted_groups`.
-        - Prioritas 2: **Partial/substring match** → jika hanya **1 grup** yang cocok, langsung tambahkan; jika ada **lebih dari 1 grup** dengan nama mirip, bot menampilkan daftar kandidat beserta namanya agar Owner bisa memperjelas nama grup tanpa salah whitelist grup.
-   - Dilengkapi dukungan hapus grup via `.wl del <nama grup>` dan tampilan daftar grup aktif di `.wl list` & `.info`.
+_Seluruh rencana Slice 1 & Slice 2 telah selesai dieksekusi._
 
 ---
 

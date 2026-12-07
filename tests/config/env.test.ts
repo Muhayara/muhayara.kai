@@ -13,6 +13,8 @@ describe("parseEnv", () => {
     expect(env.accessMode).toBe("whitelist");
     expect(env.dmOnly).toBe(true);
     expect(env.pairingNumber).toBeNull();
+    expect(env.waAuthMethod).toBe("qr");
+    expect(env.waBrowserProfile).toBe("web");
   });
 
   it("sorts prefixes longest-first so multi-character prefixes match before single-char prefixes", () => {

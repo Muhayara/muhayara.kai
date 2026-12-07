@@ -124,6 +124,7 @@ export interface BotContext {
   readonly senderLid: string | null;
   readonly pushName: string;
   readonly isGroup: boolean;
+  readonly isWhitelistedGroup?: boolean;
   readonly isOwner: boolean;
   readonly isWhitelisted: boolean;
   readonly text: string;

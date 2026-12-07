@@ -3,7 +3,8 @@
 Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7** (`7.1.0`) yang dirancang ringan, aman, dan hemat RAM untuk berjalan di Linux PC maupun HP Android root (Linux ARM64 / chroot, tanpa Docker dan tanpa Termux).
 
 ## Fitur Aktif
-- **Core Aman Anti-Ban:** Login **QR Terminal** / **Pairing Code**, `markOnlineOnConnect: false` (offline saat idle), identitas dual `@s.whatsapp.net` + `@lid`, `DM_ONLY=true`, dan `ACCESS_MODE=whitelist`.
+- **Core Aman Anti-Ban & Whitelist Selektif (DM + Grup):** Login **QR Terminal** / **Pairing Code**, `markOnlineOnConnect: false` (offline saat idle), identitas dual `@s.whatsapp.net` + `@lid`, serta `ACCESS_MODE=whitelist`:
+  - **User & Grup Whitelist Cerdas (`.add`, `.wl`):** Tambah nomor cepat (`.add 0812xxx` / `.add 62812xxx`), tambah grup berdasarkan pencarian nama (`.add <nama grup> [| catatan]` dengan deteksi grup ambigu), atau ketik `.add` langsung di dalam grup. Grup asing yang belum di-whitelist diabaikan **100% senyap**.
 - **Database `node:sqlite` Bawaan Node.js (`>= 22.13.0`):** Mode WAL tanpa kompilasi C++ (`node-gyp`).
 - **Audit Log Standar Syslog/AAA & Auto Security Alert (`.logs`, `.logexport`):**
   - Pencatatan terstruktur berbasis severity RFC 5424 (`info`, `warning`, `error`, `alert`), retensi otomatis 90 hari, laporan masalah 24 jam (`.logs stats`), ekspor dokumen `.csv` anti-Formula-Injection (`.logexport`), serta **notifikasi peringatan otomatis ke WA Owner** jika ada percobaan akses ilegal berulang (`5x / 10 menit`).

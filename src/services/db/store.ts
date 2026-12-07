@@ -2,12 +2,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Logger } from "pino";
-import { isLidJid, isPnJid, normalizeUserJid, toPnJid } from "../../utils/jid.js";
+import { isGroupJid, isLidJid, isPnJid, normalizeUserJid, toPnJid } from "../../utils/jid.js";
 
 export interface WhitelistedUserRow {
   readonly id: number;
   readonly pn: string;
   readonly lid: string | null;
+  readonly note: string;
+  readonly addedBy: string;
+  readonly createdAt: number;
+}
+
+export interface WhitelistedGroupRow {
+  readonly jid: string;
+  readonly name: string;
   readonly note: string;
   readonly addedBy: string;
   readonly createdAt: number;
@@ -84,6 +92,7 @@ export interface DatabaseIntegrityStatus {
   readonly walSizeBytes: number;
   readonly tableCounts: {
     readonly whitelistedUsers: number;
+    readonly whitelistedGroups: number;
     readonly jidMappings: number;
     readonly commandStats: number;
     readonly downloadStats: number;
@@ -139,6 +148,14 @@ export class BotDatabase {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         pn TEXT NOT NULL UNIQUE,
         lid TEXT UNIQUE,
+        note TEXT NOT NULL DEFAULT '',
+        added_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS whitelisted_groups (
+        jid TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
         note TEXT NOT NULL DEFAULT '',
         added_by TEXT NOT NULL,
         created_at INTEGER NOT NULL
@@ -335,6 +352,110 @@ export class BotDatabase {
     }
 
     return false;
+  }
+
+  // --- Group Whitelist (Slice 2) ---
+
+  public addWhitelistedGroup(params: {
+    readonly jid: string;
+    readonly name: string;
+    readonly note?: string;
+    readonly addedBy: string;
+  }): WhitelistedGroupRow {
+    const cleanJid = params.jid.trim();
+    if (!isGroupJid(cleanJid)) {
+      throw new Error("JID grup tidak valid (harus berakhiran @g.us).");
+    }
+    const cleanName = params.name.trim() || cleanJid;
+    const cleanNote = (params.note ?? "").trim();
+    const now = Date.now();
+
+    this.sqlite
+      .prepare(
+        `INSERT INTO whitelisted_groups (jid, name, note, added_by, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(jid) DO UPDATE SET
+           name = excluded.name,
+           note = CASE WHEN excluded.note != '' THEN excluded.note ELSE whitelisted_groups.note END`,
+      )
+      .run(cleanJid, cleanName, cleanNote, params.addedBy, now);
+
+    return this.sqlite
+      .prepare(
+        `SELECT jid, name, note, added_by AS addedBy, created_at AS createdAt
+         FROM whitelisted_groups WHERE jid = ? LIMIT 1`,
+      )
+      .get(cleanJid) as unknown as WhitelistedGroupRow;
+  }
+
+  public updateWhitelistedGroupName(jid: string, name: string): void {
+    const cleanJid = jid.trim();
+    const cleanName = name.trim();
+    if (!isGroupJid(cleanJid) || !cleanName) return;
+    this.sqlite
+      .prepare(`UPDATE whitelisted_groups SET name = ? WHERE jid = ? AND name != ?`)
+      .run(cleanName, cleanJid, cleanName);
+  }
+
+  public listWhitelistedGroups(): WhitelistedGroupRow[] {
+    return this.sqlite
+      .prepare(
+        `SELECT jid, name, note, added_by AS addedBy, created_at AS createdAt
+         FROM whitelisted_groups ORDER BY created_at ASC, name ASC`,
+      )
+      .all() as unknown as WhitelistedGroupRow[];
+  }
+
+  public isGroupWhitelisted(jid: string | null | undefined): boolean {
+    if (!jid || !isGroupJid(jid)) return false;
+    const row = this.sqlite
+      .prepare(`SELECT 1 AS ok FROM whitelisted_groups WHERE jid = ? LIMIT 1`)
+      .get(jid.trim()) as { ok?: number } | undefined;
+    return row?.ok === 1;
+  }
+
+  public removeWhitelistedGroup(jidOrNameQuery: string): {
+    readonly removed: WhitelistedGroupRow | null;
+    readonly ambiguous: readonly WhitelistedGroupRow[];
+  } {
+    const query = jidOrNameQuery.trim();
+    if (!query) return { removed: null, ambiguous: [] };
+
+    if (isGroupJid(query)) {
+      const existing = this.sqlite
+        .prepare(
+          `SELECT jid, name, note, added_by AS addedBy, created_at AS createdAt
+           FROM whitelisted_groups WHERE jid = ? LIMIT 1`,
+        )
+        .get(query) as unknown as WhitelistedGroupRow | undefined;
+      if (!existing) return { removed: null, ambiguous: [] };
+      this.sqlite.prepare(`DELETE FROM whitelisted_groups WHERE jid = ?`).run(query);
+      return { removed: existing, ambiguous: [] };
+    }
+
+    const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+    const targetNorm = norm(query);
+    const all = this.listWhitelistedGroups();
+
+    const exact = all.filter((g) => norm(g.name) === targetNorm);
+    if (exact.length === 1) {
+      this.sqlite.prepare(`DELETE FROM whitelisted_groups WHERE jid = ?`).run(exact[0]!.jid);
+      return { removed: exact[0]!, ambiguous: [] };
+    }
+    if (exact.length > 1) {
+      return { removed: null, ambiguous: exact };
+    }
+
+    const partial = all.filter((g) => norm(g.name).includes(targetNorm));
+    if (partial.length === 1) {
+      this.sqlite.prepare(`DELETE FROM whitelisted_groups WHERE jid = ?`).run(partial[0]!.jid);
+      return { removed: partial[0]!, ambiguous: [] };
+    }
+    if (partial.length > 1) {
+      return { removed: null, ambiguous: partial };
+    }
+
+    return { removed: null, ambiguous: [] };
   }
 
   public incrementCommandStat(command: string): void {
@@ -588,6 +709,7 @@ export class BotDatabase {
   private countRowsInTable(
     tableName:
       | "whitelisted_users"
+      | "whitelisted_groups"
       | "jid_mappings"
       | "command_stats"
       | "download_stats"
@@ -646,6 +768,7 @@ export class BotDatabase {
       walSizeBytes,
       tableCounts: {
         whitelistedUsers: this.countRowsInTable("whitelisted_users"),
+        whitelistedGroups: this.countRowsInTable("whitelisted_groups"),
         jidMappings: this.countRowsInTable("jid_mappings"),
         commandStats: this.countRowsInTable("command_stats"),
         downloadStats: this.countRowsInTable("download_stats"),

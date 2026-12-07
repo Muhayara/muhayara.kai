@@ -28,8 +28,13 @@ const WRAPPER_KEYS = [
   "viewOnceMessageV2Extension",
   "documentWithCaptionMessage",
   "editedMessage",
+  "groupMentionedMessage",
   "audioStickerMessage",
   "associatedChildMessage",
+  "limitSharingMessage",
+  "botForwardedMessage",
+  "groupStatusMessage",
+  "groupStatusMessageV2",
   "protocolMessage",
 ] as const;
 
@@ -235,7 +240,11 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   const isOwnerByPn = senderDigits.length > 0 && params.ownerNumbers.includes(senderDigits);
   const isOwnerByLid = Boolean(senderLid && params.ownerLids?.has(senderLid));
   const isOwner = isFromMe || isOwnerByPn || isOwnerByLid;
-  const isWhitelisted = isOwner || params.store.isUserWhitelisted({ pn: senderPn, lid: senderLid });
+  const isWhitelistedGroup = isGroup && params.store.isGroupWhitelisted(chatId);
+  const isWhitelisted =
+    isOwner ||
+    isWhitelistedGroup ||
+    params.store.isUserWhitelisted({ pn: senderPn, lid: senderLid });
 
   const mentionedRaw = Array.isArray(contextInfo?.mentionedJid) ? contextInfo.mentionedJid : [];
   const mentions = mentionedRaw
@@ -291,6 +300,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     senderLid,
     pushName,
     isGroup,
+    isWhitelistedGroup,
     isOwner,
     isWhitelisted,
     text: text.trim(),

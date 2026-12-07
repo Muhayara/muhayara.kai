@@ -3,26 +3,40 @@ import { createHelpCommand } from "../../src/commands/general/help.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
 import { createAddCommand } from "../../src/commands/owner/add.js";
 import { createWhitelistCommand } from "../../src/commands/owner/whitelist.js";
+import type { ParticipatingGroupSummary } from "../../src/core/connection.js";
 import { normalizeInboundMessage } from "../../src/core/normalizer.js";
 import { CommandRegistry } from "../../src/core/registry.js";
 import { CommandRouter } from "../../src/core/router.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 
-describe("CommandRouter (Slice 1 DM interactions)", () => {
+describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
   let db: BotDatabase;
   let registry: CommandRegistry;
   let router: CommandRouter;
   let replies: Array<{ chatId: string; text: string }>;
+  let participatingGroups: ParticipatingGroupSummary[];
 
   const ownerNumber = "6281234567890";
 
   beforeEach(() => {
     db = new BotDatabase(":memory:");
+    participatingGroups = [
+      { jid: "120363001111@g.us", subject: "Keluarga Besar", participantsCount: 24 },
+      { jid: "120363002222@g.us", subject: "Tim NOC Pusat", participantsCount: 12 },
+      { jid: "120363003333@g.us", subject: "Tim NOC Regional", participantsCount: 18 },
+    ];
+
+    const groupProviders = {
+      listParticipatingGroups: async () => participatingGroups,
+      getGroupSummary: async (groupJid: string) =>
+        participatingGroups.find((g) => g.jid === groupJid) ?? null,
+    };
+
     registry = new CommandRegistry();
     registry.register(pingCommand);
     registry.register(createHelpCommand(registry));
-    registry.register(createAddCommand(db));
-    registry.register(createWhitelistCommand(db));
+    registry.register(createAddCommand(db, undefined, undefined, ".", groupProviders));
+    registry.register(createWhitelistCommand(db, undefined, undefined, ".", groupProviders));
 
     router = new CommandRouter({
       prefixes: [".", "!"],
@@ -38,10 +52,15 @@ describe("CommandRouter (Slice 1 DM interactions)", () => {
     db.close();
   });
 
-  function makeCtx(senderJid: string, text: string) {
+  function makeCtx(senderJid: string, text: string, groupJid?: string) {
     const ctx = normalizeInboundMessage({
       msg: {
-        key: { id: `id_${Math.random()}`, remoteJid: senderJid, fromMe: false },
+        key: {
+          id: `id_${Math.random()}`,
+          remoteJid: groupJid ?? senderJid,
+          participant: groupJid ? senderJid : undefined,
+          fromMe: false,
+        },
         message: { conversation: text },
       },
       ownerNumbers: [ownerNumber],
@@ -92,10 +111,46 @@ describe("CommandRouter (Slice 1 DM interactions)", () => {
     // Non-owner whitelisted user cannot run .add
     await router.dispatch(makeCtx("6281299998888@s.whatsapp.net", ".add 628777666555"));
     expect(replies.at(-1)?.text).toMatch(/khusus owner/i);
+  });
 
-    // Owner typing a group name before Slice 2 receives clean Slice 2 hint
-    await router.dispatch(makeCtx(`${ownerNumber}@s.whatsapp.net`, ".add Grup Keluarga"));
-    expect(replies.at(-1)?.text).toMatch(/Slice 2/i);
+  it("supports Slice 2 group whitelist via .add <nama grup>, ambiguous match protection, in-group .add, .wl list, and .wl del", async () => {
+    const ownerJid = `${ownerNumber}@s.whatsapp.net`;
+    const memberJid = "628777111222@s.whatsapp.net";
+
+    // 1. Ambiguous partial group query ("Tim NOC") lists candidates and does NOT auto-whitelist wrong group
+    await router.dispatch(makeCtx(ownerJid, ".add Tim NOC"));
+    expect(replies.at(-1)?.text).toContain("2 grup");
+    expect(replies.at(-1)?.text).toContain("Tim NOC Pusat");
+    expect(replies.at(-1)?.text).toContain("Tim NOC Regional");
+    expect(db.listWhitelistedGroups()).toHaveLength(0);
+
+    // 2. Unique partial/exact group query ("keluarga | Grup utama") adds group cleanly
+    await router.dispatch(makeCtx(ownerJid, ".add keluarga | Grup utama"));
+    expect(replies.at(-1)?.text).toContain("Keluarga Besar");
+    expect(replies.at(-1)?.text).toContain("120363001111@g.us");
+    expect(db.isGroupWhitelisted("120363001111@g.us")).toBe(true);
+
+    // 3. Owner typing bare `.add` directly inside an unwhitelisted group bootstraps that group
+    await router.dispatch(makeCtx(ownerJid, ".add", "120363002222@g.us"));
+    expect(replies.at(-1)?.text).toContain("Tim NOC Pusat");
+    expect(db.isGroupWhitelisted("120363002222@g.us")).toBe(true);
+
+    // 4. Non-whitelisted member inside whitelisted group can run `.ping`, but is denied `.add`
+    await router.dispatch(makeCtx(memberJid, ".ping", "120363001111@g.us"));
+    expect(replies.at(-1)?.text).toMatch(/pong/i);
+
+    await router.dispatch(makeCtx(memberJid, ".add Tim NOC Regional", "120363001111@g.us"));
+    expect(replies.at(-1)?.text).toMatch(/khusus owner/i);
+    expect(db.isGroupWhitelisted("120363003333@g.us")).toBe(false);
+
+    // 5. `.wl list` displays whitelisted groups and `.wl del <nama grup>` removes group
+    await router.dispatch(makeCtx(ownerJid, ".wl list"));
+    expect(replies.at(-1)?.text).toContain("Keluarga Besar");
+    expect(replies.at(-1)?.text).toContain("Tim NOC Pusat");
+
+    await router.dispatch(makeCtx(ownerJid, ".wl del Keluarga Besar"));
+    expect(replies.at(-1)?.text).toContain("dihapus");
+    expect(db.isGroupWhitelisted("120363001111@g.us")).toBe(false);
   });
 
   it("rejects duplicate command aliases at registration time", () => {

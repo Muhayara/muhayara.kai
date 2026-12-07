@@ -5,16 +5,22 @@ import { extractDigits } from "../utils/jid.js";
 const LogLevelSchema = z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]);
 const AccessModeSchema = z.enum(["whitelist", "owner", "everyone"]);
 const GeminiThinkingLevelSchema = z.enum(["minimal", "low", "medium", "high", "xhigh"]);
+const WaAuthMethodSchema = z.enum(["qr", "pairing"]);
+const WaBrowserProfileSchema = z.enum(["web", "desktop", "android"]);
 
 export type LogLevel = z.infer<typeof LogLevelSchema>;
 export type AccessMode = z.infer<typeof AccessModeSchema>;
 export type GeminiThinkingLevel = z.infer<typeof GeminiThinkingLevelSchema>;
+export type WaAuthMethod = z.infer<typeof WaAuthMethodSchema>;
+export type WaBrowserProfile = z.infer<typeof WaBrowserProfileSchema>;
 
 export interface AppEnv {
   readonly botName: string;
   readonly prefixes: readonly string[];
   readonly ownerNumbers: readonly string[];
   readonly pairingNumber: string | null;
+  readonly waAuthMethod: WaAuthMethod;
+  readonly waBrowserProfile: WaBrowserProfile;
   readonly accessMode: AccessMode;
   readonly dmOnly: boolean;
   readonly logLevel: LogLevel;
@@ -47,6 +53,18 @@ const RawEnvSchema = z.object({
   PREFIXES: z.string().default(".,!,/"),
   OWNER_NUMBERS: z.string().min(1, "OWNER_NUMBERS wajib diisi di .env"),
   PAIRING_NUMBER: z.string().optional().default(""),
+  WA_AUTH_METHOD: z
+    .string()
+    .optional()
+    .default("qr")
+    .transform((v) => v.trim().toLowerCase())
+    .pipe(WaAuthMethodSchema),
+  WA_BROWSER_PROFILE: z
+    .string()
+    .optional()
+    .default("web")
+    .transform((v) => v.trim().toLowerCase())
+    .pipe(WaBrowserProfileSchema),
   ACCESS_MODE: AccessModeSchema.default("whitelist"),
   DM_ONLY: parseBoolFlag("true"),
   LOG_LEVEL: LogLevelSchema.default("info"),
@@ -124,6 +142,8 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     prefixes: uniquePrefixes,
     ownerNumbers,
     pairingNumber,
+    waAuthMethod: data.WA_AUTH_METHOD,
+    waBrowserProfile: data.WA_BROWSER_PROFILE,
     accessMode: data.ACCESS_MODE,
     dmOnly: data.DM_ONLY,
     logLevel: data.LOG_LEVEL,

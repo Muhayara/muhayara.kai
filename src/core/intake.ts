@@ -8,6 +8,7 @@ export type IntakeRejectReason =
   | "empty_message"
   | "ignored_chat"
   | "group_disabled"
+  | "group_not_whitelisted"
   | "self_echo"
   | "duplicate"
   | "stale";
@@ -20,6 +21,8 @@ export interface IntakeFilterOptions {
   readonly dmOnly: boolean;
   readonly botStartedAtMs?: number;
   readonly clockSkewGraceMs?: number;
+  readonly isGroupWhitelisted?: (groupJid: string) => boolean;
+  readonly canOwnerBootstrapGroup?: (msg: RawInboundMessage) => boolean;
 }
 
 function parseTimestampMs(raw: RawInboundMessage["messageTimestamp"]): number | null {
@@ -52,6 +55,8 @@ export class IntakeFilter {
   private readonly dmOnly: boolean;
   private readonly botStartedAtMs: number;
   private readonly clockSkewGraceMs: number;
+  private readonly isGroupWhitelisted?: (groupJid: string) => boolean;
+  private readonly canOwnerBootstrapGroup?: (msg: RawInboundMessage) => boolean;
   private readonly seenMsgIds = new LRUCache<string, true>({ max: 2_000, ttl: 1000 * 60 * 15 });
   private readonly botSentIds = new LRUCache<string, true>({ max: 1_000, ttl: 1000 * 60 * 15 });
 
@@ -59,6 +64,8 @@ export class IntakeFilter {
     this.dmOnly = options.dmOnly;
     this.botStartedAtMs = options.botStartedAtMs ?? Date.now();
     this.clockSkewGraceMs = options.clockSkewGraceMs ?? 60_000;
+    this.isGroupWhitelisted = options.isGroupWhitelisted;
+    this.canOwnerBootstrapGroup = options.canOwnerBootstrapGroup;
   }
 
   public markBotSent(msgId: string | undefined | null): void {
@@ -100,8 +107,16 @@ export class IntakeFilter {
       return { ok: false, reason: "ignored_chat" };
     }
 
-    if (this.dmOnly && isGroupJid(chatId)) {
-      return { ok: false, reason: "group_disabled" };
+    if (isGroupJid(chatId)) {
+      const allowedGroup =
+        Boolean(this.isGroupWhitelisted?.(chatId)) ||
+        Boolean(this.canOwnerBootstrapGroup?.(params.msg));
+      if (!allowedGroup) {
+        return {
+          ok: false,
+          reason: this.dmOnly ? "group_disabled" : "group_not_whitelisted",
+        };
+      }
     }
 
     if (this.botSentIds.has(msgId)) {

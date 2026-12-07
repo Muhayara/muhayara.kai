@@ -89,11 +89,12 @@ export function createInfoCommand(options: InfoCommandOptions): Command {
         : `Terputus • Reconnect: ${conn.reconnectCount}x`;
 
       const prefixDisplay = options.prefixes.map((p) => `\`${p}\``).join(" ");
-      const chatScope = options.dmOnly
-        ? "Personal / DM Only"
-        : "Personal + Grup Whitelist";
-
       const whitelistedCount = options.store.listWhitelistedUsers().length;
+      const whitelistedGroupsCount = options.store.listWhitelistedGroups().length;
+      const chatScope =
+        options.dmOnly && whitelistedGroupsCount === 0
+          ? "Personal / DM Only"
+          : "Personal + Grup Whitelist";
       const jidMappingsCount = options.store.countJidMappings();
       const topStats = options.store.getCommandStats().slice(0, 5);
       const topStatsText =
@@ -139,6 +140,7 @@ export function createInfoCommand(options: InfoCommandOptions): Command {
         "",
         "📈 *Statistik & Akses*",
         `• User Terdaftar: ${options.ownersCount} Owner, ${whitelistedCount} Whitelist`,
+        `• Grup Whitelist: ${whitelistedGroupsCount} grup`,
         `• Mapping JID: ${jidMappingsCount} pasangan (PN ↔ LID)`,
         "• Top 5 Command:",
         topStatsText,

@@ -14,11 +14,23 @@ import * as QRCodeNamespace from "qrcode";
 import type { AppEnv } from "../config/env.js";
 import type { AuditService } from "../services/audit/audit-service.js";
 import type { BotDatabase } from "../services/db/store.js";
-import type { ViewOnceCache } from "../services/media/view-once.js";
-import { isLidJid, isPnJid, normalizeUserJid, toPnJid } from "../utils/jid.js";
+import type { ViewOnceCache, ViewOnceMediaDescriptor } from "../services/media/view-once.js";
+import {
+  isGroupJid,
+  isIgnoredChatJid,
+  isLidJid,
+  isPnJid,
+  jidToDigits,
+  normalizeUserJid,
+  toPnJid,
+} from "../utils/jid.js";
 import type { AuthProvider, LoadedAuthState } from "./auth/auth-provider.js";
 import type { IntakeFilter } from "./intake.js";
-import { normalizeInboundMessage } from "./normalizer.js";
+import {
+  extractTextFromMessage,
+  normalizeInboundMessage,
+  unwrapMessageObject,
+} from "./normalizer.js";
 import type { CommandRouter } from "./router.js";
 import type { Sender } from "./sender.js";
 import type { RawInboundMessage } from "./types.js";
@@ -71,6 +83,12 @@ function extractDisconnectStatusCode(error: unknown): number | undefined {
   return undefined;
 }
 
+export interface ParticipatingGroupSummary {
+  readonly jid: string;
+  readonly subject: string;
+  readonly participantsCount: number;
+}
+
 export interface ConnectionManagerDeps {
   readonly env: AppEnv;
   readonly authProvider: AuthProvider;
@@ -100,6 +118,10 @@ export class ConnectionManager {
     max: 300,
     ttl: 1000 * 60 * 5,
   });
+  private participatingGroupsCache: {
+    readonly expiresAtMs: number;
+    readonly groups: readonly ParticipatingGroupSummary[];
+  } | null = null;
 
   public readonly sender: Sender;
 
@@ -156,6 +178,194 @@ export class ConnectionManager {
       this.deps.logger.debug({ pnJid: normalizedPn, err: String(err) }, "Gagal resolve LID untuk PN");
       return null;
     }
+  }
+
+  public async listParticipatingGroups(
+    forceRefresh: boolean = false,
+  ): Promise<readonly ParticipatingGroupSummary[]> {
+    const now = Date.now();
+    if (!forceRefresh && this.participatingGroupsCache && now < this.participatingGroupsCache.expiresAtMs) {
+      return this.participatingGroupsCache.groups;
+    }
+
+    const sock = this.activeSocket;
+    if (!sock) {
+      throw new Error("Koneksi WhatsApp sedang tidak aktif.");
+    }
+
+    const allMap = await sock.groupFetchAllParticipating();
+    const groups: ParticipatingGroupSummary[] = [];
+
+    for (const meta of Object.values(allMap)) {
+      if (!meta?.id || !isGroupJid(meta.id)) continue;
+      this.groupMetadataCache.set(meta.id, meta);
+      const subject = (meta.subject ?? "").trim() || meta.id;
+      this.deps.store.updateWhitelistedGroupName(meta.id, subject);
+      groups.push({
+        jid: meta.id,
+        subject,
+        participantsCount: Array.isArray(meta.participants) ? meta.participants.length : 0,
+      });
+    }
+
+    groups.sort((a, b) => a.subject.localeCompare(b.subject, "id"));
+    this.participatingGroupsCache = {
+      expiresAtMs: now + 60_000,
+      groups,
+    };
+    return groups;
+  }
+
+  public async getGroupSummary(groupJid: string): Promise<ParticipatingGroupSummary | null> {
+    if (!isGroupJid(groupJid)) return null;
+    const cached = this.groupMetadataCache.get(groupJid);
+    if (cached) {
+      return {
+        jid: cached.id,
+        subject: (cached.subject ?? "").trim() || cached.id,
+        participantsCount: Array.isArray(cached.participants) ? cached.participants.length : 0,
+      };
+    }
+
+    const sock = this.activeSocket;
+    if (!sock) return null;
+
+    try {
+      const meta = await sock.groupMetadata(groupJid);
+      this.groupMetadataCache.set(groupJid, meta);
+      const subject = (meta.subject ?? "").trim() || groupJid;
+      this.deps.store.updateWhitelistedGroupName(groupJid, subject);
+      return {
+        jid: meta.id,
+        subject,
+        participantsCount: Array.isArray(meta.participants) ? meta.participants.length : 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private captureInboundViewOnce(rawMsg: RawInboundMessage): void {
+    const cache = this.deps.viewOnceCache;
+    if (!cache) return;
+
+    const key = rawMsg.key;
+    const chatId = key?.remoteJid ?? null;
+    const msgId = key?.id ?? null;
+    if (!chatId || !msgId || isIgnoredChatJid(chatId)) return;
+
+    if (isGroupJid(chatId) && !this.deps.store.isGroupWhitelisted(chatId)) {
+      return;
+    }
+
+    if (rawMsg.message) {
+      cache.remember(msgId, rawMsg.message);
+      return;
+    }
+
+    const keyWithVo = key as { isViewOnce?: boolean } | undefined;
+    const msgRecord = rawMsg as unknown as {
+      messageStubParameters?: readonly string[];
+    };
+    const isAbsentStub =
+      Boolean(keyWithVo?.isViewOnce) ||
+      Boolean(msgRecord.messageStubParameters?.includes("Message absent from node"));
+    if (isAbsentStub) {
+      cache.markWebRestrictedStub(msgId);
+    }
+  }
+
+  public async requestViewOnceResend(params: {
+    readonly chatId: string;
+    readonly stanzaId: string;
+    readonly participant?: string | null;
+  }): Promise<ViewOnceMediaDescriptor | null> {
+    const cache = this.deps.viewOnceCache;
+    if (!cache || !params.stanzaId) return null;
+
+    const already = cache.get(params.stanzaId);
+    if (already) {
+      return { ...already, recoveredFromCache: true };
+    }
+
+    const sock = this.activeSocket as
+      | (WASocket & {
+          requestPlaceholderResend?: (messageKey: {
+            remoteJid: string;
+            fromMe: boolean;
+            id: string;
+            participant?: string;
+          }) => Promise<string | undefined>;
+        })
+      | null;
+    if (!sock?.requestPlaceholderResend) return null;
+
+    const mePn = normalizeUserJid(sock.user?.id);
+    const meLid = normalizeUserJid((sock.user as { lid?: string } | undefined)?.lid);
+    const cleanParticipant = normalizeUserJid(params.participant) ?? params.participant ?? undefined;
+    const fromMe = Boolean(
+      cleanParticipant && (cleanParticipant === mePn || cleanParticipant === meLid),
+    );
+
+    const waitPromise = cache.waitFor(params.stanzaId, 5_500);
+    try {
+      await sock.requestPlaceholderResend({
+        remoteJid: params.chatId,
+        fromMe,
+        id: params.stanzaId,
+        ...(isGroupJid(params.chatId) && cleanParticipant ? { participant: cleanParticipant } : {}),
+      });
+    } catch (err) {
+      this.deps.logger.debug(
+        { err: String(err), stanzaId: params.stanzaId },
+        "Gagal meminta placeholder resend PDO untuk View-Once",
+      );
+      return cache.get(params.stanzaId) ?? null;
+    }
+
+    return waitPromise;
+  }
+
+  public isOwnerBootstrapGroupCommand(rawMsg: RawInboundMessage): boolean {
+    const key = rawMsg.key;
+    if (!isGroupJid(key?.remoteJid)) return false;
+
+    let senderIsOwner = Boolean(key?.fromMe);
+    if (!senderIsOwner) {
+      const candidates = [key?.participant, key?.participantAlt, key?.senderPn]
+        .map((c) => normalizeUserJid(c))
+        .filter(Boolean) as string[];
+
+      for (const cand of candidates) {
+        if (isPnJid(cand) && this.deps.env.ownerNumbers.includes(jidToDigits(cand))) {
+          senderIsOwner = true;
+          break;
+        }
+        if (isLidJid(cand)) {
+          if (this.ownerLids.has(cand)) {
+            senderIsOwner = true;
+            break;
+          }
+          const mappedPn = this.deps.store.getPnForLid(cand);
+          if (mappedPn && this.deps.env.ownerNumbers.includes(jidToDigits(mappedPn))) {
+            senderIsOwner = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!senderIsOwner) return false;
+
+    const unwrapped = unwrapMessageObject(rawMsg.message);
+    const text = extractTextFromMessage(unwrapped).text.trim();
+    if (!text) return false;
+
+    const matchedPrefix = this.deps.env.prefixes.find((p) => text.startsWith(p));
+    if (!matchedPrefix) return false;
+
+    const cmdWord = text.slice(matchedPrefix.length).trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    return cmdWord === "add" || cmdWord === "wl" || cmdWord === "whitelist";
   }
 
   private async tryHydrateSenderLid(rawMsg: RawInboundMessage): Promise<void> {
@@ -293,11 +503,27 @@ export class ConnectionManager {
 
       const baileysLogger = this.deps.logger.child({ module: "baileys" }, { level: "warn" });
 
+      const usePairingCode =
+        this.deps.env.waAuthMethod === "pairing" && Boolean(this.deps.env.pairingNumber);
+
+      // Pairing Code WhatsApp menolak companion_platform_id milik Browsers.android, jadi paksa profil web bila pairing code dipakai
+      const effectiveBrowserProfile =
+        usePairingCode && this.deps.env.waBrowserProfile === "android"
+          ? "web"
+          : this.deps.env.waBrowserProfile;
+
+      const browserTuple =
+        effectiveBrowserProfile === "android"
+          ? Browsers.android("14")
+          : effectiveBrowserProfile === "desktop"
+            ? Browsers.macOS("Desktop")
+            : Browsers.ubuntu("Chrome");
+
       const sock = makeWASocket({
         ...(waVersion ? { version: waVersion } : {}),
         logger: baileysLogger,
         auth: auth.state,
-        browser: Browsers.ubuntu("Chrome"),
+        browser: browserTuple,
         markOnlineOnConnect: false,
         syncFullHistory: false,
         msgRetryCounterCache: this.msgRetryCounterCache,
@@ -340,18 +566,37 @@ export class ConnectionManager {
           if (rec.phoneNumberToLidMappings) {
             this.ingestLidMappings(rec.phoneNumberToLidMappings);
           }
+          if (Array.isArray(rec.messages)) {
+            for (const m of rec.messages) {
+              if (typeof m === "object" && m !== null) {
+                this.captureInboundViewOnce(m as RawInboundMessage);
+              }
+            }
+          }
         }
       };
       rawEmitter.on("messaging-history.set", onHistorySet);
       this.socketDisposers.push(() => rawEmitter.off("messaging-history.set", onHistorySet));
 
       const onGroupsUpdate = (updates: BaileysEventMap["groups.update"]): void => {
+        this.participatingGroupsCache = null;
         for (const u of updates) {
-          if (u.id) this.groupMetadataCache.delete(u.id);
+          if (u.id) {
+            this.groupMetadataCache.delete(u.id);
+            if (typeof u.subject === "string" && u.subject.trim()) {
+              this.deps.store.updateWhitelistedGroupName(u.id, u.subject.trim());
+            }
+          }
         }
       };
       sock.ev.on("groups.update", onGroupsUpdate);
       this.socketDisposers.push(() => sock.ev.off("groups.update", onGroupsUpdate));
+
+      const onGroupsUpsert = (): void => {
+        this.participatingGroupsCache = null;
+      };
+      sock.ev.on("groups.upsert", onGroupsUpsert);
+      this.socketDisposers.push(() => sock.ev.off("groups.upsert", onGroupsUpsert));
 
       const onGroupParticipantsUpdate = (
         event: BaileysEventMap["group-participants.update"],
@@ -370,7 +615,7 @@ export class ConnectionManager {
           const { connection, lastDisconnect, qr } = update;
 
           if (qr) {
-            if (this.deps.env.pairingNumber && !auth.state.creds.registered) {
+            if (usePairingCode && this.deps.env.pairingNumber && !auth.state.creds.registered) {
               if (!pairingRequestedForSocket) {
                 pairingRequestedForSocket = true;
                 try {
@@ -384,11 +629,11 @@ export class ConnectionManager {
                   this.deps.logger.error({ err: String(err) }, "Gagal meminta Pairing Code");
                 }
               }
-            } else if (!this.deps.env.pairingNumber) {
+            } else {
               try {
                 const terminalQr = await qrToString(qr, { type: "terminal", small: true });
                 process.stdout.write(
-                  `\n📱 Scan QR WhatsApp berikut (gunakan nomor cadangan khusus bot):\n${terminalQr}\n`,
+                  `\n📱 Scan QR WhatsApp berikut dari menu Perangkat Tertaut di HP bot:\n${terminalQr}\n`,
                 );
               } catch (err) {
                 this.deps.logger.error({ err: String(err) }, "Gagal merender QR ke terminal");
@@ -408,10 +653,12 @@ export class ConnectionManager {
             this.deps.logger.info(
               {
                 botUser: meJid,
+                authMethod: this.deps.env.waAuthMethod,
+                browserProfile: effectiveBrowserProfile,
                 dmOnly: this.deps.env.dmOnly,
                 accessMode: this.deps.env.accessMode,
               },
-              "✅ Terhubung ke WhatsApp! Bot siap menerima pesan personal (DM).",
+              "✅ Terhubung ke WhatsApp! Bot siap melayani DM & Grup Whitelist.",
             );
 
             this.deps.audit?.record({
@@ -432,6 +679,7 @@ export class ConnectionManager {
             const statusCode = extractDisconnectStatusCode(lastDisconnect?.error);
 
             if (statusCode === DisconnectReason.loggedOut) {
+              const wasRegistered = Boolean(auth.state.creds.registered);
               this.deps.audit?.record({
                 actorId: "system",
                 actorName: "ConnectionManager",
@@ -439,11 +687,22 @@ export class ConnectionManager {
                 target: "wa.connection.logged_out",
                 status: "blocked",
                 severity: "alert",
-                detail: { statusCode: 401 },
+                detail: { statusCode: 401, wasRegistered },
               });
+
+              if (!wasRegistered) {
+                this.loadedAuth = null;
+                this.deps.logger.warn(
+                  { statusCode },
+                  "Percobaan taut perangkat ditolak/kedaluwarsa (401 saat belum registered). Mereset sesi sementara dan menyiapkan QR baru...",
+                );
+                this.scheduleReconnect(1_500);
+                return;
+              }
+
               this.deps.logger.fatal(
                 { statusCode },
-                "Sesi WhatsApp logout (401). Hapus isi folder AUTH_DIR jika ingin scan ulang.",
+                "Sesi WhatsApp logout (401). Hapus isi folder AUTH_DIR jika ingin scan QR ulang.",
               );
               return;
             }
@@ -486,9 +745,29 @@ export class ConnectionManager {
       sock.ev.on("connection.update", onConnectionUpdate);
       this.socketDisposers.push(() => sock.ev.off("connection.update", onConnectionUpdate));
 
+      const onMessagesUpdate = (updates: BaileysEventMap["messages.update"]): void => {
+        for (const item of updates) {
+          if (item.update?.message) {
+            this.captureInboundViewOnce({
+              key: item.key,
+              message: item.update.message as unknown as Record<string, unknown>,
+            });
+          }
+        }
+      };
+      sock.ev.on("messages.update", onMessagesUpdate);
+      this.socketDisposers.push(() => sock.ev.off("messages.update", onMessagesUpdate));
+
       const onMessagesUpsert = (upsert: BaileysEventMap["messages.upsert"]): void => {
         void (async () => {
           if (generation !== this.socketGeneration || this.stopping) return;
+
+          // Simpan metadata View-Once ke RAM pada tipe "notify" maupun "append" (offline sync / PDO resend)
+          // sebelum filter command berjalan, agar mediaKey tidak pernah hilang saat reconnect atau PDO.
+          for (const rawItem of upsert.messages) {
+            this.captureInboundViewOnce(rawItem as unknown as RawInboundMessage);
+          }
+
           if (upsert.type !== "notify") return;
 
           for (const rawItem of upsert.messages) {
@@ -505,7 +784,6 @@ export class ConnectionManager {
               continue;
             }
 
-            this.deps.viewOnceCache?.remember(rawMsg.key?.id, rawMsg.message);
             await this.tryHydrateSenderLid(rawMsg);
 
             const ctx = normalizeInboundMessage({
