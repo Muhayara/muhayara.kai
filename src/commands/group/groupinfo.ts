@@ -33,7 +33,8 @@ export function createGroupInfoCommand(store: BotDatabase, defaultPrefix: string
         "",
         "🛡️ *Status Moderasi Bot*",
         `• Anti-Link WA (\`${defaultPrefix}antilink\`): *${settings.antilink ? "ON ✅" : "OFF ⚪"}*`,
-        `• Sambutan Member (\`${defaultPrefix}welcome\`): *${settings.welcome ? "ON ✅" : "OFF ⚪"}*`,
+        `• Sambutan Masuk (\`${defaultPrefix}welcome\`): *${settings.welcome ? "ON ✅" : "OFF ⚪"}*`,
+        `• Sambutan Keluar (\`${defaultPrefix}goodbye\`): *${settings.goodbye ? "ON ✅" : "OFF ⚪"}*`,
         `• Mute Non-Admin (\`${defaultPrefix}mute\`): *${settings.muted ? "ON 🔇" : "OFF 🔊"}*`,
       ];
 

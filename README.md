@@ -22,8 +22,8 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
   - Konversi balik cerdas (`.toimg`: stiker statis → PNG, stiker animasi → GIF, Sound Sticker → Video MP4 ringan atau `.toimg mp3` / `.tomp3`).
   - **Stiker Bersuara (WhatsApp Beta Sound Sticker, maks. `9.9 detik`)**: `.ssound` untuk rasio utuh tanpa crop (`full` + padding transparan) dan `.ssoundc` untuk otomatis crop `1:1` tepat di tengah (`center`), lengkap dengan header EXIF `0x5741` `"sound-sha256"` agar audio berbunyi di WhatsApp.
   - **Pembuka Media View-Once / 1x Lihat (`.rvo`, `.vo`, `.buka`, `.rvo dm`)** lengkap dengan cache metadata RAM anti-*stripped mediaKey* untuk Foto, Video, dan Voice Note 1x lihat.
-- **Moderasi & Utilitas Grup Whitelist (`.groupinfo`, `.antilink`, `.welcome`, `.mute`, `.group`, `.hidetag`, `.tagall`, `.kick`, `.promote`, `.demote`, `.del`):**
-  - Perlindungan **Anti-Link WA** otomatis (menghapus tautan undangan grup/saluran WA dari non-admin), sambutan anggota baru kustom (`.welcome`), mode senyap member biasa (`.mute`), kontrol buka/tutup chat grup (`.group open/close/lock/unlock`), pengumuman `.hidetag` & `.tagall`, serta manajemen anggota & hapus pesan spam (`.kick`, `.promote`, `.demote`, `.del`).
+- **Moderasi & Utilitas Grup Whitelist Seimbang (`.groupinfo`, `.antilink`, `.welcome`, `.goodbye`, `.mute`, `.group`, `.hidetag`, `.tagall`, `.addmember`, `.kick`, `.linkgrup`, `.revokelink`, `.promote`, `.demote`, `.del`):**
+  - Perlindungan **Anti-Link WA** otomatis, pasangan sapaan masuk & keluar grup (`.welcome` ↔ `.goodbye`), mode senyap member biasa (`.mute`), kontrol akses grup (`.group open/close/lock/unlock`), pengumuman `.hidetag` & `.tagall`, manajemen anggota & tautan seimbang (`.addmember` ↔ `.kick`, `.linkgrup` ↔ `.revokelink`, `.promote` ↔ `.demote`), serta hapus pesan (`.del`).
 - **AI Assistant & Vision Terbaru (`.ai`, `.aimodel`):**
   - Berbasis SDK resmi `@google/genai` (`Interactions API` `v1`) dengan default `gemini-4-hydrogen`, mendukung percakapan berlanjut (*stateful multi-turn*), analisa foto/gambar (*Vision*), rangkuman pesan yang di-reply, dan pergantian model secara live (`.aimodel`).
 

@@ -25,6 +25,7 @@ import {
   toPnJid,
 } from "../utils/jid.js";
 import type { AuthProvider, LoadedAuthState } from "./auth/auth-provider.js";
+import { hasEstablishedWaSession } from "./auth/multifile-auth-provider.js";
 import {
   formatWelcomeMessage,
   runPassiveGroupHooks,
@@ -506,6 +507,35 @@ export class ConnectionManager {
         };
       },
 
+      addParticipant: async (pnJid: string): Promise<{ readonly status: string }> => {
+        const sock = this.activeSocket;
+        if (!sock) {
+          throw new Error("Koneksi WhatsApp sedang tidak aktif.");
+        }
+        const results = await sock.groupParticipantsUpdate(groupJid, [pnJid], "add");
+        this.groupMetadataCache.delete(groupJid);
+        const firstStatus = results?.[0]?.status ? String(results[0].status) : "200";
+        return { status: firstStatus };
+      },
+
+      getInviteCode: async (): Promise<string | null> => {
+        const sock = this.activeSocket;
+        if (!sock) {
+          throw new Error("Koneksi WhatsApp sedang tidak aktif.");
+        }
+        const code = await sock.groupInviteCode(groupJid);
+        return typeof code === "string" && code.trim() ? code.trim() : null;
+      },
+
+      revokeInviteCode: async (): Promise<string | null> => {
+        const sock = this.activeSocket;
+        if (!sock) {
+          throw new Error("Koneksi WhatsApp sedang tidak aktif.");
+        }
+        const code = await sock.groupRevokeInvite(groupJid);
+        return typeof code === "string" && code.trim() ? code.trim() : null;
+      },
+
       updateParticipants: async (
         participants: readonly string[],
         action: GroupParticipantsAction,
@@ -891,17 +921,21 @@ export class ConnectionManager {
       ): void => {
         this.groupMetadataCache.delete(event.id);
 
-        if (event.action !== "add" || !isGroupJid(event.id)) return;
+        if ((event.action !== "add" && event.action !== "remove") || !isGroupJid(event.id)) {
+          return;
+        }
         if (!this.deps.store.isGroupWhitelisted(event.id)) return;
 
         const groupSettings = this.deps.store.getGroupSettings(event.id);
-        if (!groupSettings.welcome) return;
+        const isJoin = event.action === "add";
+        if (isJoin && !groupSettings.welcome) return;
+        if (!isJoin && !groupSettings.goodbye) return;
 
         void (async () => {
           try {
             const rawParticipants = Array.isArray(event.participants) ? event.participants : [];
             const botSelf = this.getBotSelfIdentifiers();
-            const joinedJids: string[] = [];
+            const affectedJids: string[] = [];
 
             for (const item of rawParticipants) {
               const rawId =
@@ -913,26 +947,27 @@ export class ConnectionManager {
               const norm = normalizeUserJid(rawId);
               if (!norm) continue;
               if (norm === botSelf.pn || norm === botSelf.lid) continue;
-              joinedJids.push(norm);
+              affectedJids.push(norm);
             }
 
-            if (joinedJids.length === 0) return;
+            if (affectedJids.length === 0) return;
 
-            // Batasi maksimal 5 sapaan sekaligus untuk mencegah spam saat terjadi mass-join
-            const cappedJids = joinedJids.slice(0, 5);
+            // Batasi maksimal 5 sapaan sekaligus untuk mencegah spam saat terjadi mass-join / mass-leave
+            const cappedJids = affectedJids.slice(0, 5);
             const summary = await this.getGroupSummary(event.id);
             const groupName = summary?.subject ?? "Grup";
             const mentionTags = cappedJids.map((jid) => `@${jid.split("@")[0] ?? jid}`);
-            const welcomeText = formatWelcomeMessage(groupSettings.welcomeText, {
+            const template = isJoin ? groupSettings.welcomeText : groupSettings.goodbyeText;
+            const renderedText = formatWelcomeMessage(template, {
               mentionTags,
               groupName,
             });
 
-            await this.sender.replyWithMentions(event.id, welcomeText, cappedJids);
+            await this.sender.replyWithMentions(event.id, renderedText, cappedJids);
           } catch (err) {
             this.deps.logger.warn(
-              { groupJid: event.id, err: String(err) },
-              "Gagal mengirim pesan sambutan member baru",
+              { groupJid: event.id, action: event.action, err: String(err) },
+              "Gagal mengirim pesan welcome/goodbye grup",
             );
           }
         })();
@@ -949,7 +984,11 @@ export class ConnectionManager {
           const { connection, lastDisconnect, qr } = update;
 
           if (qr) {
-            if (usePairingCode && this.deps.env.pairingNumber && !auth.state.creds.registered) {
+            if (
+              usePairingCode &&
+              this.deps.env.pairingNumber &&
+              !hasEstablishedWaSession(auth.state.creds)
+            ) {
               if (!pairingRequestedForSocket) {
                 pairingRequestedForSocket = true;
                 try {
@@ -1013,7 +1052,7 @@ export class ConnectionManager {
             const statusCode = extractDisconnectStatusCode(lastDisconnect?.error);
 
             if (statusCode === DisconnectReason.loggedOut) {
-              const wasRegistered = Boolean(auth.state.creds.registered);
+              const wasRegistered = hasEstablishedWaSession(auth.state.creds);
               this.deps.audit?.record({
                 actorId: "system",
                 actorName: "ConnectionManager",
@@ -1028,7 +1067,7 @@ export class ConnectionManager {
                 this.loadedAuth = null;
                 this.deps.logger.warn(
                   { statusCode },
-                  "Percobaan taut perangkat ditolak/kedaluwarsa (401 saat belum registered). Mereset sesi sementara dan menyiapkan QR baru...",
+                  "Percobaan taut perangkat kedaluwarsa (401 saat sesi belum tertaut). Menyiapkan QR baru...",
                 );
                 this.scheduleReconnect(1_500);
                 return;
@@ -1036,7 +1075,7 @@ export class ConnectionManager {
 
               this.deps.logger.fatal(
                 { statusCode },
-                "Sesi WhatsApp logout (401). Hapus isi folder AUTH_DIR jika ingin scan QR ulang.",
+                "Sesi WhatsApp dilepas dari HP (401 Logged Out). Hapus isi folder AUTH_DIR jika ingin scan QR ulang.",
               );
               return;
             }

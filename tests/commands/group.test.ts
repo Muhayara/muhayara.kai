@@ -4,15 +4,19 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { pingCommand } from "../../src/commands/general/ping.js";
+import { createAddMemberCommand } from "../../src/commands/group/addmember.js";
 import { createAntilinkCommand } from "../../src/commands/group/antilink.js";
 import { createDelCommand } from "../../src/commands/group/del.js";
 import { createDemoteCommand } from "../../src/commands/group/demote.js";
+import { createGoodbyeCommand } from "../../src/commands/group/goodbye.js";
 import { createGroupSettingCommand } from "../../src/commands/group/group.js";
 import { createGroupInfoCommand } from "../../src/commands/group/groupinfo.js";
 import { createHidetagCommand } from "../../src/commands/group/hidetag.js";
 import { createKickCommand } from "../../src/commands/group/kick.js";
+import { createLinkGrupCommand } from "../../src/commands/group/linkgrup.js";
 import { createMuteCommand } from "../../src/commands/group/mute.js";
 import { createPromoteCommand } from "../../src/commands/group/promote.js";
+import { createRevokeLinkCommand } from "../../src/commands/group/revokelink.js";
 import { createTagallCommand } from "../../src/commands/group/tagall.js";
 import { createWelcomeCommand } from "../../src/commands/group/welcome.js";
 import {
@@ -45,11 +49,14 @@ function createFakeGroupContext(params: {
   readonly targetMember?: ResolvedGroupTarget | null;
   readonly quoted?: BotContext["quoted"];
   readonly isQuotedBotMsg?: boolean;
+  readonly addParticipantStatus?: string;
+  readonly inviteCode?: string;
 }) {
   const replies: string[] = [];
   const mentionReplies: Array<{ text: string; mentions: readonly string[] }> = [];
   const reactions: string[] = [];
   const deletedKeys: RawMessageKey[] = [];
+  const addedParticipants: string[] = [];
   const participantUpdates: Array<{ participants: readonly string[]; action: GroupParticipantsAction }> = [];
   const settingUpdates: GroupSettingAction[] = [];
 
@@ -83,6 +90,12 @@ function createFakeGroupContext(params: {
     isBotAdmin: async () => params.isBotAdmin ?? true,
     isBotMessage: async () => params.isQuotedBotMsg ?? false,
     resolveTargetMember: async () => params.targetMember ?? null,
+    addParticipant: async (pnJid) => {
+      addedParticipants.push(pnJid);
+      return { status: params.addParticipantStatus ?? "200" };
+    },
+    getInviteCode: async () => params.inviteCode ?? "InviteCodeAbc12345",
+    revokeInviteCode: async () => "NewRotatedCode99999",
     updateParticipants: async (participants, action) => {
       participantUpdates.push({ participants, action });
     },
@@ -139,6 +152,7 @@ function createFakeGroupContext(params: {
     mentionReplies,
     reactions,
     deletedKeys,
+    addedParticipants,
     participantUpdates,
     settingUpdates,
   };
@@ -176,13 +190,17 @@ describe("Slice 3 — Whitelisted Group Moderation, Passive Hooks & Utilities", 
           antilink: true,
           muted: true,
           welcome: true,
+          goodbye: true,
           welcomeText: "Halo @user di @grup!",
+          goodbyeText: "Sampai jumpa @user dari @grup!",
         });
         expect(updated).toEqual({
           antilink: true,
           muted: true,
           welcome: true,
+          goodbye: true,
           welcomeText: "Halo @user di @grup!",
+          goodbyeText: "Sampai jumpa @user dari @grup!",
         });
         expect(store.getGroupSettings(GROUP_JID)).toEqual(updated);
       } finally {
@@ -436,6 +454,51 @@ describe("Slice 3 — Whitelisted Group Moderation, Passive Hooks & Utilities", 
           participant: "1002@lid",
         },
       ]);
+
+      // Symmetric group commands: .goodbye, .addmember (200 & 403 invite link fallback), .linkgrup, .revokelink
+      const byeCtx = createFakeGroupContext({ text: ".goodbye", isSenderAdmin: true });
+      await createGoodbyeCommand(store, audit, ".").run(
+        byeCtx.ctx,
+        ["set", "Sampai", "jumpa", "@user"],
+        "set Sampai jumpa @user",
+      );
+      expect(store.getGroupSettings(GROUP_JID).goodbye).toBe(true);
+      expect(store.getGroupSettings(GROUP_JID).goodbyeText).toBe("Sampai jumpa @user");
+
+      const addOk = createFakeGroupContext({
+        text: ".addmember 081355556666",
+        isSenderAdmin: true,
+        addParticipantStatus: "200",
+      });
+      await createAddMemberCommand(store, audit, ".").run(
+        addOk.ctx,
+        ["081355556666"],
+        "081355556666",
+      );
+      expect(addOk.addedParticipants).toEqual(["6281355556666@s.whatsapp.net"]);
+      expect(addOk.replies[0]).toContain("Berhasil menambahkan");
+
+      const addPrivacy403 = createFakeGroupContext({
+        text: ".addmember 081377778888",
+        isSenderAdmin: true,
+        addParticipantStatus: "403",
+        inviteCode: "InviteLinkPrivasi123",
+      });
+      await createAddMemberCommand(store, audit, ".").run(
+        addPrivacy403.ctx,
+        ["081377778888"],
+        "081377778888",
+      );
+      expect(addPrivacy403.replies[0]).toContain("403");
+      expect(addPrivacy403.replies[0]).toContain("https://chat.whatsapp.com/InviteLinkPrivasi123");
+
+      const linkCtx = createFakeGroupContext({ text: ".linkgrup", isSenderAdmin: true });
+      await createLinkGrupCommand(audit).run(linkCtx.ctx, [], "");
+      expect(linkCtx.replies[0]).toContain("https://chat.whatsapp.com/InviteCodeAbc12345");
+
+      const revokeCtx = createFakeGroupContext({ text: ".revokelink", isSenderAdmin: true });
+      await createRevokeLinkCommand(audit).run(revokeCtx.ctx, [], "");
+      expect(revokeCtx.replies[0]).toContain("https://chat.whatsapp.com/NewRotatedCode99999");
     } finally {
       store.close();
     }

@@ -24,12 +24,17 @@ export interface WhitelistedGroupRow {
 export interface GroupModerationSettings {
   readonly antilink: boolean;
   readonly welcome: boolean;
+  readonly goodbye: boolean;
   readonly muted: boolean;
   readonly welcomeText: string;
+  readonly goodbyeText: string;
 }
 
 export const DEFAULT_GROUP_WELCOME_TEXT =
   "👋 Selamat datang @user di grup *@grup*!\nKetik `.help` untuk melihat menu bot.";
+
+export const DEFAULT_GROUP_GOODBYE_TEXT =
+  "👋 Selamat tinggal @user, terima kasih sudah pernah bergabung di *@grup*.";
 
 export interface CommandStatRow {
   readonly command: string;
@@ -482,8 +487,10 @@ export class BotDatabase {
     const defaults: GroupModerationSettings = {
       antilink: false,
       welcome: false,
+      goodbye: false,
       muted: false,
       welcomeText: DEFAULT_GROUP_WELCOME_TEXT,
+      goodbyeText: DEFAULT_GROUP_GOODBYE_TEXT,
     };
     if (!groupJid || !isGroupJid(groupJid)) {
       return defaults;
@@ -502,11 +509,16 @@ export class BotDatabase {
       return {
         antilink: typeof parsed.antilink === "boolean" ? parsed.antilink : defaults.antilink,
         welcome: typeof parsed.welcome === "boolean" ? parsed.welcome : defaults.welcome,
+        goodbye: typeof parsed.goodbye === "boolean" ? parsed.goodbye : defaults.goodbye,
         muted: typeof parsed.muted === "boolean" ? parsed.muted : defaults.muted,
         welcomeText:
           typeof parsed.welcomeText === "string" && parsed.welcomeText.trim().length > 0
             ? parsed.welcomeText.trim()
             : defaults.welcomeText,
+        goodbyeText:
+          typeof parsed.goodbyeText === "string" && parsed.goodbyeText.trim().length > 0
+            ? parsed.goodbyeText.trim()
+            : defaults.goodbyeText,
       };
     } catch {
       return defaults;
@@ -526,11 +538,16 @@ export class BotDatabase {
     const next: GroupModerationSettings = {
       antilink: typeof patch.antilink === "boolean" ? patch.antilink : current.antilink,
       welcome: typeof patch.welcome === "boolean" ? patch.welcome : current.welcome,
+      goodbye: typeof patch.goodbye === "boolean" ? patch.goodbye : current.goodbye,
       muted: typeof patch.muted === "boolean" ? patch.muted : current.muted,
       welcomeText:
         typeof patch.welcomeText === "string"
           ? patch.welcomeText.trim() || DEFAULT_GROUP_WELCOME_TEXT
           : current.welcomeText,
+      goodbyeText:
+        typeof patch.goodbyeText === "string"
+          ? patch.goodbyeText.trim() || DEFAULT_GROUP_GOODBYE_TEXT
+          : current.goodbyeText,
     };
 
     this.sqlite

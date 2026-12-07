@@ -129,6 +129,9 @@ export interface GroupContextOperations {
   isBotAdmin(): Promise<boolean>;
   isBotMessage(stanzaId: string | null | undefined, senderId?: string | null): Promise<boolean>;
   resolveTargetMember(rawTarget?: string): Promise<ResolvedGroupTarget | null>;
+  addParticipant?(pnJid: string): Promise<{ readonly status: string }>;
+  getInviteCode?(): Promise<string | null>;
+  revokeInviteCode?(): Promise<string | null>;
   updateParticipants(
     participants: readonly string[],
     action: GroupParticipantsAction,

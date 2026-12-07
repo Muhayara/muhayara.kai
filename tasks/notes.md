@@ -52,10 +52,10 @@
   - `.add <jid@g.us> [catatan]`, `.wl list` (menampilkan User + Grup), `.wl del <nomor | nama grup | jid@g.us>`, serta tampilan ringkasan grup aktif pada `.info` dan `.health`.
   - Grup asing di luar `whitelisted_groups` tetap **diabaikan 100% secara senyap** di `IntakeFilter` demi keamanan anti-ban.
 
-### 9. Moderasi & Utilitas Grup Whitelist — Slice 3 (`src/commands/group/`, `src/core/hooks/passive-group-hooks.ts`, `src/core/connection.ts`, `src/core/router.ts`)
-- Pengaturan moderasi per grup tersimpan persisten di kolom `whitelisted_groups.settings_json` SQLite (`antilink`, `welcome`, `muted`, `welcomeText`) lengkap dengan migrasi otomatis database lama.
-- Passive hooks di Grup Whitelist: **Anti-Link WA** (menghapus `chat.whatsapp.com/...` & `whatsapp.com/channel/...` dari non-admin) dan **Welcome Message** pada event `group-participants.update` (dibatasi maks. 5 mention sekaligus anti-raid spam).
-- 11 command baru (`1 Command = 1 File`): `.groupinfo`, `.antilink`, `.welcome`, `.mute`, `.group`, `.hidetag`, `.tagall`, `.kick`, `.promote`, `.demote`, dan `.del` — mendukung penuh grup beralamat `@lid` maupun `@s.whatsapp.net` tanpa mengekspos raw `WASocket` ke file command, serta tercatat di AAA Audit Log (`GROUP_MOD`).
+### 9. Moderasi & Utilitas Grup Whitelist Seimbang — Slice 3 (`src/commands/group/`, `src/core/hooks/passive-group-hooks.ts`, `src/core/connection.ts`, `src/core/router.ts`)
+- Pengaturan moderasi per grup tersimpan persisten di kolom `whitelisted_groups.settings_json` SQLite (`antilink`, `welcome`, `goodbye`, `muted`, `welcomeText`, `goodbyeText`) lengkap dengan migrasi otomatis database lama.
+- Passive hooks di Grup Whitelist: **Anti-Link WA** (menghapus `chat.whatsapp.com/...` & `whatsapp.com/channel/...` dari non-admin) serta sapaan otomatis **Welcome** (`add`) & **Goodbye** (`remove`) pada event `group-participants.update` (dibatasi maks. 5 mention sekaligus anti-spam).
+- 15 command grup seimbang (`1 Command = 1 File`): `.groupinfo`, `.antilink`, `.welcome`, `.goodbye` (alias `.left`, `.bye`), `.mute`, `.group`, `.hidetag`, `.tagall`, `.addmember` (alias `.undang`, `.invite`, `.addm` — otomatis fallback tautan undangan jika privasi target `403`), `.kick`, `.linkgrup`, `.revokelink`, `.promote`, `.demote`, dan `.del`.
 
 ### 10. Klasifikasi 3 Jenis Media Instagram (`.ig`) (`src/services/downloader/providers/ig.ts`)
 - Membedakan **Gambar Biasa** (`image`), **Gambar + Musik IG** (`image_with_audio`, otomatis menggabungkan gambar + trek `music_metadata` menggunakan `ffmpeg` menjadi MP4 H.264 + AAC bersuara), dan **Video/Reels Bersuara** (`video_with_audio`).

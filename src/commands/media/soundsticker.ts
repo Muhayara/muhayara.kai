@@ -12,6 +12,7 @@ export interface PendingSoundDraft {
   readonly visualKind?: "sticker" | "image" | "video";
   readonly cropMode?: StickerCropMode;
   readonly filePath: string;
+  consumed?: boolean;
 }
 
 export type SoundStickerDraftStore = LRUCache<string, PendingSoundDraft>;
@@ -21,7 +22,9 @@ export function createSoundStickerDraftStore(): SoundStickerDraftStore {
     max: 200,
     ttl: 1000 * 60 * 5, // 5 menit
     dispose: (draft) => {
-      fs.rmSync(draft.filePath, { force: true });
+      if (!draft.consumed) {
+        fs.rmSync(draft.filePath, { force: true });
+      }
     },
   });
 }
@@ -158,11 +161,21 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
       if (existingDraft && pickedMedia) {
         if (existingDraft.storedKind === "visual" && isAudioLike(pickedMedia)) {
+          if (!fs.existsSync(existingDraft.filePath)) {
+            draftByUser.delete(ctx.senderId);
+            await ctx.reply(
+              `⚠️ File draf visual Langkah 1 sudah kedaluwarsa. Silakan kirim/reply ulang visual dengan \`${defaultPrefix}${name}\`.`,
+            );
+            return;
+          }
+
+          existingDraft.consumed = true;
           draftByUser.delete(ctx.senderId);
           await ctx.react("⏳").catch(() => {});
-          const dlAud = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
+          let dlAud: Awaited<ReturnType<NonNullable<typeof ctx.downloadMedia>>> | null = null;
 
           try {
+            dlAud = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
             const effectiveCrop =
               rawArgs.trim().length > 0 ? cropMode : (existingDraft.cropMode ?? defaultCropMode);
             const built = await stickerService.createSoundStickerFromPair({
@@ -189,17 +202,27 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             await ctx.reply(`❌ *Sound Sticker:* ${err instanceof Error ? err.message : String(err)}`);
           } finally {
             fs.rmSync(existingDraft.filePath, { force: true });
-            dlAud.cleanup();
+            dlAud?.cleanup();
           }
           return;
         }
 
         if (existingDraft.storedKind === "audio" && isVisualLike(pickedMedia)) {
+          if (!fs.existsSync(existingDraft.filePath)) {
+            draftByUser.delete(ctx.senderId);
+            await ctx.reply(
+              `⚠️ File draf audio Langkah 1 sudah kedaluwarsa. Silakan reply ulang audio/VN dengan \`${defaultPrefix}${name}\`.`,
+            );
+            return;
+          }
+
+          existingDraft.consumed = true;
           draftByUser.delete(ctx.senderId);
           await ctx.react("⏳").catch(() => {});
-          const dlVis = await ctx.downloadMedia(pickedMedia, 25 * 1024 * 1024);
+          let dlVis: Awaited<ReturnType<NonNullable<typeof ctx.downloadMedia>>> | null = null;
 
           try {
+            dlVis = await ctx.downloadMedia(pickedMedia, 25 * 1024 * 1024);
             const built = await stickerService.createSoundStickerFromPair({
               actorId: ctx.senderId,
               visualPath: dlVis.filePath,
@@ -224,7 +247,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             await ctx.reply(`❌ *Sound Sticker:* ${err instanceof Error ? err.message : String(err)}`);
           } finally {
             fs.rmSync(existingDraft.filePath, { force: true });
-            dlVis.cleanup();
+            dlVis?.cleanup();
           }
           return;
         }
@@ -301,7 +324,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         await ctx.reply(
           [
             "🎵 *Audio Tersimpan! (Langkah 1/2)*",
-            `Sekarang kirim atau *reply* **Stiker / Gambar** dengan \`${defaultPrefix}${name}\` dalam 5 menit untuk menjadikannya Stiker Bersuara.`,
+            `Sekarang kirim atau *reply* **Stiker / Gambar / Video / GIF** dengan \`${defaultPrefix}${name}\` dalam 5 menit untuk menjadikannya Stiker Bersuara.`,
             `_(Ketik \`${defaultPrefix}${name} batal\` jika ingin membatalkan)_`,
           ].join("\n"),
         );

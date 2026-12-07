@@ -6,6 +6,10 @@ import path from "node:path";
 import { proto } from "@whiskeysockets/baileys";
 import { describe, expect, it } from "vitest";
 import { parseEnv } from "../../src/config/env.js";
+import {
+  hasEstablishedWaSession,
+  MultiFileAuthProvider,
+} from "../../src/core/auth/multifile-auth-provider.js";
 import { createViewOnceCommand } from "../../src/commands/media/rvo.js";
 import {
   createSoundStickerCommand,
@@ -513,6 +517,157 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
     const fullVf = buildStickerVideoFilter("full", 12);
     expect(fullVf).toContain("force_original_aspect_ratio=decrease");
     expect(fullVf).toContain("pad=512:512");
+
+    // Regression test: 2-step .ssound (Step 1: Audio -> Step 2: 3s Video/GIF) MUST NOT prematurely delete Step 1 audio file on LRUCache.delete()!
+    const tmpTwoStepDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-2step-"));
+    const step1AudioFile = path.join(tmpTwoStepDir, "in_audio_step1.mp3");
+    const step2VideoFile = path.join(tmpTwoStepDir, "in_video_step2.mp4");
+    fs.writeFileSync(step1AudioFile, Buffer.from("fake-mp3-bytes"));
+    fs.writeFileSync(step2VideoFile, Buffer.from("fake-mp4-bytes"));
+
+    let audioExistedDuringPairBuild = false;
+    const pairService = {
+      defaultPackMeta: def,
+      createSoundStickerFromPair: async (params: {
+        audioInputPath: string;
+        visualPath: string;
+        visualKind: string;
+      }) => {
+        audioExistedDuringPairBuild =
+          fs.existsSync(params.audioInputPath) && fs.existsSync(params.visualPath);
+        expect(params.visualKind).toBe("video");
+        return {
+          stickerFilePath: "/tmp/out_pair.webp",
+          audioFilePath: "/tmp/out_pair.ogg",
+          audioSeconds: 3,
+          isAnimated: true,
+          cleanup: () => {},
+        };
+      },
+    };
+
+    try {
+      const twoStepCmd = createSoundStickerCommand(
+        pairService as never,
+        true,
+        ".",
+        createSoundStickerDraftStore(),
+      );
+
+      // Step 1: User replies .ssound to an Audio
+      const step1Replies: string[] = [];
+      const step1Ctx: BotContext = {
+        raw: { key: { id: "s1", remoteJid: "120363413189345556@g.us" } },
+        msgId: "s1",
+        chatId: "120363413189345556@g.us",
+        senderId: "6281234567890@s.whatsapp.net",
+        senderPn: "6281234567890@s.whatsapp.net",
+        senderLid: null,
+        pushName: "Kai",
+        isGroup: true,
+        isOwner: true,
+        isWhitelisted: true,
+        text: ".ssound",
+        quoted: {
+          stanzaId: "aud1",
+          senderId: "6281234567890@s.whatsapp.net",
+          text: "",
+          rawMessage: {},
+          media: {
+            kind: "audio",
+            mimetype: "audio/mpeg",
+            fileName: null,
+            fileLengthBytes: 5_000,
+            seconds: 14,
+            isAnimated: false,
+            rawMediaMessage: { url: "https://mmg.whatsapp.net/aud" },
+          },
+        },
+        mentions: [],
+        reply: async (t) => {
+          step1Replies.push(t);
+          return "r1";
+        },
+        react: async () => {},
+        downloadMedia: async () => ({
+          filePath: step1AudioFile,
+          cleanup: () => fs.rmSync(step1AudioFile, { force: true }),
+        }),
+        sendMedia: async () => "m1",
+        sendSoundSticker: async () => "ss1",
+      };
+
+      await twoStepCmd.run(step1Ctx, [], "");
+      expect(step1Replies[0]).toContain("Audio Tersimpan! (Langkah 1/2)");
+      expect(fs.existsSync(step1AudioFile)).toBe(true);
+
+      // Step 2: User sends a 3-second Video/GIF with caption .ssound
+      let sentSoundCount = 0;
+      const step2Ctx: BotContext = {
+        ...step1Ctx,
+        msgId: "s2",
+        quoted: null,
+        media: {
+          kind: "video",
+          mimetype: "video/mp4",
+          fileName: null,
+          fileLengthBytes: 12_000,
+          seconds: 3,
+          isAnimated: true,
+          rawMediaMessage: { url: "https://mmg.whatsapp.net/vid" },
+        },
+        downloadMedia: async () => ({
+          filePath: step2VideoFile,
+          cleanup: () => fs.rmSync(step2VideoFile, { force: true }),
+        }),
+        sendSoundSticker: async () => {
+          sentSoundCount += 1;
+          return "ss2";
+        },
+      };
+
+      await twoStepCmd.run(step2Ctx, [], "");
+      expect(audioExistedDuringPairBuild).toBe(true);
+      expect(sentSoundCount).toBe(1);
+      // After Step 2 finishes, both temp files are cleaned up
+      expect(fs.existsSync(step1AudioFile)).toBe(false);
+      expect(fs.existsSync(step2VideoFile)).toBe(false);
+    } finally {
+      fs.rmSync(tmpTwoStepDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves linked QR session (registered=false + me/account) across MultiFileAuthProvider restarts", async () => {
+    expect(
+      hasEstablishedWaSession({
+        registered: false,
+        me: { id: "6281234567890:12@s.whatsapp.net" },
+      }),
+    ).toBe(true);
+    expect(hasEstablishedWaSession({ registered: false, pairingCode: "ABCD1234" })).toBe(false);
+
+    const tmpAuth = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-auth-qr-"));
+    try {
+      const sentinelFile = path.join(tmpAuth, "session-keep.json");
+      fs.writeFileSync(sentinelFile, "{}");
+      // Simulate real Baileys v7 QR-linked creds.json (registered is false, but me & account exist)
+      fs.writeFileSync(
+        path.join(tmpAuth, "creds.json"),
+        JSON.stringify({
+          registered: false,
+          me: { id: "6281234567890:4@s.whatsapp.net", name: "Kai" },
+          account: { details: "linked" },
+        }),
+      );
+
+      const provider = new MultiFileAuthProvider(tmpAuth, createLogger("silent"));
+      await provider.load();
+
+      // Sentinel file MUST remain untouched (session NOT wiped!)
+      expect(fs.existsSync(sentinelFile)).toBe(true);
+    } finally {
+      fs.rmSync(tmpAuth, { recursive: true, force: true });
+    }
   });
 
   it("converts real 9:16 docs/video-9-16.mp4 into a 512x512 1:1 center-cropped animated sound sticker < 490 KB", async () => {

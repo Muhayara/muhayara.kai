@@ -21,15 +21,19 @@ import { createYtaCommand } from "./commands/downloader/yta.js";
 import { createHelpCommand } from "./commands/general/help.js";
 import { createInfoCommand } from "./commands/general/info.js";
 import { pingCommand } from "./commands/general/ping.js";
+import { createAddMemberCommand } from "./commands/group/addmember.js";
 import { createAntilinkCommand } from "./commands/group/antilink.js";
 import { createDelCommand } from "./commands/group/del.js";
 import { createDemoteCommand } from "./commands/group/demote.js";
+import { createGoodbyeCommand } from "./commands/group/goodbye.js";
 import { createGroupSettingCommand } from "./commands/group/group.js";
 import { createGroupInfoCommand } from "./commands/group/groupinfo.js";
 import { createHidetagCommand } from "./commands/group/hidetag.js";
 import { createKickCommand } from "./commands/group/kick.js";
+import { createLinkGrupCommand } from "./commands/group/linkgrup.js";
 import { createMuteCommand } from "./commands/group/mute.js";
 import { createPromoteCommand } from "./commands/group/promote.js";
+import { createRevokeLinkCommand } from "./commands/group/revokelink.js";
 import { createTagallCommand } from "./commands/group/tagall.js";
 import { createWelcomeCommand } from "./commands/group/welcome.js";
 import { createAddCommand } from "./commands/owner/add.js";
@@ -65,8 +69,23 @@ import { createLogger } from "./utils/logger.js";
 
 function resetTempDir(baseDir: string): string {
   const tmpDir = path.resolve(baseDir, "tmp");
-  fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
+  const staleCutoffMs = Date.now() - 10 * 60 * 1000;
+  try {
+    for (const entry of fs.readdirSync(tmpDir)) {
+      const full = path.join(tmpDir, entry);
+      try {
+        const st = fs.statSync(full);
+        if (st.mtimeMs < staleCutoffMs) {
+          fs.rmSync(full, { recursive: true, force: true });
+        }
+      } catch {
+        // Abaikan file temp yang baru saja dihapus proses lain
+      }
+    }
+  } catch {
+    // Abaikan bila folder baru dibuat
+  }
   return tmpDir;
 }
 
@@ -225,11 +244,15 @@ async function main(): Promise<void> {
   registry.register(createGroupInfoCommand(store, defaultPrefix));
   registry.register(createAntilinkCommand(store, audit, defaultPrefix));
   registry.register(createWelcomeCommand(store, audit, defaultPrefix));
+  registry.register(createGoodbyeCommand(store, audit, defaultPrefix));
   registry.register(createMuteCommand(store, audit, defaultPrefix));
   registry.register(createGroupSettingCommand(audit, defaultPrefix));
   registry.register(createHidetagCommand(audit));
   registry.register(createTagallCommand(audit));
+  registry.register(createAddMemberCommand(store, audit, defaultPrefix));
   registry.register(createKickCommand(audit, defaultPrefix));
+  registry.register(createLinkGrupCommand(audit));
+  registry.register(createRevokeLinkCommand(audit));
   registry.register(createPromoteCommand(audit, defaultPrefix));
   registry.register(createDemoteCommand(audit, defaultPrefix));
   registry.register(createDelCommand(audit, defaultPrefix));
