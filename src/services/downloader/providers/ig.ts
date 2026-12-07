@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
-import type { JereXdKeyPool } from "../jerexd-client.js";
+import { isMetaDashOnlyTrackUrl, type JereXdKeyPool } from "../jerexd-client.js";
 import type { DownloadedMediaFile } from "../types.js";
 import { DEFAULT_HTTP_HEADERS, FileTooLargeError, streamHttpDownload } from "../url-guard.js";
 import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
@@ -257,8 +257,18 @@ function extractBestV1NodeMedia(node: Record<string, unknown>): ExtractedIgMedia
   const mediaType = typeof node.media_type === "number" ? node.media_type : 0;
   const videoVersions = Array.isArray(node.video_versions) ? node.video_versions : [];
   if (mediaType === 2 || videoVersions.length > 0) {
-    const firstVid = asRecord(videoVersions[0]);
-    const vidUrl = asHttpUrl(firstVid?.url) ?? asHttpUrl(node.video_url);
+    let chosenVidUrl: string | null = null;
+    for (const rawVer of videoVersions) {
+      const candidate = asHttpUrl(asRecord(rawVer)?.url);
+      if (candidate && !isMetaDashOnlyTrackUrl(candidate)) {
+        chosenVidUrl = candidate;
+        break;
+      }
+    }
+    const fallbackNodeUrl = asHttpUrl(node.video_url);
+    const vidUrl =
+      chosenVidUrl ??
+      (fallbackNodeUrl && !isMetaDashOnlyTrackUrl(fallbackNodeUrl) ? fallbackNodeUrl : null);
     if (vidUrl) {
       return { url: vidUrl, ext: ".mp4", kind: "video" };
     }
@@ -867,8 +877,11 @@ export async function downloadInstagramMedia(params: {
     try {
       const outTpl = path.join(params.jobDir, `ig_${shortcode}_%(autonumber)s.%(ext)s`);
       const args = [
+        "--no-playlist",
         "--max-filesize",
         String(params.maxBytes),
+        "-S",
+        "vcodec:h264,acodec:aac,ext:mp4:m4a",
         "--merge-output-format",
         "mp4",
         "-f",

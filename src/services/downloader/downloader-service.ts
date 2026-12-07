@@ -9,6 +9,7 @@ import { sanitizeUrlDomain, type AuditService } from "../audit/audit-service.js"
 import type { BotDatabase } from "../db/store.js";
 import type { QueueSnapshot } from "../health/health-service.js";
 import { JereXdKeyPool } from "./jerexd-client.js";
+import { normalizeDownloadedFilesForWhatsApp } from "./media-normalizer.js";
 import { downloadInstagramMedia } from "./providers/ig.js";
 import {
   downloadExtendedPlatformMedia,
@@ -202,9 +203,21 @@ export class DownloaderService {
         return { files: [], errors: ["Antrean unduhan dibatalkan."], cleanup };
       }
 
+      const normalized =
+        result.files.length > 0
+          ? await normalizeDownloadedFilesForWhatsApp({
+              files: result.files,
+              jobDir,
+              maxBytes: this.maxMediaBytes,
+              logger: this.logger,
+            })
+          : { files: [], droppedReasons: [] };
+
+      const finalFiles = normalized.files;
+      const finalErrors = [...result.errors, ...normalized.droppedReasons];
       const durationMs = Date.now() - startedAt;
 
-      if (result.files.length > 0) {
+      if (finalFiles.length > 0) {
         this.store.incrementDownloadStat(params.userId, params.platform);
         this.audit?.record({
           actorId: params.userId,
@@ -215,7 +228,7 @@ export class DownloaderService {
           detail: {
             platform: params.platform,
             domain,
-            filesCount: result.files.length,
+            filesCount: finalFiles.length,
             durationMs,
           },
         });
@@ -231,14 +244,14 @@ export class DownloaderService {
             platform: params.platform,
             domain,
             durationMs,
-            err: result.errors[0] ?? "empty_result",
+            err: finalErrors[0] ?? "empty_result",
           },
         });
       }
 
       return {
-        files: result.files,
-        errors: result.errors,
+        files: finalFiles,
+        errors: finalFiles.length > 0 ? result.errors : finalErrors,
         cleanup,
       };
     } catch (err) {
@@ -307,6 +320,22 @@ export class DownloaderService {
         };
       }
 
+      const normalized = await normalizeDownloadedFilesForWhatsApp({
+        files: result.files,
+        jobDir,
+        maxBytes: this.maxMediaBytes,
+        logger: this.logger,
+      });
+      if (normalized.files.length === 0) {
+        await cleanup();
+        return {
+          files: [],
+          trackMeta: null,
+          errors: [...result.errors, ...normalized.droppedReasons],
+          cleanup,
+        };
+      }
+
       this.store.incrementDownloadStat(params.userId, "yt");
       this.audit?.record({
         actorId: params.userId,
@@ -316,13 +345,13 @@ export class DownloaderService {
         severity: "info",
         detail: {
           platform: "play",
-          filesCount: result.files.length,
+          filesCount: normalized.files.length,
           durationMs: Date.now() - startedAt,
         },
       });
 
       return {
-        files: result.files,
+        files: normalized.files,
         trackMeta: result.trackMeta,
         errors: result.errors,
         cleanup,

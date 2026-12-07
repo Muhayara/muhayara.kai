@@ -63,6 +63,9 @@
 - Mendukung **Multi-Account JereXD API Pool** (`JEREXD_API_KEYS` maupun variabel bernomor `jere_xd1`, `jere_xd2`, dst.) dengan rotasi *round-robin* (`120 req/m` gabungan 2 akun) dan *automatic cooldown failover* (`429`/`401`/`403`).
 - Diperluas dari 5 menjadi **11 platform downloader** (`.dl` auto-detect + command individual): TikTok (`.tt`), Instagram (`.ig`), YouTube (`.yt`, `.yta`), Cari Lagu Instan (`.play`), Twitter/X (`.x`), Reddit (`.reddit`), Facebook (`.fb`), Threads (`.threads`), Pinterest (`.pin`), CapCut (`.capcut`), Spotify (`.spotify`), dan SoundCloud (`.soundcloud`).
 - **AI Media Tools JereXD:** `.hd` / `.remini` (`2x` & `4x` Ultra HD photo/sticker enhancer) dan `.removebg` / `.nobg` (penghapus background menjadi PNG transparan atau `.removebg s` langsung menjadi Stiker WA transparan).
+- **Universal WhatsApp Media Integrity & Codec Normalizer (`src/services/downloader/media-normalizer.ts`):**
+  - Menyaring segmen DASH tunggal `VP9`/`AV1` bisu Meta (`isMetaDashOnlyTrackUrl` pada IG, FB, Threads) dan mengutamakan stream `xpv_progressive` `H.264 + AAC` utuh bersuara.
+  - Memeriksa setiap file unduhan lintas ke-11 platform memakai `ffprobe`: menolak halaman error HTML/JSON yang menyamar sebagai media, mengonversi gambar statis `.webp` CDN menjadi `.jpg`, serta menranskode otomatis video `VP9`, `AV1`, `HEVC/ByteVC1` (TikTok HD), atau 10-bit menjadi `H.264 (avc1, yuv420p) + AAC LC + faststart` agar 100% dapat diputar di WhatsApp Android/iOS/Web/Desktop.
 
 ### 11. Utilitas Produktivitas & Pengingat Persisten — Slice 4 (`src/services/scheduler/scheduler-service.ts`, `src/commands/tools/`)
 - **`.remind` / `.ingatkan` / `.alarm`**: Pengingat waktu otomatis berbasis SQLite (`reminders` table, zona waktu WIB `Asia/Jakarta`, durasi relatif `15m`/`1h30m`, jam `07:30`, tanggal `YYYY-MM-DD HH:mm`, maks. 10 pengingat aktif per user, penanda `_(terlambat)_` `< 15m` dan `missed` `>= 15m`, serta housekeeping berkala setiap 1 jam).

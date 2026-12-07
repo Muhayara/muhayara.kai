@@ -48,15 +48,92 @@ function isHttpUrl(val: unknown): val is string {
   return typeof val === "string" && /^https?:\/\//i.test(val.trim());
 }
 
-function inferIgItemFromUrl(rawUrl: string, explicitType?: string): JereXdIgItem | null {
+/**
+ * Mendeteksi URL segmen DASH tunggal Meta (`fbcdn.net` / `cdninstagram.com`) yang HANYA berisi
+ * video tanpa audio (mis. `m367` / `m366` `dash_r2evevp9` / `dash_av1`) atau hanya audio (`m78`).
+ * Segmen ini tidak boleh dipakai sebagai file MP4 final karena bisu & ber-codec VP9/AV1.
+ */
+export function isMetaDashOnlyTrackUrl(rawUrl: string): boolean {
+  const clean = rawUrl.trim();
+  if (!/^https?:\/\//i.test(clean)) return false;
+
+  if (/\/o1\/v\/t2\/f2\/m(?:366|367|78)\//i.test(clean)) {
+    return true;
+  }
+
+  try {
+    const parsed = new URL(clean);
+    const efgParam = parsed.searchParams.get("efg");
+    if (efgParam) {
+      const normalizedB64 = efgParam.replace(/-/g, "+").replace(/_/g, "/");
+      const decoded = Buffer.from(normalizedB64, "base64").toString("utf8").toLowerCase();
+      if (decoded.includes("vencode_tag")) {
+        const isProgressive = decoded.includes("progressive");
+        const isDashTrack =
+          decoded.includes("dash_") ||
+          decoded.includes("vp9") ||
+          decoded.includes("av1") ||
+          decoded.includes("_heaac");
+        if (isDashTrack && !isProgressive) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Abaikan bila gagal mem-parsing URL
+  }
+
+  return false;
+}
+
+function isAudioProxyUrl(rawUrl: string): boolean {
+  return (
+    /[?&](?:sf|format|type)=mp3(?:&|$)/i.test(rawUrl) ||
+    /\.mp3(?:\?|$)/i.test(rawUrl) ||
+    /\.m4a(?:\?|$)/i.test(rawUrl)
+  );
+}
+
+function looksLikeProxyVideoTokenUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const token = parsed.searchParams.get("token") ?? "";
+    if (!token) return false;
+    // Ketiga alignment Base64 dari `.mp4` di dalam token proxy (`dl.tiktokio.com`, `rapidcdn`, dll.)
+    if (token.includes("Lm1wNA") || token.includes("5tcDQ") || token.includes("ubXA0")) {
+      return true;
+    }
+    // Coba decode bagian payload base64 setelah prefix obfuscation (biasanya 8 karakter)
+    for (const offset of [0, 8, 6, 4]) {
+      if (token.length <= offset + 16) continue;
+      const decoded = Buffer.from(token.slice(offset), "base64").toString("latin1");
+      if (decoded.includes(".mp4") || decoded.includes("xpv_progressive") || decoded.includes("/o1/v/t2/")) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function inferIgItemFromUrl(
+  rawUrl: string,
+  explicitType?: string,
+  forceVideoHint: boolean = false,
+): JereXdIgItem | null {
   const clean = rawUrl.trim();
   if (!/^https?:\/\//i.test(clean)) return null;
+  if (isMetaDashOnlyTrackUrl(clean)) return null;
+
   const lowerType = (explicitType ?? "").toLowerCase();
   const isVideo =
+    forceVideoHint ||
     lowerType.includes("video") ||
     lowerType.includes("mp4") ||
     /\.mp4(?:\?|$)/i.test(clean) ||
-    /mime_type=video/i.test(clean);
+    /mime_type=video/i.test(clean) ||
+    looksLikeProxyVideoTokenUrl(clean);
 
   return {
     url: clean,
@@ -72,16 +149,18 @@ function inferGenericMediaFromUrl(
 ): JereXdGenericMediaItem | null {
   const clean = rawUrl.trim();
   if (!/^https?:\/\//i.test(clean)) return null;
+  if (isMetaDashOnlyTrackUrl(clean)) return null;
   const hint = `${hintType ?? ""} ${clean}`.toLowerCase();
 
-  if (hint.includes("audio") || /\.mp3(?:\?|$)/i.test(clean) || /\.m4a(?:\?|$)/i.test(clean)) {
+  if (hint.includes("audio") || isAudioProxyUrl(clean)) {
     return { url: clean, kind: "audio", ext: ".mp3", ...(title ? { title } : {}) };
   }
   if (
     hint.includes("video") ||
     hint.includes("mp4") ||
     /\.mp4(?:\?|$)/i.test(clean) ||
-    /videoplayback|fbcdn\.net.*video/i.test(clean)
+    /videoplayback|fbcdn\.net.*video/i.test(clean) ||
+    looksLikeProxyVideoTokenUrl(clean)
   ) {
     return { url: clean, kind: "video", ext: ".mp4", ...(title ? { title } : {}) };
   }
@@ -455,9 +534,11 @@ export class JereXdKeyPool {
       return { items: [], audioUrl: null, meta: null };
     }
 
+    // 1. Utamakan `/api/downloader/instagram` karena mengembalikan stream `xpv_progressive` (H.264 + AAC utuh bersuara)
+    //    untuk Reels/Video maupun URL gambar untuk postingan Foto.
     try {
       const { json, meta } = await this.requestJson({
-        path: "/api/downloader/savefromins",
+        path: "/api/downloader/instagram",
         method: "POST",
         body: { url },
       });
@@ -466,11 +547,12 @@ export class JereXdKeyPool {
         return { ...parsed, meta };
       }
     } catch (err) {
-      this.logger?.debug({ err: String(err) }, "JereXD savefromins gagal, mencoba /api/downloader/instagram");
+      this.logger?.debug({ err: String(err) }, "JereXD /api/downloader/instagram gagal, mencoba savefromins");
     }
 
+    // 2. Fallback ke `/api/downloader/savefromins` (URL segmen DASH VP9 bisu otomatis disaring oleh isMetaDashOnlyTrackUrl)
     const { json, meta } = await this.requestJson({
-      path: "/api/downloader/instagram",
+      path: "/api/downloader/savefromins",
       method: "POST",
       body: { url },
     });
@@ -623,13 +705,16 @@ export function parseJereXdFacebookPayload(payload: unknown): JereXdGenericMedia
   const data = asRecord(root.result) ?? asRecord(root.data) ?? root;
   const title = typeof data.title === "string" ? data.title.trim() : undefined;
 
+  const isPlayableFbVideoUrl = (val: unknown): val is string =>
+    isHttpUrl(val) && !String(val).includes("facebook.com/") && !isMetaDashOnlyTrackUrl(val);
+
   const chosenUrl =
-    (isHttpUrl(data.video_hd) ? data.video_hd : null) ??
-    (isHttpUrl(data.hd) ? data.hd : null) ??
-    (isHttpUrl(data.video_sd) ? data.video_sd : null) ??
-    (isHttpUrl(data.sd) ? data.sd : null) ??
-    (isHttpUrl(data.download_url) ? data.download_url : null) ??
-    (isHttpUrl(data.url) && !String(data.url).includes("facebook.com/") ? data.url : null);
+    (isPlayableFbVideoUrl(data.video_hd) ? data.video_hd : null) ??
+    (isPlayableFbVideoUrl(data.hd) ? data.hd : null) ??
+    (isPlayableFbVideoUrl(data.video_sd) ? data.video_sd : null) ??
+    (isPlayableFbVideoUrl(data.sd) ? data.sd : null) ??
+    (isPlayableFbVideoUrl(data.download_url) ? data.download_url : null) ??
+    (isPlayableFbVideoUrl(data.url) ? data.url : null);
 
   if (chosenUrl) {
     return [{ url: chosenUrl.trim(), kind: "video", ext: ".mp4", ...(title ? { title } : {}) }];
@@ -777,8 +862,15 @@ export function parseJereXdInstagramPayload(payload: unknown): {
       const entryType = typeof entry.type === "string" ? entry.type.toLowerCase() : "";
       const entryFormat = typeof entry.format === "string" ? entry.format.toLowerCase() : "";
 
-      if (entryType.includes("audio") || entryFormat === "mp3" || entryFormat === "m4a") {
-        if (!audioUrl) audioUrl = entry.url.trim();
+      if (
+        entryType.includes("audio") ||
+        entryFormat === "mp3" ||
+        entryFormat === "m4a" ||
+        isAudioProxyUrl(entry.url)
+      ) {
+        if (!audioUrl && !isMetaDashOnlyTrackUrl(entry.url)) {
+          audioUrl = entry.url.trim();
+        }
         continue;
       }
 
@@ -791,9 +883,21 @@ export function parseJereXdInstagramPayload(payload: unknown): {
   }
 
   if (items.length === 0 && Array.isArray(result.urls)) {
-    for (const rawUrl of result.urls) {
-      if (!isHttpUrl(rawUrl)) continue;
-      const mapped = inferIgItemFromUrl(rawUrl);
+    const validUrls = result.urls.filter(isHttpUrl).map((u) => u.trim());
+    const audioCandidates = validUrls.filter((u) => isAudioProxyUrl(u));
+    const mediaCandidates = validUrls.filter((u) => !isAudioProxyUrl(u));
+
+    if (!audioUrl && audioCandidates[0] && !isMetaDashOnlyTrackUrl(audioCandidates[0])) {
+      audioUrl = audioCandidates[0];
+    }
+
+    const siblingAudioImpliesVideo =
+      audioCandidates.length > 0 &&
+      mediaCandidates.length === 1 &&
+      !/\.(?:jpe?g|png|webp)(?:\?|$)/i.test(mediaCandidates[0] ?? "");
+
+    for (const rawUrl of mediaCandidates) {
+      const mapped = inferIgItemFromUrl(rawUrl, undefined, siblingAudioImpliesVideo);
       if (mapped && !seenUrls.has(mapped.url)) {
         seenUrls.add(mapped.url);
         items.push(mapped);

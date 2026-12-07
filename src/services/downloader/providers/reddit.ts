@@ -249,6 +249,8 @@ export async function downloadRedditMedia(params: {
           [
             "--max-filesize",
             String(params.maxBytes),
+            "-S",
+            "vcodec:h264,acodec:aac,ext:mp4:m4a",
             "--merge-output-format",
             "mp4",
             "-o",
@@ -284,6 +286,8 @@ export async function downloadRedditMedia(params: {
             fs.mkdirSync(dashDir, { recursive: true });
             await runYtDlp(
               [
+                "-S",
+                "vcodec:h264,acodec:aac,ext:mp4:m4a",
                 "-f",
                 "bv*[height<=1080]+ba/b",
                 "--merge-output-format",
@@ -342,6 +346,8 @@ export async function downloadRedditMedia(params: {
       [
         "--max-filesize",
         String(params.maxBytes),
+        "-S",
+        "vcodec:h264,acodec:aac,ext:mp4:m4a",
         "--merge-output-format",
         "mp4",
         "-o",

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -7,6 +8,7 @@ import { createDlCommand } from "../../src/commands/downloader/dl.js";
 import { createMystatsCommand } from "../../src/commands/downloader/mystats.js";
 import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
 import {
+  isMetaDashOnlyTrackUrl,
   JereXdKeyPool,
   parseJereXdAudioTrackPayload,
   parseJereXdFacebookPayload,
@@ -14,6 +16,10 @@ import {
   parseJereXdInstagramPayload,
   parseJereXdTikTokPayload,
 } from "../../src/services/downloader/jerexd-client.js";
+import {
+  normalizeDownloadedFilesForWhatsApp,
+  probeMediaFile,
+} from "../../src/services/downloader/media-normalizer.js";
 import {
   buildInstagramCdnCandidates,
   classifyInstagramPost,
@@ -554,6 +560,123 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
       expect(fs.readFileSync(outputImg).equals(fakePngBytes)).toBe(true);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks Meta DASH VP9 video-only segments, parses proxy token IG reels, and normalizes VP9/WebP/HTML files for WhatsApp", async () => {
+    const dashVp9Url =
+      "https://instagram.fymq1-2.fna.fbcdn.net/o1/v/t2/f2/m367/AQPdIF0g.mp4?efg=eyJ2ZW5jb2RlX3RhZyI6ImlnLXhwdmRzLmNsaXBzLmlnd3d3LUMzLmRhc2hfcjJldmV2cDktcjFnZW4ydnA5X3E5MCJ9";
+    const progressiveH264Url =
+      "https://instagram.fsgn5-7.fna.fbcdn.net/o1/v/t2/f2/m86/AQOIiDNp.mp4?efg=eyJ2ZW5jb2RlX3RhZyI6Inhwdl9wcm9ncmVzc2l2ZS5JTlNUQUdSQU0uQzMuQzMuNzIwLmRhc2hfYmFzZWxpbmVfMV92MSJ9";
+
+    expect(isMetaDashOnlyTrackUrl(dashVp9Url)).toBe(true);
+    expect(isMetaDashOnlyTrackUrl(progressiveH264Url)).toBe(false);
+
+    // savefromins DASH-only payload must yield 0 playable items so IG falls back to progressive H.264+AAC
+    const dashOnlyParsed = parseJereXdInstagramPayload({
+      status: true,
+      result: {
+        urls: [dashVp9Url],
+        media: [{ type: "video", format: "mp4", url: dashVp9Url }],
+      },
+    });
+    expect(dashOnlyParsed.items).toEqual([]);
+
+    // /api/downloader/instagram proxy token URLs: [videoToken, sf=mp3 audioToken]
+    const proxyParsed = parseJereXdInstagramPayload({
+      status: true,
+      result: {
+        urls: [
+          "https://dl.tiktokio.com/download?token=atHsRx0cccHM6Ly9pbnN0YWdyYW0uZmJjZG4ubmV0L28xL3YvdDIvZjIvbTg2L3ZpZDI0Lm1wND9hPTE=",
+          "https://dl.tiktokio.com/download?token=atHsRx0caudio&sf=mp3&s=https%3A%2F%2Fwww.instagram.com%2Freel%2FDc0yLSwT-ez%2F",
+        ],
+      },
+    });
+    expect(proxyParsed.items).toEqual([
+      {
+        url: "https://dl.tiktokio.com/download?token=atHsRx0cccHM6Ly9pbnN0YWdyYW0uZmJjZG4ubmV0L28xL3YvdDIvZjIvbTg2L3ZpZDI0Lm1wND9hPTE=",
+        kind: "video",
+        ext: ".mp4",
+      },
+    ]);
+    expect(proxyParsed.audioUrl).toContain("sf=mp3");
+
+    // End-to-end media-normalizer check: VP9 MP4 -> H.264 MP4, WebP photo -> JPEG, HTML fake MP4 -> dropped
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-norm-"));
+    try {
+      const vp9Mp4 = path.join(tmpDir, "vp9_sample.mp4");
+      execFileSync("ffmpeg", [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=1:size=320x320:rate=15",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=1",
+        "-c:v",
+        "libvpx-vp9",
+        "-b:v",
+        "200k",
+        "-c:a",
+        "libopus",
+        vp9Mp4,
+      ]);
+
+      const webpDisguisedAsJpg = path.join(tmpDir, "ig_photo.jpg");
+      execFileSync("ffmpeg", [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=blue:s=256x256:d=0.1",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "libwebp",
+        "-f",
+        "webp",
+        webpDisguisedAsJpg,
+      ]);
+
+      const htmlDisguisedAsMp4 = path.join(tmpDir, "broken.mp4");
+      fs.writeFileSync(
+        htmlDisguisedAsMp4,
+        "<!DOCTYPE html><html><head><title>403 Forbidden</title></head><body>Access Denied because CDN token expired with extra padding bytes to exceed 128 byte minimum check.</body></html>",
+      );
+
+      const normalized = await normalizeDownloadedFilesForWhatsApp({
+        files: [
+          { filePath: vp9Mp4, kind: "video" },
+          { filePath: webpDisguisedAsJpg, kind: "image" },
+          { filePath: htmlDisguisedAsMp4, kind: "video" },
+        ],
+        jobDir: tmpDir,
+        maxBytes: 50 * 1024 * 1024,
+      });
+
+      expect(normalized.files).toHaveLength(2);
+      expect(normalized.droppedReasons.length).toBeGreaterThanOrEqual(1);
+
+      const videoProbe = await probeMediaFile(normalized.files[0]!.filePath);
+      const vStream = videoProbe?.streams?.find((s) => s.codec_type === "video");
+      const aStream = videoProbe?.streams?.find((s) => s.codec_type === "audio");
+      expect(vStream?.codec_name).toBe("h264");
+      expect(vStream?.pix_fmt).toBe("yuv420p");
+      expect(aStream?.codec_name).toBe("aac");
+
+      const imgProbe = await probeMediaFile(normalized.files[1]!.filePath);
+      expect(imgProbe?.streams?.[0]?.codec_name).toBe("mjpeg");
+      expect(normalized.files[1]!.filePath.endsWith(".jpg")).toBe(true);
+    } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

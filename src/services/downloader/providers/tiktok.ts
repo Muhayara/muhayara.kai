@@ -215,7 +215,14 @@ async function fallbackYtDlpTikTok(params: {
   if (params.mode === "audio") {
     args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
   } else {
-    args.push("-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best", "--merge-output-format", "mp4");
+    args.push(
+      "-S",
+      "vcodec:h264,acodec:aac,ext:mp4:m4a",
+      "-f",
+      "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+      "--merge-output-format",
+      "mp4",
+    );
   }
 
   args.push("--", params.url);

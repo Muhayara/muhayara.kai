@@ -6,6 +6,7 @@ import { FileTooLargeError, streamHttpDownload } from "../url-guard.js";
 import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
 
 const FXTWITTER_API = "https://api.fxtwitter.com";
+const VXTWITTER_API = "https://api.vxtwitter.com";
 const FX_HEADERS = { "User-Agent": "MuhayaraKaiBot/1.0" };
 
 const FxVariantSchema = z.object({
@@ -141,6 +142,41 @@ export async function downloadTwitterMedia(params: {
     params.logger?.warn({ err: String(err), tweetId }, "FixTweet API gagal, mencoba fallback yt-dlp");
   }
 
+  // Fallback 2: VxTwitter JSON API bila FixTweet sedang gangguan
+  try {
+    const vxResp = await fetch(`${VXTWITTER_API}/Twitter/status/${tweetId}`, {
+      headers: FX_HEADERS,
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (vxResp.ok) {
+      const vxJson = (await vxResp.json()) as {
+        media_extended?: ReadonlyArray<{ readonly type?: string; readonly url?: string }>;
+      };
+      const extList = Array.isArray(vxJson?.media_extended) ? vxJson.media_extended : [];
+      const vxFiles: DownloadedMediaFile[] = [];
+      for (const [idx, m] of extList.entries()) {
+        if (typeof m?.url !== "string" || !/^https?:\/\//i.test(m.url)) continue;
+        const mType = (m.type ?? "").toLowerCase();
+        const isVid = mType === "video" || mType === "gif";
+        const dest = path.join(params.jobDir, `x_vx_${tweetId}_${idx + 1}${isVid ? ".mp4" : ".jpg"}`);
+        const ok = await streamHttpDownload({
+          url: m.url,
+          destPath: dest,
+          maxBytes: params.maxBytes,
+          headers: FX_HEADERS,
+        }).catch(() => false);
+        if (ok) {
+          vxFiles.push({ filePath: dest, kind: isVid ? "video" : "image", isGif: mType === "gif" });
+        }
+      }
+      if (vxFiles.length > 0) {
+        return { files: vxFiles, errors };
+      }
+    }
+  } catch {
+    // Lanjut ke fallback yt-dlp
+  }
+
   // Fallback ke yt-dlp bila tersedia
   if (hasSystemBinary("yt-dlp")) {
     try {
@@ -150,6 +186,8 @@ export async function downloadTwitterMedia(params: {
           "--no-playlist",
           "--max-filesize",
           String(params.maxBytes),
+          "-S",
+          "vcodec:h264,acodec:aac,ext:mp4:m4a",
           "--merge-output-format",
           "mp4",
           "-o",

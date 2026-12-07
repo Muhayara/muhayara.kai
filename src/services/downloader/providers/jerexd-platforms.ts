@@ -77,9 +77,16 @@ async function fallbackYtDlpGeneric(params: {
   if (params.audioOnly) {
     args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
   } else if (hasSystemBinary("ffmpeg")) {
-    args.push("-f", "bv*+ba/b", "--merge-output-format", "mp4");
+    args.push(
+      "-S",
+      "vcodec:h264,acodec:aac,ext:mp4:m4a",
+      "-f",
+      "bv*+ba/b",
+      "--merge-output-format",
+      "mp4",
+    );
   } else {
-    args.push("-f", "b");
+    args.push("-S", "vcodec:h264,acodec:aac,ext:mp4", "-f", "b");
   }
 
   args.push("--", params.target);

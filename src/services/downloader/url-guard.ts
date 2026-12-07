@@ -234,6 +234,17 @@ export async function streamHttpDownload(params: {
     throw new Error(`HTTP ${response.status}`);
   }
 
+  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+  if (
+    contentType.startsWith("text/html") ||
+    contentType.startsWith("application/xhtml") ||
+    contentType.startsWith("application/json") ||
+    contentType.startsWith("text/plain")
+  ) {
+    await response.body.cancel().catch(() => {});
+    throw new Error(`Respons bukan berkas media (Content-Type: ${contentType.split(";")[0]})`);
+  }
+
   const contentLength = response.headers.get("content-length");
   if (contentLength && /^\d+$/.test(contentLength)) {
     const declared = Number(contentLength);
