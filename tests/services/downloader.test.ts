@@ -4,7 +4,12 @@ import { createMystatsCommand } from "../../src/commands/downloader/mystats.js";
 import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
 import {
   buildInstagramCdnCandidates,
+  classifyInstagramPost,
+  extractIgMusicTrack,
   parseInstagramPrimaryJson,
+  parseInstagramV1MediaInfo,
+  parseNetscapeInstagramCookies,
+  shortcodeToInstagramMediaId,
 } from "../../src/services/downloader/providers/ig.js";
 import { extractRedditPostItems } from "../../src/services/downloader/providers/reddit.js";
 import { extractFxTwitterMedia } from "../../src/services/downloader/providers/x.js";
@@ -133,6 +138,85 @@ describe("Multi-Platform Downloader Guards & Parsers", () => {
       },
     });
     expect(galleryPost.items[0]?.url).toBe("https://preview.redd.it/img1.jpg?width=1080&auto=webp");
+  });
+
+  it("distinguishes plain Instagram image, image_with_audio (music_metadata), and video_with_audio", () => {
+    // 1. Shortcode -> exact numeric media_id conversion
+    expect(shortcodeToInstagramMediaId("Df2PNMUOzA2")).toBe("4032477393632047158");
+
+    // 2. Plain image post (no music) -> "image"
+    const plainPhoto = parseInstagramV1MediaInfo({
+      items: [
+        {
+          media_type: 1,
+          image_versions2: {
+            candidates: [{ url: "https://scontent.cdninstagram.com/photo.jpg", width: 1080, height: 1080 }],
+          },
+          music_metadata: null,
+        },
+      ],
+    });
+    expect(plainPhoto.classification).toBe("image");
+    expect(plainPhoto.music).toBeNull();
+
+    // 3. Photo post with background music -> "image_with_audio" + exact start/duration window
+    const photoWithMusic = parseInstagramV1MediaInfo({
+      items: [
+        {
+          media_type: 1,
+          image_versions2: {
+            candidates: [{ url: "https://scontent.cdninstagram.com/sun_cat.jpg", width: 1080, height: 1080 }],
+          },
+          music_metadata: {
+            music_info: {
+              music_asset_info: {
+                progressive_download_url: "https://scontent.cdninstagram.com/v/t50/song.m4a",
+                title: "Morning Sun",
+                display_artist: "Cat Choir",
+              },
+              music_consumption_info: {
+                audio_asset_start_time_in_ms: 14_500,
+                overlap_duration_in_ms: 25_000,
+              },
+            },
+          },
+        },
+      ],
+    });
+    expect(photoWithMusic.classification).toBe("image_with_audio");
+    expect(photoWithMusic.music).toEqual({
+      audioUrl: "https://scontent.cdninstagram.com/v/t50/song.m4a",
+      startMs: 14_500,
+      durationMs: 25_000,
+      title: "Morning Sun",
+      artist: "Cat Choir",
+    });
+
+    // 4. Video / Reel post -> "video_with_audio"
+    const videoReel = parseInstagramV1MediaInfo({
+      items: [
+        {
+          media_type: 2,
+          video_versions: [{ url: "https://scontent.cdninstagram.com/reel.mp4" }],
+        },
+      ],
+    });
+    expect(videoReel.classification).toBe("video_with_audio");
+    expect(classifyInstagramPost(videoReel.items, extractIgMusicTrack({ audio_url: "https://a/b.m4a" }))).toBe(
+      "video_with_audio",
+    );
+
+    // 5. Netscape ig_cookies.txt parser (#HttpOnly_ + sessionid + csrftoken)
+    const futureExp = Math.floor(Date.now() / 1000) + 86_400;
+    const cookieParsed = parseNetscapeInstagramCookies(
+      [
+        "# Netscape HTTP Cookie File",
+        `#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t${futureExp}\tsessionid\t12345%3Aabc%3A2`,
+        `.instagram.com\tTRUE\t/\tTRUE\t${futureExp}\tcsrftoken\tcsrf_tok_99`,
+      ].join("\n"),
+    );
+    expect(cookieParsed?.hasSession).toBe(true);
+    expect(cookieParsed?.csrfToken).toBe("csrf_tok_99");
   });
 });
 
