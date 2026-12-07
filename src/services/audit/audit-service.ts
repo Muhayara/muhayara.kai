@@ -20,6 +20,7 @@ export type AuditAction =
   | "DOWNLOAD"
   | "STICKER"
   | "SOUND_STICKER"
+  | "VIEW_ONCE"
   | "AI_QUERY"
   | "AI_MODEL"
   | "CLEANUP"
@@ -167,8 +168,15 @@ export function resolveAuditFilterPreset(
     case "sticker":
     case "media":
       return {
-        label: "Sticker & Sound Sticker",
-        filter: { actions: ["STICKER", "SOUND_STICKER"] },
+        label: "Sticker, Sound Sticker & View-Once",
+        filter: { actions: ["STICKER", "SOUND_STICKER", "VIEW_ONCE"] },
+      };
+    case "vo":
+    case "rvo":
+    case "viewonce":
+      return {
+        label: "Pembuka View-Once",
+        filter: { actions: ["VIEW_ONCE"] },
       };
     case "admin":
     case "owner":

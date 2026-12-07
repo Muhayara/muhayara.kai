@@ -1,5 +1,10 @@
 import type { BotDatabase } from "../services/db/store.js";
 import {
+  extractViewOnceMedia,
+  resolveQuotedViewOnceMedia,
+  type ViewOnceCache,
+} from "../services/media/view-once.js";
+import {
   isGroupJid,
   isLidJid,
   isPnJid,
@@ -179,6 +184,7 @@ export interface NormalizeMessageParams {
   readonly ownerNumbers: readonly string[];
   readonly ownerLids?: ReadonlySet<string>;
   readonly store: BotDatabase;
+  readonly viewOnceCache?: ViewOnceCache;
   readonly lidToPnLookup?: (lid: string) => string | null | undefined;
   readonly responder: MessageResponder;
 }
@@ -197,6 +203,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
 
   const { text, contextInfo } = extractTextFromMessage(unwrapped);
   const inboundMedia = extractMediaFromMessage(unwrapped);
+  const directViewOnce = extractViewOnceMedia(params.msg.message);
 
   // Collect candidate identifiers for sender (supporting Baileys v7 alt fields + LID mappings)
   const rawPrimary = isGroup ? key?.participant : key?.remoteJid;
@@ -236,11 +243,18 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     .map((jid) => normalizeUserJid(jid) ?? jid);
 
   let quoted: QuotedContext | null = null;
-  const rawQuoted = unwrapMessageObject(asRecord(contextInfo?.quotedMessage));
-  if (rawQuoted) {
+  const rawQuotedOriginal = asRecord(contextInfo?.quotedMessage);
+  const rawQuoted = unwrapMessageObject(rawQuotedOriginal);
+  const stanzaId = typeof contextInfo?.stanzaId === "string" ? contextInfo.stanzaId : null;
+  const quotedViewOnce = resolveQuotedViewOnceMedia({
+    rawQuotedMessage: rawQuotedOriginal,
+    stanzaId,
+    cache: params.viewOnceCache,
+  });
+
+  if (rawQuoted || quotedViewOnce) {
     const quotedExtracted = extractTextFromMessage(rawQuoted);
     let quotedMedia = extractMediaFromMessage(rawQuoted);
-    const stanzaId = typeof contextInfo?.stanzaId === "string" ? contextInfo.stanzaId : null;
     if (stanzaId && quotedMedia?.kind === "sticker" && !quotedMedia.pairedAudioMessage) {
       const cachedSent = unwrapMessageObject(
         asRecord(params.responder.getCachedSentMessage?.(stanzaId)),
@@ -260,8 +274,9 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
       stanzaId,
       senderId: qParticipant,
       text: quotedExtracted.text,
-      rawMessage: rawQuoted,
+      rawMessage: rawQuoted ?? {},
       media: quotedMedia,
+      viewOnceMedia: quotedViewOnce,
     };
   }
 
@@ -280,6 +295,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     isWhitelisted,
     text: text.trim(),
     media: inboundMedia,
+    viewOnceMedia: directViewOnce,
     quoted,
     mentions,
     reply: (replyText: string) => params.responder.reply(chatId, replyText, params.msg),
@@ -287,6 +303,10 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     sendMedia: (media) =>
       params.responder.sendMedia
         ? params.responder.sendMedia(chatId, media, params.msg)
+        : Promise.resolve(undefined),
+    sendMediaTo: (targetChatId, media) =>
+      params.responder.sendMedia
+        ? params.responder.sendMedia(targetChatId, media)
         : Promise.resolve(undefined),
     downloadMedia: (target, maxBytes) => {
       if (!params.responder.downloadMedia) {

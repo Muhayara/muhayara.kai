@@ -26,6 +26,7 @@ import { createHealthCommand } from "./commands/owner/health.js";
 import { createLogExportCommand } from "./commands/owner/logexport.js";
 import { createLogsCommand } from "./commands/owner/logs.js";
 import { createWhitelistCommand } from "./commands/owner/whitelist.js";
+import { createViewOnceCommand } from "./commands/media/rvo.js";
 import { createSoundStickerCommand } from "./commands/media/soundsticker.js";
 import { createStickerCommand } from "./commands/media/sticker.js";
 import { createToImgCommand } from "./commands/media/toimg.js";
@@ -43,6 +44,7 @@ import { DownloaderService } from "./services/downloader/downloader-service.js";
 import { HealthService } from "./services/health/health-service.js";
 import { ensureSoundStickerProtoPatched } from "./services/media/audio-sticker-proto.js";
 import { StickerService } from "./services/media/sticker-service.js";
+import { ViewOnceCache } from "./services/media/view-once.js";
 import { toPnJid } from "./utils/jid.js";
 import { createLogger } from "./utils/logger.js";
 
@@ -87,6 +89,7 @@ async function main(): Promise<void> {
   });
 
   const authProvider = new MultiFileAuthProvider(env.authDir, logger);
+  const viewOnceCache = new ViewOnceCache();
   const connection = new ConnectionManager(
     {
       env,
@@ -96,6 +99,7 @@ async function main(): Promise<void> {
       router,
       logger,
       audit,
+      viewOnceCache,
     },
     (getSocket) => new Sender(getSocket, intake, logger, tmpRoot),
   );
@@ -159,10 +163,17 @@ async function main(): Promise<void> {
   registry.register(createRedditCommand(downloader));
   registry.register(createMystatsCommand(store));
 
-  // 3. Sticker Maker & WhatsApp Beta Sound Sticker Commands
+  // 3. Sticker Maker, WhatsApp Beta Sound Sticker & View-Once Commands
   registry.register(createStickerCommand(stickerService, defaultPrefix));
   registry.register(createToImgCommand(stickerService, defaultPrefix));
   registry.register(createSoundStickerCommand(stickerService, env.enableSoundSticker, defaultPrefix));
+  registry.register(
+    createViewOnceCommand({
+      audit,
+      primaryOwnerJid,
+      defaultPrefix,
+    }),
+  );
 
   // 4. AI Assistant & Vision Commands (Gemini Interactions API)
   registry.register(createAiCommand(aiService, defaultPrefix));

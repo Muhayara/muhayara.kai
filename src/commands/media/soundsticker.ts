@@ -1,25 +1,17 @@
 import fs from "node:fs";
 import { LRUCache } from "lru-cache";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
-import type { StickerService } from "../../services/media/sticker-service.js";
-import type { StickerExifMetadata } from "../../services/media/webp-exif.js";
+import {
+  parseStickerCommandOptions,
+  type StickerCropMode,
+  type StickerService,
+} from "../../services/media/sticker-service.js";
 
 interface PendingSoundDraft {
   readonly storedKind: "visual" | "audio";
   readonly visualKind?: "sticker" | "image" | "video";
+  readonly cropMode?: StickerCropMode;
   readonly filePath: string;
-}
-
-function parseOptionalMeta(rawArgs: string, fallback: StickerExifMetadata): StickerExifMetadata {
-  const cleaned = rawArgs.trim();
-  if (!cleaned || cleaned.toLowerCase() === "batal" || cleaned.toLowerCase() === "cancel") {
-    return fallback;
-  }
-  const parts = cleaned.split("|").map((p) => p.trim());
-  return {
-    packName: (parts[0] || fallback.packName).slice(0, 48),
-    publisher: (parts[1] ?? fallback.publisher).slice(0, 48),
-  };
 }
 
 function isAudioLike(m?: InboundMediaDescriptor | null): m is InboundMediaDescriptor {
@@ -63,8 +55,9 @@ export function createSoundStickerCommand(
     name: "ssound",
     aliases: ["stikersound", "sa", "stickersound"],
     category: "media",
-    description: "Buat Stiker Bersuara (WhatsApp Beta Sound Sticker) dari video atau gabungan stiker + audio/VN.",
-    usage: "ssound [Nama Pack | Author]",
+    description:
+      "Buat Stiker Bersuara 1:1 (otomatis crop tengah, mendukung mode full/atas/bawah) dari video atau stiker + audio/VN.",
+    usage: "ssound [full|atas|bawah] [Nama Pack | Author]",
     permission: "whitelist",
     cooldownMs: 3_500,
     async run(ctx, args, rawArgs) {
@@ -93,7 +86,10 @@ export function createSoundStickerCommand(
 
       const direct = ctx.media ?? null;
       const quoted = ctx.quoted?.media ?? null;
-      const packMeta = parseOptionalMeta(rawArgs, stickerService.defaultPackMeta);
+      const { cropMode, packMeta } = parseStickerCommandOptions(
+        rawArgs,
+        stickerService.defaultPackMeta,
+      );
 
       // Jalur 1 (1 Langkah): User mengirim Gambar/Video sambil me-reply Audio/VN (atau sebaliknya)
       if (isVisualLike(direct) && isAudioLike(quoted)) {
@@ -110,6 +106,7 @@ export function createSoundStickerCommand(
             visualKind: toVisualKind(direct),
             audioInputPath: dlAud.filePath,
             packMeta,
+            cropMode,
           });
           try {
             await ctx.sendSoundSticker({
@@ -144,12 +141,15 @@ export function createSoundStickerCommand(
           const dlAud = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
 
           try {
+            const effectiveCrop =
+              rawArgs.trim().length > 0 ? cropMode : (existingDraft.cropMode ?? "center");
             const built = await stickerService.createSoundStickerFromPair({
               actorId: ctx.senderId,
               visualPath: existingDraft.filePath,
               visualKind: existingDraft.visualKind ?? "sticker",
               audioInputPath: dlAud.filePath,
               packMeta,
+              cropMode: effectiveCrop,
             });
             try {
               await ctx.sendSoundSticker({
@@ -185,6 +185,7 @@ export function createSoundStickerCommand(
               visualKind: toVisualKind(pickedMedia),
               audioInputPath: existingDraft.filePath,
               packMeta,
+              cropMode,
             });
             try {
               await ctx.sendSoundSticker({
@@ -221,6 +222,7 @@ export function createSoundStickerCommand(
             actorId: ctx.senderId,
             videoPath: dlVid.filePath,
             packMeta,
+            cropMode,
           });
           try {
             await ctx.sendSoundSticker({
@@ -251,6 +253,7 @@ export function createSoundStickerCommand(
         draftByUser.set(ctx.senderId, {
           storedKind: "visual",
           visualKind: toVisualKind(pickedMedia),
+          cropMode,
           filePath: dlVis.filePath,
         });
 
@@ -286,11 +289,12 @@ export function createSoundStickerCommand(
 
       await ctx.reply(
         [
-          "🔊 *WhatsApp Beta Sound Sticker*",
+          "🔊 *WhatsApp Beta Sound Sticker (Auto Crop 1:1 Tengah)*",
           "Pilih salah satu cara paling mudah berikut:",
-          `1️⃣ *Dari Video Bersuara (1 langkah):* Kirim/reply video pendek dengan \`${defaultPrefix}ssound\``,
+          `1️⃣ *Dari Video Bersuara (1 langkah):* Kirim/reply video (9:16 / 16:9 otomatis di-crop 1:1 tengah) dengan \`${defaultPrefix}ssound\``,
           `2️⃣ *Gambar + VN sekaligus (1 langkah):* Reply sebuah Audio/VN sambil mengirim foto ber-caption \`${defaultPrefix}ssound\``,
-          `3️⃣ *Stiker + Audio terpisah (2 langkah):* Reply stiker dengan \`${defaultPrefix}ssound\`, lalu reply audio/VN dengan \`${defaultPrefix}ssound\``,
+          `3️⃣ *Stiker + Audio terpisah (2 langkah):* Reply stiker/foto dengan \`${defaultPrefix}ssound\`, lalu reply audio/VN dengan \`${defaultPrefix}ssound\``,
+          `💡 _Tambahkan \`full\`, \`atas\`, atau \`bawah\` jika ingin ubah posisi crop (contoh: \`${defaultPrefix}ssound full\`)._`,
         ].join("\n"),
       );
     },

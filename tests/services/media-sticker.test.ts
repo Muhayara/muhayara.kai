@@ -1,5 +1,10 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { proto } from "@whiskeysockets/baileys";
 import { describe, expect, it } from "vitest";
+import { parseEnv } from "../../src/config/env.js";
+import { createViewOnceCommand } from "../../src/commands/media/rvo.js";
 import { createToImgCommand } from "../../src/commands/media/toimg.js";
 import { normalizeInboundMessage } from "../../src/core/normalizer.js";
 import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
@@ -10,10 +15,18 @@ import {
   type StickerMessageWithAudio,
 } from "../../src/services/media/audio-sticker-proto.js";
 import {
+  buildStickerVideoFilter,
   MAX_SOUND_DURATION_SEC,
+  parseStickerCommandOptions,
+  StickerService,
   type ConvertedStickerOutput,
   type StickerReverseMode,
 } from "../../src/services/media/sticker-service.js";
+import {
+  extractViewOnceMedia,
+  ViewOnceCache,
+} from "../../src/services/media/view-once.js";
+import { createLogger } from "../../src/utils/logger.js";
 import {
   assembleWebpChunks,
   compositeRgbaFrameOntoCanvas,
@@ -366,5 +379,204 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
       mimetype: "audio/mpeg",
       fileName: "sticker_sound.mp3",
     });
+  });
+});
+
+describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture", () => {
+  it("defaults .s and .ssound to 1:1 center crop while supporting full/atas/bawah and custom pack names", () => {
+    const def = { packName: "Muhayara.Kai", publisher: "Kai" };
+
+    expect(parseStickerCommandOptions("", def)).toEqual({
+      cropMode: "center",
+      packMeta: def,
+    });
+    expect(parseStickerCommandOptions("full", def)).toEqual({
+      cropMode: "full",
+      packMeta: def,
+    });
+    expect(parseStickerCommandOptions("atas MyPack | AuthorX", def)).toEqual({
+      cropMode: "top",
+      packMeta: { packName: "MyPack", publisher: "AuthorX" },
+    });
+    expect(parseStickerCommandOptions("bawah", def)).toEqual({
+      cropMode: "bottom",
+      packMeta: def,
+    });
+    expect(parseStickerCommandOptions("Custom Pack | Kai", def)).toEqual({
+      cropMode: "center",
+      packMeta: { packName: "Custom Pack", publisher: "Kai" },
+    });
+
+    const centerVf = buildStickerVideoFilter("center", 15);
+    expect(centerVf).toContain("fps=15");
+    expect(centerVf).toContain("crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':'(ih-min(iw,ih))/2'");
+    expect(centerVf).toContain("scale=512:512");
+
+    const fullVf = buildStickerVideoFilter("full", 12);
+    expect(fullVf).toContain("force_original_aspect_ratio=decrease");
+    expect(fullVf).toContain("pad=512:512");
+  });
+
+  it("converts real 9:16 docs/video-9-16.mp4 into a 512x512 1:1 center-cropped animated sound sticker < 490 KB", async () => {
+    const sampleVideo = path.resolve("/home/kai/projek/wa-bot/docs/video-9-16.mp4");
+    if (!fs.existsSync(sampleVideo)) return;
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-crop916-"));
+    try {
+      const env = parseEnv({
+        OWNER_NUMBERS: "6281234567890",
+        DB_PATH: path.join(tmpDir, "bot.db"),
+      });
+      const service = new StickerService(env, createLogger("silent"));
+      const soundSticker = await service.createSoundStickerFromVideo({
+        actorId: "6281234567890@s.whatsapp.net",
+        videoPath: sampleVideo,
+      });
+
+      try {
+        const webpBuf = fs.readFileSync(soundSticker.stickerFilePath);
+        expect(webpBuf.length).toBeLessThanOrEqual(490 * 1024);
+        expect(isAnimatedWebp(webpBuf)).toBe(true);
+
+        const extracted = extractAnimatedWebpFrames(webpBuf);
+        expect(extracted.canvasWidth).toBe(512);
+        expect(extracted.canvasHeight).toBe(512);
+        expect(extracted.frames.length).toBeGreaterThan(10);
+        expect(fs.statSync(soundSticker.audioFilePath).size).toBeGreaterThan(1_000);
+      } finally {
+        soundSticker.cleanup();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles all 3 Baileys v7 View-Once formats, recovers stripped mediaKey from ViewOnceCache, and delivers .rvo / .rvo dm", async () => {
+    // Format 1: viewOnceMessageV2 wrapper
+    const wrappedVo = extractViewOnceMedia({
+      ephemeralMessage: {
+        message: {
+          viewOnceMessageV2: {
+            message: {
+              imageMessage: {
+                url: "https://mmg.whatsapp.net/vo1.enc",
+                directPath: "/v/vo1.enc",
+                mediaKey: new Uint8Array(32).fill(3),
+                mimetype: "image/jpeg",
+                caption: "Rahasia 1x lihat",
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(wrappedVo?.kind).toBe("image");
+    expect(wrappedVo?.hasDownloadKeys).toBe(true);
+    expect(wrappedVo?.caption).toBe("Rahasia 1x lihat");
+
+    // Format 2: direct viewOnce: true flag without wrapper
+    const directFlagVo = extractViewOnceMedia({
+      videoMessage: {
+        viewOnce: true,
+        url: "https://mmg.whatsapp.net/vo2.enc",
+        directPath: "/v/vo2.enc",
+        mediaKey: new Uint8Array(32).fill(5),
+        mimetype: "video/mp4",
+        seconds: 6,
+      },
+    });
+    expect(directFlagVo?.kind).toBe("video");
+    expect(directFlagVo?.hasDownloadKeys).toBe(true);
+
+    // Format 3: stripped mediaKey/directPath in quote recovered via ViewOnceCache
+    const voCache = new ViewOnceCache();
+    expect(
+      voCache.remember("VO_MSG_99", {
+        viewOnceMessageV2: {
+          message: {
+            imageMessage: {
+              url: "https://mmg.whatsapp.net/vo99.enc",
+              directPath: "/v/vo99.enc",
+              mediaKey: new Uint8Array(32).fill(8),
+              mimetype: "image/jpeg",
+              caption: "Pulih dari cache",
+            },
+          },
+        },
+      }),
+    ).toBe(true);
+
+    const db = new BotDatabase(":memory:");
+    const tmpFile = path.join(os.tmpdir(), `wabot-vo-${Date.now()}.jpg`);
+    fs.writeFileSync(tmpFile, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+    const sentToChat: OutboundMediaPayload[] = [];
+    const sentToTarget: Array<{ chatId: string; media: OutboundMediaPayload }> = [];
+
+    try {
+      const ctx = normalizeInboundMessage({
+        msg: {
+          key: { id: "CMD_RVO_1", remoteJid: "628555666777@s.whatsapp.net", fromMe: true },
+          message: {
+            extendedTextMessage: {
+              text: ".rvo dm",
+              contextInfo: {
+                stanzaId: "VO_MSG_99",
+                participant: "628555666777@s.whatsapp.net",
+                // Stripped quote payload from WA mobile client (no mediaKey, no url, no directPath!)
+                quotedMessage: {
+                  imageMessage: {
+                    viewOnce: true,
+                    mimetype: "image/jpeg",
+                  },
+                },
+              },
+            },
+          },
+        },
+        ownerNumbers: ["6281234567890"],
+        store: db,
+        viewOnceCache: voCache,
+        responder: {
+          reply: async () => "r1",
+          react: async () => {},
+          downloadMedia: async () => ({
+            filePath: tmpFile,
+            cleanup: () => fs.rmSync(tmpFile, { force: true }),
+          }),
+          sendMedia: async (targetChatId, media) => {
+            if (targetChatId === "628555666777@s.whatsapp.net") {
+              sentToChat.push(media);
+            } else {
+              sentToTarget.push({ chatId: targetChatId, media });
+            }
+            return "sent_vo";
+          },
+        },
+      });
+
+      expect(ctx?.quoted?.viewOnceMedia?.hasDownloadKeys).toBe(true);
+      expect(ctx?.quoted?.viewOnceMedia?.recoveredFromCache).toBe(true);
+      expect(ctx?.quoted?.viewOnceMedia?.caption).toBe("Pulih dari cache");
+
+      const rvoCmd = createViewOnceCommand({
+        primaryOwnerJid: "6281234567890@s.whatsapp.net",
+        defaultPrefix: ".",
+      });
+      await rvoCmd.run(ctx!, ["dm"], "dm");
+
+      expect(sentToChat).toHaveLength(0);
+      expect(sentToTarget).toHaveLength(1);
+      expect(sentToTarget[0]).toMatchObject({
+        chatId: "6281234567890@s.whatsapp.net",
+        media: {
+          kind: "image",
+          caption: "Pulih dari cache",
+        },
+      });
+    } finally {
+      db.close();
+      fs.rmSync(tmpFile, { force: true });
+    }
   });
 });

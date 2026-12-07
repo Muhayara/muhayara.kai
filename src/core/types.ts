@@ -1,3 +1,5 @@
+import type { ViewOnceMediaDescriptor } from "../services/media/view-once.js";
+
 export type Permission = "everyone" | "whitelist" | "owner";
 export type Category = "general" | "owner" | "tools" | "ai" | "media" | "downloader" | "group";
 
@@ -41,6 +43,7 @@ export interface QuotedContext {
   readonly text: string;
   readonly rawMessage: Record<string, unknown>;
   readonly media?: InboundMediaDescriptor | null;
+  readonly viewOnceMedia?: ViewOnceMediaDescriptor | null;
 }
 
 export type OutboundMediaPayload =
@@ -125,11 +128,13 @@ export interface BotContext {
   readonly isWhitelisted: boolean;
   readonly text: string;
   readonly media?: InboundMediaDescriptor | null;
+  readonly viewOnceMedia?: ViewOnceMediaDescriptor | null;
   readonly quoted: QuotedContext | null;
   readonly mentions: readonly string[];
   reply(text: string): Promise<string | undefined>;
   react(emoji: string): Promise<void>;
   sendMedia(media: OutboundMediaPayload): Promise<string | undefined>;
+  sendMediaTo?(targetChatId: string, media: OutboundMediaPayload): Promise<string | undefined>;
   downloadMedia?(
     target: InboundMediaDescriptor,
     maxBytes?: number,

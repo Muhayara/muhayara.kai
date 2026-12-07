@@ -25,12 +25,16 @@
 - `.health clean` membersihkan file temp gantung (`> 30 menit`) secara aman.
 
 ### 5. Sticker Maker & WhatsApp Beta Sound Sticker (`src/services/media/` & `src/commands/media/`)
-- `.s` / `.sticker`: foto, GIF, atau video pendek (maks. `8 detik`) → stiker WebP 512×512 (`<= 100 KB` statis / `<= 500 KB` animasi) dengan injeksi metadata RIFF EXIF (`STICKER_PACK_NAME` & `STICKER_AUTHOR` atau kustom `Pack | Author`).
+- `.s` / `.sticker`: foto, GIF, atau video pendek (maks. `8 detik`) → stiker WebP 512×512 (`<= 100 KB` statis / `<= 500 KB` animasi) dengan **Auto Crop 1:1 Tengah (`center`)** sebagai default untuk media `9:16` / `16:9` (sesuai `docs/rencana-panduan-bot-crop-stiker-wa.md` & `docs/video-9-16.mp4`), mendukung mode opsional `full` (utuh + padding), `atas`, dan `bawah`, serta injeksi metadata RIFF EXIF.
 - `.toimg` (alias `.topng`, `.togif`, `.tovid`, `.tomp3`):
   - Stiker statis → Gambar **PNG**.
   - Stiker animasi tanpa suara → **GIF WhatsApp** (`gifPlayback: true`, full `ANMF` RGBA delta canvas compositor).
   - Stiker bersuara (*Sound Sticker*) → **Video MP4 ringan bersuara**, atau **file `.mp3`** dengan `.toimg mp3` / `.tomp3`.
-- `.ssound` / `.stikersound` / `.sa`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`9.9 detik`** (`MAX_SOUND_DURATION_SEC = 9.9`), encode WebP + Opus paralel, dan stanza `relayMessage` bertipe `<message type="media">` + `<enc mediatype="sticker">` tanpa retry delay.
+- `.ssound` / `.stikersound` / `.sa`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`9.9 detik`** (`MAX_SOUND_DURATION_SEC = 9.9`) dengan **Auto Crop 1:1 Tengah** (plus opsi `full`/`atas`/`bawah`), encode WebP + Opus paralel, dan stanza `relayMessage` bertipe `<message type="media">` + `<enc mediatype="sticker">` tanpa retry delay.
+
+### 8. Pembuka & Pengunduh Media View-Once / 1x Lihat (`src/services/media/view-once.ts` & `src/commands/media/rvo.ts`)
+- Mendukung 3 variasi protobuf View-Once Baileys v7 (`viewOnceMessage` / `viewOnceMessageV2` / `viewOnceMessageV2Extension`, flag langsung `viewOnce: true`, serta pemulihan `mediaKey` & `directPath` otomatis dari `ViewOnceCache` RAM `LRUCache` TTL 60 menit saat quote klien WA memotong kunci dekripsi).
+- Command `.rvo` (alias `.vo`, `.viewonce`, `.buka`) untuk kirim di ruang chat, serta `.rvo dm` untuk mengirim diam-diam ke chat pribadi (DM) lengkap dengan pencatatan AAA Audit Log (`VIEW_ONCE`).
 
 ### 6. AI Assistant & Vision Terbaru + Optimasi IPv4 Keep-Alive (`src/services/ai/` & `src/commands/ai/`)
 - Menggunakan `@google/genai` (`^3.5.0`) **Interactions API (`v1`)** dengan custom **IPv4 Keep-Alive HTTP Fetch** (`ipv4-fetch.ts`) + `dns.setDefaultResultOrder("ipv4first")` agar bebas dari delay IPv6 blackhole di Linux.
@@ -44,30 +48,7 @@
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)
 
-### A. Rencana Pembuka & Pengunduh Foto / Video View-Once (`1x Lihat`)
-Tujuan: Membuka dan mengunduh ulang media **View-Once (1x Lihat)** di WhatsApp menjadi foto/video/audio normal yang bisa dilihat berkali-kali dan disimpan ke galeri.
-
-1. **Arsitektur & Penanganan Jebakan Protokol Baileys v7:**
-   - **Deteksi 3 Format Protobuf View-Once WA:**
-     1. Wrapper klasik & V2: `viewOnceMessage`, `viewOnceMessageV2`, dan `viewOnceMessageV2Extension` (VN/Audio 1x lihat).
-     2. Format langsung WA terbaru di `quotedMessage`: `imageMessage`, `videoMessage`, atau `audioMessage` dengan properti `viewOnce === true`.
-     3. **Antisipasi *Stripped MediaKey* pada Quote WA Terbaru:** Banyak versi WhatsApp Android/iOS sengaja menghapus `mediaKey` dan `directPath` di dalam `contextInfo.quotedMessage` saat pesan View-Once sudah dibuka atau ketika di-*reply*.
-        - **Solusi Hemat RAM & 0 Disk Idle:** Saat pesan masuk melewati `ConnectionManager` (`messages.upsert`), jika terdeteksi mengandung pesan View-Once, simpan objek metadata protobuf-nya saja ke `LRUCache<msgId, proto.IMessage>` di memori (maks. `500` entri, TTL `60 menit`, hanya ~0.5 KB/pesan di RAM, **tanpa** download file sebelum diminta). Saat command dijalankan dengan me-*reply* pesan View-Once tersebut, bot mencocokkan `contextInfo.stanzaId` ke cache untuk memulihkan `mediaKey` & `directPath` utuh.
-2. **Desain Command (`1 Command = 1 File` → `src/commands/media/rvo.ts`):**
-   - **Nama Command & Alias:** `.rvo` (alias: `.vo`, `.viewonce`, `.buka`).
-   - **Cara Pakai:**
-     - *Reply* pesan Foto/Video/VN 1x lihat dengan `.rvo` (atau `.buka`) → bot mengunduh stream terenkripsi ke `data/tmp/`, mengirimkannya kembali sebagai Foto / Video / Audio normal beserta *caption* aslinya, lalu menghapus file temp di blok `finally`.
-     - **Mode Kirim ke Chat Pribadi (`.rvo p` / `.rvo dm`):** Mengirim hasil media langsung ke DM pribadi peminta/Owner (sangat berguna saat kelak dipakai di grup pada Slice 2 agar tidak terlihat anggota grup lain).
-3. **Keamanan, Batas Ukuran & Audit AAA:**
-   - Batas unduhan masuk: maks. `35 MB` (streaming ke disk, aman untuk RAM Android ARM64).
-   - Dicatat di `audit_logs` dengan `action: "VIEW_ONCE"` (hanya mencatat jenis media `image`/`video`/`audio` & ukuran byte tanpa menyimpan konten sensitif).
-4. **Keputusan yang Perlu Dikonfirmasi User Sebelum Dieksekusi:**
-   - **Hak Akses `.rvo` / `.buka`:** Dikunci **khusus Owner saja** (`permission: "owner"`), atau boleh dipakai **User Whitelist** juga (`permission: "whitelist"`)?
-   - **Nama Trigger Favorit:** Apakah setuju utama `.rvo` dengan alias `.vo` dan `.buka`?
-
----
-
-### B. Rencana Slice 2 — Dukungan Grup Whitelist & Perintah `.add <nama grup>`
+### Slice 2 — Dukungan Grup Whitelist & Perintah `.add <nama grup>`
 Tujuan: Membuka akses bot secara selektif hanya ke grup WhatsApp yang diizinkan Owner, menggunakan perintah `.add` yang sama secara cerdas.
 
 1. **Skema Database (`BotDatabase` — `src/services/db/store.ts`):**

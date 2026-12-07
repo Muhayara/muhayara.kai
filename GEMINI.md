@@ -8,7 +8,13 @@ description: Aturan kerja utama, arsitektur, keamanan anti-ban, dan alur Git unt
 - **Bahasa:** Selalu gunakan **Bahasa Indonesia** yang ringkas, teknis, dan langsung ke inti.
 - **Wajib Keterangan Commit di Setiap Perubahan:** Setiap kali melakukan perubahan atau penambahan file kode/konfigurasi, **wajib selalu sertakan saran pesan `git commit`** (format Conventional Commits beserta perintah `git status` / `git add` yang aman) di akhir respons.
 - **Catatan Rencana (`tasks/notes.md`):** Simpan ide fitur yang ditunda (*deferred*) atau rencana fitur tahap berikutnya di `tasks/notes.md` sebelum dieksekusi ke kode.
-- **Verifikasi Sebelum Klaim Selesai:** Selalu pastikan `pnpm typecheck`, `pnpm test`, dan `pnpm build` lulus tanpa error.
+- **Wajib Verifikasi Otomatis di Setiap Perubahan Kode:** Setelah setiap perbaikan, refactor, atau penambahan fitur, **WAJIB menjalankan seluruh rangkaian pemeriksaan berikut hingga 0 error** sebelum menyatakan selesai atau memberi saran commit (dan cantumkan hasil verifikasinya secara jujur di respons):
+  1. `pnpm install` *(hanya bila `package.json` berubah)*
+  2. `pnpm typecheck` (`tsc --noEmit` — pastikan 0 error tipe TypeScript)
+  3. `pnpm test` (`vitest run` — pastikan seluruh test suite lulus tanpa gagal/skip)
+  4. `pnpm build` (`tsc -p tsconfig.build.json` — pastikan hasil kompilasi `dist/` mutakhir)
+  5. `git status` *(pastikan tidak ada file sensitif seperti `.env` atau `data/` yang ikut ter-stage)*
+  - **Catatan:** Jika lingkungan terminal agen terblokir atau tidak bisa mengeksekusi perintah shell, wajib jelaskan secara transparan dan berikan perintah lengkap `pnpm typecheck && pnpm test && pnpm build` agar dijalankan user sebelum commit/restart bot.
 
 ## 2. Arsitektur & Konvensi Kode Inti
 - **1 Command = 1 File:** Setiap perintah wajib berada di file terpisah di bawah `src/commands/<kategori>/<nama>.ts` dan didaftarkan lewat `CommandRegistry` di `src/index.ts`.

@@ -1,18 +1,8 @@
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
-import type { StickerService } from "../../services/media/sticker-service.js";
-import type { StickerExifMetadata } from "../../services/media/webp-exif.js";
-
-function parseCustomPackMeta(
-  rawArgs: string,
-  fallback: StickerExifMetadata,
-): StickerExifMetadata {
-  const cleaned = rawArgs.trim();
-  if (!cleaned) return fallback;
-  const parts = cleaned.split("|").map((p) => p.trim());
-  const packName = (parts[0] || fallback.packName).slice(0, 48);
-  const publisher = (parts[1] ?? fallback.publisher).slice(0, 48);
-  return { packName, publisher };
-}
+import {
+  parseStickerCommandOptions,
+  type StickerService,
+} from "../../services/media/sticker-service.js";
 
 function pickStickerSourceMedia(
   direct?: InboundMediaDescriptor | null,
@@ -41,8 +31,9 @@ export function createStickerCommand(
     name: "s",
     aliases: ["sticker", "stiker"],
     category: "media",
-    description: "Ubah foto, GIF, atau video pendek menjadi stiker WhatsApp (statis/animasi).",
-    usage: "s [Nama Pack | Author]",
+    description:
+      "Ubah foto, GIF, atau video menjadi stiker WhatsApp 1:1 (otomatis crop tengah, mendukung mode full/atas/bawah).",
+    usage: "s [full|atas|bawah] [Nama Pack | Author]",
     permission: "whitelist",
     cooldownMs: 2_500,
     async run(ctx, _args, rawArgs) {
@@ -50,9 +41,10 @@ export function createStickerCommand(
       if (!target) {
         await ctx.reply(
           [
-            "🎨 *Sticker Maker*",
-            `• Kirim foto/GIF/video pendek dengan caption \`${defaultPrefix}s\``,
-            `• Atau *reply* foto/video dengan \`${defaultPrefix}s\``,
+            "🎨 *Sticker Maker (Auto Crop 1:1 Tengah)*",
+            `• Kirim/reply foto atau video (9:16 / 16:9 otomatis di-crop 1:1 tengah): \`${defaultPrefix}s\``,
+            `• Mode tanpa crop (utuh + padding): \`${defaultPrefix}s full\``,
+            `• Mode crop bagian atas/bawah: \`${defaultPrefix}s atas\` atau \`${defaultPrefix}s bawah\``,
             `• Kustom nama pack: \`${defaultPrefix}s Pack Keren | Kai\``,
           ].join("\n"),
         );
@@ -68,7 +60,10 @@ export function createStickerCommand(
       const downloaded = await ctx.downloadMedia(target, 25 * 1024 * 1024);
 
       try {
-        const packMeta = parseCustomPackMeta(rawArgs, stickerService.defaultPackMeta);
+        const { cropMode, packMeta } = parseStickerCommandOptions(
+          rawArgs,
+          stickerService.defaultPackMeta,
+        );
         const forceAnimated =
           target.kind === "video" ||
           target.mimetype.includes("gif") ||
@@ -79,6 +74,7 @@ export function createStickerCommand(
           inputPath: downloaded.filePath,
           forceAnimated,
           packMeta,
+          cropMode,
         });
 
         try {

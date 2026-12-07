@@ -14,6 +14,7 @@ import * as QRCodeNamespace from "qrcode";
 import type { AppEnv } from "../config/env.js";
 import type { AuditService } from "../services/audit/audit-service.js";
 import type { BotDatabase } from "../services/db/store.js";
+import type { ViewOnceCache } from "../services/media/view-once.js";
 import { isLidJid, isPnJid, normalizeUserJid, toPnJid } from "../utils/jid.js";
 import type { AuthProvider, LoadedAuthState } from "./auth/auth-provider.js";
 import type { IntakeFilter } from "./intake.js";
@@ -78,6 +79,7 @@ export interface ConnectionManagerDeps {
   readonly router: CommandRouter;
   readonly logger: Logger;
   readonly audit?: AuditService;
+  readonly viewOnceCache?: ViewOnceCache;
 }
 
 export class ConnectionManager {
@@ -503,6 +505,7 @@ export class ConnectionManager {
               continue;
             }
 
+            this.deps.viewOnceCache?.remember(rawMsg.key?.id, rawMsg.message);
             await this.tryHydrateSenderLid(rawMsg);
 
             const ctx = normalizeInboundMessage({
@@ -510,6 +513,7 @@ export class ConnectionManager {
               ownerNumbers: this.deps.env.ownerNumbers,
               ownerLids: this.ownerLids,
               store: this.deps.store,
+              viewOnceCache: this.deps.viewOnceCache,
               responder: this.sender,
             });
 

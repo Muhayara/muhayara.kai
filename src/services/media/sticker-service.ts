@@ -139,6 +139,84 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
   return { hasVideo, hasAudio, width, height, durationSec };
 }
 
+export type StickerCropMode = "center" | "top" | "bottom" | "full";
+
+const CROP_MODE_KEYWORDS: Readonly<Record<string, StickerCropMode>> = {
+  center: "center",
+  tengah: "center",
+  crop: "center",
+  top: "top",
+  atas: "top",
+  bottom: "bottom",
+  bawah: "bottom",
+  full: "full",
+  pad: "full",
+  utuh: "full",
+  nobg: "full",
+};
+
+export function parseStickerCommandOptions(
+  rawArgs: string,
+  fallbackMeta: StickerExifMetadata,
+): {
+  readonly cropMode: StickerCropMode;
+  readonly packMeta: StickerExifMetadata;
+} {
+  let remaining = rawArgs.trim();
+  let cropMode: StickerCropMode = "center";
+
+  if (remaining && !["batal", "cancel", "reset"].includes(remaining.toLowerCase())) {
+    const firstToken = remaining.split(/\s+/)[0] ?? "";
+    const matchedMode = CROP_MODE_KEYWORDS[firstToken.toLowerCase()];
+    const restAfterFirst = remaining.slice(firstToken.length).trim();
+    if (matchedMode && !restAfterFirst.startsWith("|")) {
+      cropMode = matchedMode;
+      remaining = restAfterFirst;
+    }
+  }
+
+  if (!remaining || ["batal", "cancel", "reset"].includes(remaining.toLowerCase())) {
+    return { cropMode, packMeta: fallbackMeta };
+  }
+
+  const parts = remaining.split("|").map((p) => p.trim());
+  return {
+    cropMode,
+    packMeta: {
+      packName: (parts[0] || fallbackMeta.packName).slice(0, 48),
+      publisher: (parts[1] ?? fallbackMeta.publisher).slice(0, 48),
+    },
+  };
+}
+
+export function buildStickerVideoFilter(cropMode: StickerCropMode = "center", fps?: number): string {
+  const stages: string[] = [];
+  if (fps && fps > 0) {
+    stages.push(`fps=${fps}`);
+  }
+
+  if (cropMode === "full") {
+    stages.push(
+      "scale=512:512:flags=lanczos:force_original_aspect_ratio=decrease",
+      "format=rgba",
+      "pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000",
+      "setsar=1",
+    );
+    return stages.join(",");
+  }
+
+  if (cropMode === "top") {
+    stages.push("crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':0");
+  } else if (cropMode === "bottom") {
+    stages.push("crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':'ih-min(iw,ih)'");
+  } else {
+    stages.push("crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':'(ih-min(iw,ih))/2'");
+  }
+
+  stages.push("scale=512:512:flags=lanczos", "format=rgba", "setsar=1");
+  return stages.join(",");
+}
+
 export interface GeneratedStickerResult {
   readonly filePath: string;
   readonly isAnimated: boolean;
@@ -211,14 +289,14 @@ export class StickerService {
     inputPath: string,
     outPath: string,
     meta: StickerExifMetadata,
+    cropMode: StickerCropMode = "center",
   ): Promise<number> {
     const qualities = [80, 62, 45, 30];
     const rawWebpPath = `${outPath}.raw.webp`;
+    const filter = buildStickerVideoFilter(cropMode);
 
     try {
       for (const q of qualities) {
-        const filter =
-          "scale=512:512:flags=lanczos:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000";
         const res = await runMediaProcess("ffmpeg", [
           "-nostdin",
           "-loglevel",
@@ -265,29 +343,32 @@ export class StickerService {
     outPath: string,
     meta: StickerExifMetadata,
     maxSeconds: number = MAX_STICKER_DURATION_SEC,
+    cropMode: StickerCropMode = "center",
   ): Promise<number> {
-    // Profil adaptif berdasarkan durasi klip agar durasi penuh (termasuk 9.9 detik) tetap terjaga < 490 KB tanpa dipotong pendek
+    // Profil adaptif menjaga kanvas penuh 512x512 (1:1) & durasi utuh di bawah < 490 KB
     const profiles =
       maxSeconds > 8
         ? [
-            { fps: 9, q: 34, dim: 448, dur: maxSeconds },
-            { fps: 8, q: 22, dim: 384, dur: maxSeconds },
-            { fps: 6, q: 16, dim: 352, dur: maxSeconds },
+            { fps: 10, q: 36, dur: maxSeconds },
+            { fps: 8, q: 24, dur: maxSeconds },
+            { fps: 6, q: 16, dur: maxSeconds },
           ]
         : maxSeconds > 5
           ? [
-              { fps: 10, q: 36, dim: 448, dur: maxSeconds },
-              { fps: 8, q: 24, dim: 384, dur: maxSeconds },
+              { fps: 12, q: 42, dur: maxSeconds },
+              { fps: 10, q: 26, dur: maxSeconds },
+              { fps: 8, q: 18, dur: maxSeconds },
             ]
           : [
-              { fps: 12, q: 48, dim: 512, dur: maxSeconds },
-              { fps: 10, q: 30, dim: 448, dur: maxSeconds },
+              { fps: 15, q: 50, dur: maxSeconds },
+              { fps: 12, q: 34, dur: maxSeconds },
+              { fps: 10, q: 22, dur: maxSeconds },
             ];
     const rawWebpPath = `${outPath}.anim.webp`;
 
     try {
       for (const p of profiles) {
-        const filter = `fps=${p.fps},scale=${p.dim}:${p.dim}:flags=bicubic:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000`;
+        const filter = buildStickerVideoFilter(cropMode, p.fps);
         const res = await runMediaProcess(
           "ffmpeg",
           [
@@ -384,8 +465,10 @@ export class StickerService {
     readonly inputPath: string;
     readonly forceAnimated?: boolean;
     readonly packMeta?: StickerExifMetadata;
+    readonly cropMode?: StickerCropMode;
   }): Promise<GeneratedStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
+    const cropMode = params.cropMode ?? "center";
     const token = crypto.randomBytes(6).toString("hex");
     const outPath = path.join(this.tmpRoot, `stk_${token}.webp`);
     const startedAt = Date.now();
@@ -398,9 +481,12 @@ export class StickerService {
         }
 
         const isAnimated = Boolean(params.forceAnimated) || probe.durationSec > 0.15;
+        const clipSec = isAnimated
+          ? Number(Math.min(MAX_STICKER_DURATION_SEC, Math.max(0.5, probe.durationSec || 5)).toFixed(2))
+          : MAX_STICKER_DURATION_SEC;
         const sizeBytes = isAnimated
-          ? await this.renderAnimatedWebpWithExif(params.inputPath, outPath, meta)
-          : await this.renderStaticWebpWithExif(params.inputPath, outPath, meta);
+          ? await this.renderAnimatedWebpWithExif(params.inputPath, outPath, meta, clipSec, cropMode)
+          : await this.renderStaticWebpWithExif(params.inputPath, outPath, meta, cropMode);
 
         return {
           filePath: outPath,
@@ -916,8 +1002,10 @@ export class StickerService {
     readonly actorId: string;
     readonly videoPath: string;
     readonly packMeta?: StickerExifMetadata;
+    readonly cropMode?: StickerCropMode;
   }): Promise<GeneratedSoundStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
+    const cropMode = params.cropMode ?? "center";
     const token = crypto.randomBytes(6).toString("hex");
     const stickerPath = path.join(this.tmpRoot, `ss_vid_${token}.webp`);
     const audioPath = path.join(this.tmpRoot, `ss_aud_${token}.ogg`);
@@ -938,7 +1026,7 @@ export class StickerService {
         const rawDur = probe.durationSec > 0 ? probe.durationSec : 5;
         const clipSec = Number(Math.min(MAX_SOUND_DURATION_SEC, Math.max(1, rawDur)).toFixed(2));
         const [, audioSeconds] = await Promise.all([
-          this.renderAnimatedWebpWithExif(params.videoPath, stickerPath, meta, clipSec),
+          this.renderAnimatedWebpWithExif(params.videoPath, stickerPath, meta, clipSec, cropMode),
           this.transcodeAudioToOpus(params.videoPath, audioPath, clipSec),
         ]);
 
@@ -993,8 +1081,10 @@ export class StickerService {
     readonly visualKind: "sticker" | "image" | "video";
     readonly audioInputPath: string;
     readonly packMeta?: StickerExifMetadata;
+    readonly cropMode?: StickerCropMode;
   }): Promise<GeneratedSoundStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
+    const cropMode = params.cropMode ?? "center";
     const token = crypto.randomBytes(6).toString("hex");
     const stickerPath = path.join(this.tmpRoot, `ss_pair_${token}.webp`);
     const audioPath = path.join(this.tmpRoot, `ss_pair_${token}.ogg`);
@@ -1017,9 +1107,10 @@ export class StickerService {
               stickerPath,
               meta,
               MAX_SOUND_DURATION_SEC,
+              cropMode,
             );
           } else {
-            await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta);
+            await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta, cropMode);
           }
         };
 
