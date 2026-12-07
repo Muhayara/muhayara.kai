@@ -166,7 +166,16 @@ export function parseStickerCommandOptions(
   let remaining = rawArgs.trim();
   let cropMode: StickerCropMode = defaultCropMode;
 
-  if (remaining && !["batal", "cancel", "reset"].includes(remaining.toLowerCase())) {
+  const CONTROL_KEYWORDS = ["batal", "cancel", "reset", "draft", "simpan", "visual"];
+
+  if (remaining && !CONTROL_KEYWORDS.includes(remaining.toLowerCase())) {
+    const firstToken = remaining.split(/\s+/)[0] ?? "";
+    if (CONTROL_KEYWORDS.includes(firstToken.toLowerCase())) {
+      remaining = remaining.slice(firstToken.length).trim();
+    }
+  }
+
+  if (remaining && !CONTROL_KEYWORDS.includes(remaining.toLowerCase())) {
     const firstToken = remaining.split(/\s+/)[0] ?? "";
     const matchedMode = CROP_MODE_KEYWORDS[firstToken.toLowerCase()];
     const restAfterFirst = remaining.slice(firstToken.length).trim();
@@ -176,7 +185,7 @@ export function parseStickerCommandOptions(
     }
   }
 
-  if (!remaining || ["batal", "cancel", "reset"].includes(remaining.toLowerCase())) {
+  if (!remaining || CONTROL_KEYWORDS.includes(remaining.toLowerCase())) {
     return { cropMode, packMeta: fallbackMeta };
   }
 
@@ -284,6 +293,15 @@ export class StickerService {
       packName: this.env.stickerPackName,
       publisher: this.env.stickerAuthor,
     };
+  }
+
+  public async hasAudioStream(filePath: string): Promise<boolean> {
+    try {
+      const probe = await probeMediaFile(filePath);
+      return probe.hasAudio;
+    } catch {
+      return false;
+    }
   }
 
   private async renderStaticWebpWithExif(

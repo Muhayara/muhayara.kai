@@ -34,4 +34,14 @@ describe("parseEnv", () => {
     expect(() => parseEnv({})).toThrow(/OWNER_NUMBERS/i);
     expect(() => parseEnv({ OWNER_NUMBERS: "abc" })).toThrow(/OWNER_NUMBERS/i);
   });
+
+  it("extracts numbered jere_xd1 / jere_xd2 keys and strips inline comments cleanly", () => {
+    const env = parseEnv({
+      OWNER_NUMBERS: "6281234567890",
+      jere_xd2: "SECOND_KEY_123456 # akun kedua",
+      jere_xd1: "FIRST_KEY_123456 # akun pertama",
+    });
+
+    expect(env.jerexdApiKeys).toEqual(["FIRST_KEY_123456", "SECOND_KEY_123456"]);
+  });
 });

@@ -1,7 +1,13 @@
+import http from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDlCommand } from "../../src/commands/downloader/dl.js";
 import { createMystatsCommand } from "../../src/commands/downloader/mystats.js";
 import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
+import {
+  JereXdKeyPool,
+  parseJereXdInstagramPayload,
+  parseJereXdTikTokPayload,
+} from "../../src/services/downloader/jerexd-client.js";
 import {
   buildInstagramCdnCandidates,
   classifyInstagramPost,
@@ -343,5 +349,99 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
       fileName: "Video130MB.mp4",
       mimetype: "video/mp4",
     });
+  });
+
+  it("rotates dual JereXD API keys round-robin, fails over automatically on 429/401, and parses IG & TikTok payloads", async () => {
+    const igParsed = parseJereXdInstagramPayload({
+      statusCode: 200,
+      status: true,
+      result: {
+        media: [
+          { type: "picture", format: "jpg", url: "https://scontent.cdninstagram.com/pic1.jpg" },
+          { type: "audio", format: "mp3", url: "https://scontent.cdninstagram.com/song1.mp3" },
+        ],
+      },
+    });
+    expect(igParsed.items).toEqual([
+      { url: "https://scontent.cdninstagram.com/pic1.jpg", kind: "image", ext: ".jpg" },
+    ]);
+    expect(igParsed.audioUrl).toBe("https://scontent.cdninstagram.com/song1.mp3");
+
+    const ttVideo = parseJereXdTikTokPayload({
+      status: true,
+      links: [
+        { label: "Watermark", url: "https://cdn.tiktok.com/wm.mp4" },
+        { label: "No Watermark", url: "https://cdn.tiktok.com/nowm.mp4" },
+        { label: "Audio", url: "https://cdn.tiktok.com/aud.mp3" },
+      ],
+    });
+    expect(ttVideo.items).toEqual([
+      { url: "https://cdn.tiktok.com/nowm.mp4", kind: "video", ext: ".mp4" },
+    ]);
+    const ttAudio = parseJereXdTikTokPayload(
+      {
+        status: true,
+        links: [{ label: "Audio", url: "https://cdn.tiktok.com/aud.mp3" }],
+      },
+      "audio",
+    );
+    expect(ttAudio.items).toEqual([
+      { url: "https://cdn.tiktok.com/aud.mp3", kind: "audio", ext: ".mp3" },
+    ]);
+
+    // Spin up local HTTP mock to verify round-robin + 429 failover across 2 keys
+    const hitKeys: string[] = [];
+    let failKey1With429 = false;
+    const server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      const apikey = reqUrl.searchParams.get("apikey") ?? "";
+      hitKeys.push(apikey);
+
+      if (failKey1With429 && apikey === "KEY_ACC_1") {
+        res.writeHead(429, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: false, error: "rate_limited" }));
+        return;
+      }
+
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "x-ratelimit-limit": "60",
+        "x-ratelimit-remaining": "58",
+      });
+      res.end(
+        JSON.stringify({
+          status: true,
+          links: [{ label: "No Watermark", url: "https://cdn.tiktok.com/ok.mp4" }],
+        }),
+      );
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      const pool = new JereXdKeyPool(
+        ["KEY_ACC_1", "KEY_ACC_2"],
+        undefined,
+        `http://127.0.0.1:${port}`,
+      );
+
+      // Call 1 uses KEY_ACC_1, Call 2 rotates to KEY_ACC_2
+      const r1 = await pool.fetchTikTokMedia("https://www.tiktok.com/@a/video/1");
+      const r2 = await pool.fetchTikTokMedia("https://www.tiktok.com/@a/video/2");
+      expect(r1.meta?.keyIndex).toBe(1);
+      expect(r2.meta?.keyIndex).toBe(2);
+      expect(hitKeys).toEqual(["KEY_ACC_1", "KEY_ACC_2"]);
+
+      // Call 3 starts on KEY_ACC_1 -> hits 429 -> transparently fails over to KEY_ACC_2!
+      failKey1With429 = true;
+      const r3 = await pool.fetchTikTokMedia("https://www.tiktok.com/@a/video/3");
+      expect(r3.meta?.keyIndex).toBe(2);
+      expect(r3.items).toHaveLength(1);
+      expect(hitKeys).toEqual(["KEY_ACC_1", "KEY_ACC_2", "KEY_ACC_1", "KEY_ACC_2"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

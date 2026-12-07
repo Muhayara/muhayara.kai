@@ -118,19 +118,26 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         defaultCropMode,
       );
 
-      // Jalur 1 (1 Langkah): User mengirim Gambar/Video sambil me-reply Audio/VN
-      if (isVisualLike(direct) && isAudioLike(quoted)) {
+      // Jalur 1 (1 Langkah Langsung — Kedua Arah):
+      // Arah A: Kirim Gambar/GIF/Video sambil reply Audio/VN
+      // Arah B: Kirim Audio/Document-Audio sambil reply Stiker/Gambar/GIF/Video
+      const directVisualQuotedAudio = isVisualLike(direct) && isAudioLike(quoted);
+      const directAudioQuotedVisual = isAudioLike(direct) && isVisualLike(quoted);
+      if (directVisualQuotedAudio || directAudioQuotedVisual) {
+        const visualTarget = (directVisualQuotedAudio ? direct : quoted)!;
+        const audioTarget = (directVisualQuotedAudio ? quoted : direct)!;
+
         await ctx.react("⏳").catch(() => {});
         const [dlVis, dlAud] = await Promise.all([
-          ctx.downloadMedia(direct, 25 * 1024 * 1024),
-          ctx.downloadMedia(quoted, 15 * 1024 * 1024),
+          ctx.downloadMedia(visualTarget, 25 * 1024 * 1024),
+          ctx.downloadMedia(audioTarget, 15 * 1024 * 1024),
         ]);
 
         try {
           const built = await stickerService.createSoundStickerFromPair({
             actorId: ctx.senderId,
             visualPath: dlVis.filePath,
-            visualKind: toVisualKind(direct),
+            visualKind: toVisualKind(visualTarget),
             audioInputPath: dlAud.filePath,
             packMeta,
             cropMode,
@@ -253,14 +260,45 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         }
       }
 
-      // Jalur 2 (1 Langkah dari Video Bersuara): kirim/reply video pendek
+      // Jalur 2 (Video / GIF):
+      // - Bila berupa GIF / Video tanpa suara (mute) ATAU user mengetik `.ssound simpan` / `draft`,
+      //   simpan sebagai Langkah 1/2 (Visual Tersimpan) agar urutannya bebas (Visual dulu -> Audio belakangan)!
+      // - Bila berupa Video yang sudah memiliki suara, langsung jadikan Sound Sticker 1 langkah.
       if (
         pickedMedia &&
         (pickedMedia.kind === "video" ||
           (pickedMedia.kind === "document" && pickedMedia.mimetype.startsWith("video/")))
       ) {
-        await ctx.react("⏳").catch(() => {});
+        const forceSaveVisualDraft = ["draft", "simpan", "visual"].includes(firstArg);
         const dlVid = await ctx.downloadMedia(pickedMedia, 30 * 1024 * 1024);
+
+        const isGifFlag = Boolean(pickedMedia.rawMediaMessage?.gifPlayback);
+        const hasAudioTrack =
+          forceSaveVisualDraft || isGifFlag
+            ? false
+            : typeof stickerService.hasAudioStream === "function"
+              ? await stickerService.hasAudioStream(dlVid.filePath)
+              : true;
+
+        if (forceSaveVisualDraft || isGifFlag || !hasAudioTrack) {
+          draftByUser.set(ctx.senderId, {
+            storedKind: "visual",
+            visualKind: "video",
+            cropMode,
+            filePath: dlVid.filePath,
+          });
+
+          await ctx.reply(
+            [
+              "🎨 *Visual GIF / Video Tersimpan! (Langkah 1/2)*",
+              `Sekarang kirim atau *reply* **Voice Note / Audio** dengan \`${defaultPrefix}${name}\` dalam 5 menit untuk menggabungkannya jadi Stiker Bersuara.`,
+              `_(Ketik \`${defaultPrefix}${name} batal\` jika ingin membatalkan)_`,
+            ].join("\n"),
+          );
+          return;
+        }
+
+        await ctx.react("⏳").catch(() => {});
         try {
           const built = await stickerService.createSoundStickerFromVideo({
             actorId: ctx.senderId,
@@ -288,11 +326,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         return;
       }
 
-      // Jalur 3 (2 Langkah Mudah): Simpan Stiker/Gambar atau Audio ke draft 5 menit
-      if (pickedMedia && (pickedMedia.kind === "sticker" || pickedMedia.kind === "image")) {
+      // Jalur 3 (2 Langkah Urutan Bebas): Simpan Stiker/Gambar atau Audio ke draft 5 menit
+      if (pickedMedia && isVisualLike(pickedMedia)) {
         const dlVis = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
-        const prev = draftByUser.get(ctx.senderId);
-        if (prev) fs.rmSync(prev.filePath, { force: true });
 
         draftByUser.set(ctx.senderId, {
           storedKind: "visual",
@@ -304,7 +340,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         await ctx.reply(
           [
             "🎨 *Visual Stiker Tersimpan! (Langkah 1/2)*",
-            `Sekarang *reply* sebuah **Voice Note / Audio** dengan \`${defaultPrefix}${name}\` dalam 5 menit untuk menggabungkannya jadi Stiker Bersuara.`,
+            `Sekarang kirim atau *reply* **Voice Note / Audio** dengan \`${defaultPrefix}${name}\` dalam 5 menit untuk menggabungkannya jadi Stiker Bersuara.`,
             `_(Ketik \`${defaultPrefix}${name} batal\` jika ingin membatalkan)_`,
           ].join("\n"),
         );
@@ -313,8 +349,6 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
       if (pickedMedia && isAudioLike(pickedMedia)) {
         const dlAud = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
-        const prev = draftByUser.get(ctx.senderId);
-        if (prev) fs.rmSync(prev.filePath, { force: true });
 
         draftByUser.set(ctx.senderId, {
           storedKind: "audio",
@@ -340,9 +374,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         [
           `🔊 *WhatsApp Beta Sound Sticker — ${modeBadge}*`,
           "Pilih salah satu cara berikut:",
-          `1️⃣ *Dari Video Bersuara (1 langkah):* Kirim/reply video dengan \`${defaultPrefix}${name}\``,
-          `2️⃣ *Gambar + VN sekaligus (1 langkah):* Reply Audio/VN sambil mengirim foto ber-caption \`${defaultPrefix}${name}\``,
-          `3️⃣ *Stiker + Audio terpisah (2 langkah):* Reply stiker/foto dengan \`${defaultPrefix}${name}\`, lalu reply audio/VN dengan \`${defaultPrefix}${name}\``,
+          `1️⃣ *Dari Video Bersuara (1 langkah):* Kirim/reply video bersuara dengan \`${defaultPrefix}${name}\``,
+          `2️⃣ *2 Langkah Urutan Bebas:* Reply **Stiker / Gambar / GIF / Video** dulu lalu **Audio/VN** (atau **Audio/VN** dulu lalu **Visual**) dengan \`${defaultPrefix}${name}\``,
+          `3️⃣ *Ganti Suara Video Bersuara:* Reply video bersuara dengan \`${defaultPrefix}${name} simpan\`, lalu kirim/reply audio barunya dengan \`${defaultPrefix}${name}\``,
           `💡 _Tanpa crop (rasio utuh): \`${defaultPrefix}ssound\` | Auto crop 1:1 tengah: \`${defaultPrefix}ssoundc\`_`,
         ].join("\n"),
       );

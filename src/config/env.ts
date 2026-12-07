@@ -28,6 +28,7 @@ export interface AppEnv {
   readonly authDir: string;
   readonly cookiesDir: string;
   readonly rapidApiKey: string;
+  readonly jerexdApiKeys: readonly string[];
   readonly redditProxyUrl: string;
   readonly redditProxySecret: string;
   readonly maxMediaMb: number;
@@ -72,6 +73,8 @@ const RawEnvSchema = z.object({
   AUTH_DIR: z.string().trim().min(1).default("./data/auth"),
   COOKIES_DIR: z.string().trim().min(1).default("./data/cookies"),
   RAPIDAPI_KEY: z.string().optional().default(""),
+  JEREXD_API_KEYS: z.string().optional().default(""),
+  JEREXD_API_KEY: z.string().optional().default(""),
   REDDIT_PROXY_URL: z.string().optional().default(""),
   REDDIT_PROXY_SECRET: z.string().optional().default(""),
   MAX_MEDIA_MB: z.coerce.number().int().min(5).max(2000).default(200),
@@ -85,8 +88,8 @@ const RawEnvSchema = z.object({
     .transform((v) => v.trim().toLowerCase())
     .pipe(GeminiThinkingLevelSchema),
   GEMINI_TIMEOUT_MS: z.coerce.number().int().min(10_000).max(180_000).default(45_000),
-  STICKER_PACK_NAME: z.string().trim().min(1).default("Muhayara.Kai"),
-  STICKER_AUTHOR: z.string().trim().min(1).default("Kai"),
+  STICKER_PACK_NAME: z.string().trim().min(1).default("Muhayara"),
+  STICKER_AUTHOR: z.string().trim().min(1).default("IG: muhayara.kai"),
   ENABLE_SOUND_STICKER: parseBoolFlag("true"),
 });
 
@@ -99,6 +102,39 @@ function parsePhoneList(raw: string): string[] {
     }
   }
   return [...seen];
+}
+
+function sanitizeSingleApiKey(rawVal: string | undefined): string {
+  if (!rawVal) return "";
+  const withoutInlineComment = rawVal.split("#")[0] ?? "";
+  return withoutInlineComment.trim().replace(/^['"]|['"]$/g, "").trim();
+}
+
+export function extractJerexdApiKeys(raw: Record<string, string | undefined>): string[] {
+  const collected: string[] = [];
+  const pushKey = (candidate: string | undefined) => {
+    const clean = sanitizeSingleApiKey(candidate);
+    if (clean.length >= 6 && !collected.includes(clean)) {
+      collected.push(clean);
+    }
+  };
+
+  // 1. Comma-separated JEREXD_API_KEYS or single JEREXD_API_KEY
+  for (const part of (raw.JEREXD_API_KEYS ?? "").split(",")) {
+    pushKey(part);
+  }
+  pushKey(raw.JEREXD_API_KEY);
+
+  // 2. Numbered keys such as jere_xd1, jere_xd2, JERE_XD1, JEREXD_API_KEY_1, etc.
+  const numberedEntries = Object.entries(raw)
+    .filter(([k]) => /^(?:jere_?xd|jerexd_?api_?key)_?\d+$/i.test(k.trim()))
+    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+
+  for (const [, val] of numberedEntries) {
+    pushKey(val);
+  }
+
+  return collected;
 }
 
 export function parseEnv(raw: Record<string, string | undefined> = process.env): AppEnv {
@@ -151,6 +187,7 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     authDir: data.AUTH_DIR,
     cookiesDir: data.COOKIES_DIR,
     rapidApiKey: data.RAPIDAPI_KEY.trim(),
+    jerexdApiKeys: extractJerexdApiKeys(raw),
     redditProxyUrl: data.REDDIT_PROXY_URL.trim(),
     redditProxySecret: data.REDDIT_PROXY_SECRET.trim(),
     maxMediaMb: data.MAX_MEDIA_MB,

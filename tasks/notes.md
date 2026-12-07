@@ -33,6 +33,7 @@
 - `.ssound` & `.ssoundc`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`9.9 detik`** (`MAX_SOUND_DURATION_SEC = 9.9`) lengkap dengan header Big-Endian TIFF EXIF `0x5741` `"sound-sha256"`:
   - `.ssound` (alias `.stikersound`, `.sa`, `.stickersound`): default **tanpa crop (`full`)** menjaga proporsi asli media dengan padding transparan.
   - `.ssoundc` (alias `.stikersoundc`, `.sac`, `.stickersoundc`): default **Auto Crop 1:1 Tengah (`center`)**.
+  - **Urutan 2-Langkah Bebas Bolak-Balik:** Stiker / Gambar / GIF / Video tanpa suara bisa dikirim/di-reply lebih dulu lalu Audio/VN (maupun Audio/VN dulu lalu Visual); untuk mengganti suara pada video yang sudah bersuara dapat memakai `.ssound simpan`.
 
 ### 8. Pembuka & Pengunduh Media View-Once / 1x Lihat (`src/services/media/view-once.ts`, `src/commands/media/rvo.ts`, `src/core/connection.ts`)
 - Login memakai **QR Code (`WA_AUTH_METHOD=qr`)** + profil stabil anti-ban **`WA_BROWSER_PROFILE=web` (`Browsers.ubuntu("Chrome")`)** secara default dengan auto-reset `creds.json` setengah jadi (`registered=false`), dilengkapi percobaan pemulihan on-demand PDO (`requestPlaceholderResend`) serta tangkapan cache di jalur `notify`, `append`, `messages.update`, dan `messaging-history.set`.
@@ -57,8 +58,9 @@
 - Passive hooks di Grup Whitelist: **Anti-Link WA** (menghapus `chat.whatsapp.com/...` & `whatsapp.com/channel/...` dari non-admin) serta sapaan otomatis **Welcome** (`add`) & **Goodbye** (`remove`) pada event `group-participants.update` (dibatasi maks. 5 mention sekaligus anti-spam).
 - 15 command grup seimbang (`1 Command = 1 File`): `.groupinfo`, `.antilink`, `.welcome`, `.goodbye` (alias `.left`, `.bye`), `.mute`, `.group`, `.hidetag`, `.tagall`, `.addmember` (alias `.undang`, `.invite`, `.addm` — otomatis fallback tautan undangan jika privasi target `403`), `.kick`, `.linkgrup`, `.revokelink`, `.promote`, `.demote`, dan `.del`.
 
-### 10. Klasifikasi 3 Jenis Media Instagram (`.ig`) (`src/services/downloader/providers/ig.ts`)
+### 10. Klasifikasi 3 Jenis Media Instagram (`.ig`) & Integrasi Multi-Key JereXD (`src/services/downloader/providers/ig.ts`, `src/services/downloader/jerexd-client.ts`)
 - Membedakan **Gambar Biasa** (`image`), **Gambar + Musik IG** (`image_with_audio`, otomatis menggabungkan gambar + trek `music_metadata` menggunakan `ffmpeg` menjadi MP4 H.264 + AAC bersuara), dan **Video/Reels Bersuara** (`video_with_audio`).
+- Mendukung **Multi-Account JereXD API Pool** (`JEREXD_API_KEYS` maupun variabel bernomor `jere_xd1`, `jere_xd2`, dst.) dengan rotasi *round-robin* (menggandakan throughput `60 req/m` per akun) dan *automatic cooldown failover* (`429`/`401`/`403`) untuk Instagram & TikTok, serta terpantau langsung pada `.health`.
 
 ---
 

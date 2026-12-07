@@ -632,6 +632,100 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       // After Step 2 finishes, both temp files are cleaned up
       expect(fs.existsSync(step1AudioFile)).toBe(false);
       expect(fs.existsSync(step2VideoFile)).toBe(false);
+
+      // Reverse order test (GIF / Muted Video FIRST -> Audio SECOND):
+      const revGifFile = path.join(tmpTwoStepDir, "in_gif_first.mp4");
+      const revAudioFile = path.join(tmpTwoStepDir, "in_aud_second.ogg");
+      fs.writeFileSync(revGifFile, Buffer.from("fake-gif-mp4"));
+      fs.writeFileSync(revAudioFile, Buffer.from("fake-ogg"));
+
+      let reverseBothFilesExisted = false;
+      const revPairService = {
+        defaultPackMeta: def,
+        hasAudioStream: async () => false, // Muted video / WhatsApp GIF
+        createSoundStickerFromPair: async (params: {
+          audioInputPath: string;
+          visualPath: string;
+          visualKind: string;
+        }) => {
+          reverseBothFilesExisted =
+            fs.existsSync(params.visualPath) && fs.existsSync(params.audioInputPath);
+          expect(params.visualKind).toBe("video");
+          return {
+            stickerFilePath: "/tmp/out_rev.webp",
+            audioFilePath: "/tmp/out_rev.ogg",
+            audioSeconds: 4,
+            isAnimated: true,
+            cleanup: () => {},
+          };
+        },
+      };
+
+      const revCmd = createSoundStickerCommand(
+        revPairService as never,
+        true,
+        ".",
+        createSoundStickerDraftStore(),
+      );
+
+      // Step 1 (GIF / muted video first!)
+      const revStep1Replies: string[] = [];
+      await revCmd.run(
+        {
+          ...step1Ctx,
+          msgId: "rev1",
+          quoted: {
+            stanzaId: "gif_q1",
+            senderId: "6281234567890@s.whatsapp.net",
+            text: "",
+            rawMessage: {},
+            media: {
+              kind: "video",
+              mimetype: "video/mp4",
+              fileName: null,
+              fileLengthBytes: 9_000,
+              seconds: 3,
+              isAnimated: true,
+              rawMediaMessage: { url: "https://mmg.whatsapp.net/gif", gifPlayback: true },
+            },
+          },
+          reply: async (t) => {
+            revStep1Replies.push(t);
+            return "rr1";
+          },
+          downloadMedia: async () => ({
+            filePath: revGifFile,
+            cleanup: () => fs.rmSync(revGifFile, { force: true }),
+          }),
+        },
+        [],
+        "",
+      );
+      expect(revStep1Replies[0]).toContain("Visual GIF / Video Tersimpan! (Langkah 1/2)");
+      expect(fs.existsSync(revGifFile)).toBe(true);
+
+      // Step 2 (Audio second!)
+      let revSentCount = 0;
+      await revCmd.run(
+        {
+          ...step1Ctx,
+          msgId: "rev2",
+          downloadMedia: async () => ({
+            filePath: revAudioFile,
+            cleanup: () => fs.rmSync(revAudioFile, { force: true }),
+          }),
+          sendSoundSticker: async () => {
+            revSentCount += 1;
+            return "rss2";
+          },
+        },
+        [],
+        "",
+      );
+      expect(reverseBothFilesExisted).toBe(true);
+      expect(revSentCount).toBe(1);
+      expect(fs.existsSync(revGifFile)).toBe(false);
+      expect(fs.existsSync(revAudioFile)).toBe(false);
     } finally {
       fs.rmSync(tmpTwoStepDir, { recursive: true, force: true });
     }

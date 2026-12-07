@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
+import type { JereXdKeyPool } from "../jerexd-client.js";
 import type { DownloadedMediaFile } from "../types.js";
 import {
   assertSafePublicUrl,
@@ -262,6 +263,7 @@ export async function downloadTikTokMedia(params: {
   readonly quality?: string;
   readonly jobDir: string;
   readonly maxBytes: number;
+  readonly jerexdPool?: JereXdKeyPool;
   readonly cookiesDir: string;
   readonly logger: Logger;
 }): Promise<{ files: DownloadedMediaFile[]; errors: string[] }> {
@@ -292,8 +294,62 @@ export async function downloadTikTokMedia(params: {
     }
     params.logger.debug(
       { err: String(err) },
-      "Provider utama TikTok gagal, beralih ke fallback yt-dlp...",
+      "Provider utama TikTok gagal, mencoba JereXD / yt-dlp...",
     );
+  }
+
+  // 2. Jalur kedua: JereXD Dual-Key API Pool (No-Watermark Video, Slideshow, & Audio MP3)
+  if (params.jerexdPool?.hasKeys) {
+    try {
+      const jereRes = await params.jerexdPool.fetchTikTokMedia(params.url, mode);
+      const jereFiles: DownloadedMediaFile[] = [];
+      const jereNotes: string[] = [];
+
+      if (jereRes.truncatedCount > 0) {
+        jereNotes.push(
+          `Slideshow memiliki banyak foto; mengirim ${MAX_SLIDESHOW_IMAGES} foto pertama.`,
+        );
+      }
+
+      for (const [index, item] of jereRes.items.entries()) {
+        const destPath = path.join(
+          params.jobDir,
+          `tt_jerexd_${String(index + 1).padStart(2, "0")}${item.ext}`,
+        );
+        const ok = await streamHttpDownload({
+          url: item.url,
+          destPath,
+          maxBytes: params.maxBytes,
+          headers: {
+            ...DEFAULT_HTTP_HEADERS,
+            Referer: "https://www.tiktok.com/",
+          },
+        });
+        if (ok && fs.existsSync(destPath)) {
+          jereFiles.push({
+            filePath: destPath,
+            kind: item.kind,
+            sizeBytes: fs.statSync(destPath).size,
+          });
+        }
+      }
+
+      if (jereFiles.length > 0) {
+        return { files: jereFiles, errors: jereNotes };
+      }
+    } catch (err) {
+      if (err instanceof FileTooLargeError) {
+        const limitMb = Math.floor(params.maxBytes / (1024 * 1024));
+        return {
+          files: [],
+          errors: [`Ukuran media TikTok (${err.message}) melebihi batas ${limitMb} MB.`],
+        };
+      }
+      params.logger.debug(
+        { err: String(err) },
+        "Provider JereXD TikTok gagal, beralih ke fallback yt-dlp...",
+      );
+    }
   }
 
   // 2. Jalur fallback: yt-dlp native extractor (tanpa watermark)

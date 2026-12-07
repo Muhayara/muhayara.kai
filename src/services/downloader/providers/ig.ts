@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
+import type { JereXdKeyPool } from "../jerexd-client.js";
 import type { DownloadedMediaFile } from "../types.js";
 import { DEFAULT_HTTP_HEADERS, FileTooLargeError, streamHttpDownload } from "../url-guard.js";
 import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
@@ -650,6 +651,7 @@ export async function downloadInstagramMedia(params: {
   readonly jobDir: string;
   readonly maxBytes: number;
   readonly rapidApiKey: string;
+  readonly jerexdPool?: JereXdKeyPool;
   readonly cookiesDir: string;
   readonly logger?: Logger;
 }): Promise<{ files: DownloadedMediaFile[]; errors: string[] }> {
@@ -723,7 +725,54 @@ export async function downloadInstagramMedia(params: {
     }
   }
 
-  // 2. Jalur RapidAPI Cascade (+ pengayaan music_metadata bila tersedia)
+  // 2. Jalur JereXD Dual-Key API Pool (rotasi round-robin & failover otomatis antar akun)
+  if (params.jerexdPool?.hasKeys) {
+    try {
+      const jereRes = await params.jerexdPool.fetchInstagramMedia(params.url);
+      if (jereRes.items.length > 0) {
+        let music: ExtractedIgMusicTrack | null = jereRes.audioUrl
+          ? {
+              audioUrl: jereRes.audioUrl,
+              startMs: 0,
+              durationMs: 30_000,
+            }
+          : null;
+
+        if (
+          !music &&
+          derivedMediaId &&
+          !jereRes.items.some((m) => m.kind === "video") &&
+          fs.existsSync(cookiePath)
+        ) {
+          const v1Json = await fetchInstagramV1MediaInfoWithCookies(
+            derivedMediaId,
+            cookiePath,
+          ).catch(() => null);
+          music = extractIgMusicTrack(v1Json);
+        }
+
+        const downloaded = await downloadItemsBatch(jereRes.items, music);
+        if (downloaded.length > 0) {
+          params.logger?.debug(
+            {
+              shortcode,
+              keySlot: jereRes.meta?.keyIndex,
+              rateLimitRemaining: jereRes.meta?.rateLimitRemaining,
+            },
+            "Berhasil mengunduh media IG melalui JereXD API Pool",
+          );
+          return { files: downloaded, errors };
+        }
+      }
+    } catch (err) {
+      params.logger?.debug(
+        { err: String(err), shortcode },
+        "Provider JereXD IG gagal, mencoba jalur cadangan berikutnya...",
+      );
+    }
+  }
+
+  // 3. Jalur RapidAPI Cascade (+ pengayaan music_metadata bila tersedia)
   if (params.rapidApiKey) {
     const encoded = encodeURIComponent(params.url);
     const providers: Array<

@@ -8,6 +8,7 @@ import type { AppEnv } from "../../config/env.js";
 import { sanitizeUrlDomain, type AuditService } from "../audit/audit-service.js";
 import type { BotDatabase } from "../db/store.js";
 import type { QueueSnapshot } from "../health/health-service.js";
+import { JereXdKeyPool } from "./jerexd-client.js";
 import { downloadInstagramMedia } from "./providers/ig.js";
 import { downloadRedditMedia } from "./providers/reddit.js";
 import { downloadTikTokMedia } from "./providers/tiktok.js";
@@ -31,6 +32,7 @@ export class DownloaderService {
   private readonly queue: PQueue;
   private readonly tmpRoot: string;
   private readonly maxMediaBytes: number;
+  private readonly jerexdPool: JereXdKeyPool;
 
   private readonly pendingYtByUser = new LRUCache<string, PendingYoutubeChoice>({
     max: 500,
@@ -46,6 +48,7 @@ export class DownloaderService {
     this.queue = new PQueue({ concurrency: env.downloadConcurrency });
     this.tmpRoot = path.resolve(path.dirname(path.resolve(env.dbPath)), "tmp");
     this.maxMediaBytes = env.maxMediaMb * 1024 * 1024;
+    this.jerexdPool = new JereXdKeyPool(env.jerexdApiKeys, logger);
     fs.mkdirSync(this.tmpRoot, { recursive: true });
   }
 
@@ -139,6 +142,7 @@ export class DownloaderService {
               jobDir,
               maxBytes: this.maxMediaBytes,
               rapidApiKey: this.env.rapidApiKey,
+              jerexdPool: this.jerexdPool,
               cookiesDir: this.env.cookiesDir,
               logger: this.logger,
             });
@@ -167,6 +171,7 @@ export class DownloaderService {
               quality: params.quality,
               jobDir,
               maxBytes: this.maxMediaBytes,
+              jerexdPool: this.jerexdPool,
               cookiesDir: this.env.cookiesDir,
               logger: this.logger,
             });

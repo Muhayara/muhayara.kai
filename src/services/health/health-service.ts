@@ -63,6 +63,7 @@ export interface OperationalHealthReport {
   readonly integrations: {
     readonly geminiConfigured: boolean;
     readonly activeGeminiModel: string;
+    readonly jerexdKeysCount: number;
     readonly rapidApiConfigured: boolean;
     readonly redditProxyConfigured: boolean;
     readonly soundStickerEnabled: boolean;
@@ -519,6 +520,7 @@ export class HealthService {
         activeGeminiModel: this.deps.getActiveAiModel
           ? this.deps.getActiveAiModel()
           : this.deps.env.geminiModel,
+        jerexdKeysCount: this.deps.env.jerexdApiKeys.length,
         rapidApiConfigured: this.deps.env.rapidApiKey.length > 0,
         redditProxyConfigured: this.deps.env.redditProxyUrl.length > 0,
         soundStickerEnabled: this.deps.env.enableSoundSticker,
