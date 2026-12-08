@@ -30,10 +30,11 @@
   - Stiker statis → Gambar **PNG**.
   - Stiker animasi tanpa suara → **GIF WhatsApp** (`gifPlayback: true`, full `ANMF` RGBA delta canvas compositor).
   - Stiker bersuara (*Sound Sticker*) → **Video MP4 ringan bersuara**, atau **file `.mp3`** dengan `.toimg mp3` / `.tomp3`.
-- `.ssound` & `.ssoundc`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`9 detik`** (`MAX_SOUND_DURATION_SEC = 9`, `audioSeconds <= 9`, ukuran Animated WebP terjamin `< 500.000` byte bahkan untuk video HD penuh noise/partikel) lengkap dengan header Big-Endian TIFF EXIF `0x5741` `"sound-sha256"`:
+- `.ssound` & `.ssoundc`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`10 detik`** (`MAX_SOUND_DURATION_SEC = 10`, `audioSeconds <= 10`, ukuran Animated WebP terjamin `< 500.000` byte bahkan untuk video HD penuh noise/partikel) lengkap dengan header Big-Endian TIFF EXIF `0x5741` `"sound-sha256"`:
   - `.ssound` (alias `.stikersound`, `.sa`, `.stickersound`): default **tanpa crop (`full`)** menjaga proporsi asli media dengan padding transparan.
   - `.ssoundc` (alias `.stikersoundc`, `.sac`, `.stickersoundc`): default **Auto Crop 1:1 Tengah (`center`)**.
   - **Urutan 2-Langkah Bebas Bolak-Balik:** Stiker / Gambar / GIF / Video tanpa suara bisa dikirim/di-reply lebih dulu lalu Audio/VN (maupun Audio/VN dulu lalu Visual); untuk mengganti suara pada video yang sudah bersuara dapat memakai `.ssound simpan`.
+  - **Presisi Sinkronisasi Audio-Visual (`0 ms` Loop Drift + Pre-Lead `85 ms`):** Mengunci durasi klip ke irisan bersama `min(videoDuration, audioDuration, 10s)`, menyelaraskan total milidetik frame `ANMF` WebP persis dengan durasi Ogg Opus (`syncAnimatedLoopDurationMs`), menggunakan tangga profil *Motion-First* (`12–15 FPS` tanpa pernah memotong durasi video di bawah durasi audio), serta mengaktifkan `libopus -application lowdelay` (`2.5 ms` lookahead) + pre-lead `85 ms` untuk mengompensasi latensi cold-start `AudioTrack` WhatsApp Android.
 
 ### 8. Pembuka & Pengunduh Media View-Once / 1x Lihat (`src/services/media/view-once.ts`, `src/commands/media/rvo.ts`, `src/core/connection.ts`)
 - Login memakai **QR Code (`WA_AUTH_METHOD=qr`)** + profil stabil anti-ban **`WA_BROWSER_PROFILE=web` (`Browsers.ubuntu("Chrome")`)** secara default dengan auto-reset `creds.json` setengah jadi (`registered=false`), dilengkapi percobaan pemulihan on-demand PDO (`requestPlaceholderResend`) serta tangkapan cache di jalur `notify`, `append`, `messages.update`, dan `messaging-history.set`.

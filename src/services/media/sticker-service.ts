@@ -24,7 +24,13 @@ const MAX_STATIC_STICKER_BYTES = 95 * 1024; // Strictly < 100,000 decimal bytes 
 const MAX_ANIMATED_STICKER_BYTES = 460 * 1024; // 471,040 bytes — strictly < 500,000 decimal bytes WA validator limit!
 const MAX_PIXEL_DIMENSION = 4_096;
 const MAX_STICKER_DURATION_SEC = 8;
-export const MAX_SOUND_DURATION_SEC = 9;
+export const MAX_SOUND_DURATION_SEC = 10;
+/**
+ * Kompensasi pre-lead audio (85 ms) khusus saat mengekstrak Sound Sticker dari video bersuara.
+ * Di WhatsApp, kanvas WebP mulai bergerak instan di UI thread (0 ms) sedangkan OpusPlayer + Android
+ * AudioTrack/AudioFlinger memiliki cold-start buffer ~90-140 ms sebelum gelombang suara keluar speaker.
+ */
+export const SOUND_STICKER_VIDEO_AUDIO_LEAD_MS = 85;
 
 interface ExecProcessResult {
   readonly code: number | null;
@@ -86,6 +92,8 @@ export interface MediaProbeSummary {
   readonly width: number;
   readonly height: number;
   readonly durationSec: number;
+  readonly videoDurationSec: number;
+  readonly audioDurationSec: number;
 }
 
 export async function probeMediaFile(filePath: string): Promise<MediaProbeSummary> {
@@ -95,7 +103,7 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
       "-v",
       "error",
       "-show_entries",
-      "format=duration:stream=codec_type,width,height",
+      "format=duration:stream=codec_type,width,height,duration",
       "-of",
       "json",
       filePath,
@@ -108,7 +116,12 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
   }
 
   const parsed = JSON.parse(res.stdout || "{}") as {
-    streams?: Array<{ codec_type?: string; width?: number; height?: number }>;
+    streams?: Array<{
+      codec_type?: string;
+      width?: number;
+      height?: number;
+      duration?: string | number;
+    }>;
     format?: { duration?: string | number };
   };
 
@@ -116,19 +129,31 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
   let hasAudio = false;
   let width = 0;
   let height = 0;
+  let videoDurationSec = 0;
+  let audioDurationSec = 0;
 
   for (const s of parsed.streams ?? []) {
+    const sDur = Number(s.duration ?? 0);
     if (s.codec_type === "video") {
       hasVideo = true;
       width = Math.max(width, Number(s.width ?? 0));
       height = Math.max(height, Number(s.height ?? 0));
+      if (Number.isFinite(sDur) && sDur > 0) {
+        videoDurationSec = Math.max(videoDurationSec, sDur);
+      }
     } else if (s.codec_type === "audio") {
       hasAudio = true;
+      if (Number.isFinite(sDur) && sDur > 0) {
+        audioDurationSec = Math.max(audioDurationSec, sDur);
+      }
     }
   }
 
   const rawDur = Number(parsed.format?.duration ?? 0);
-  const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
+  const durationSec =
+    Number.isFinite(rawDur) && rawDur > 0
+      ? rawDur
+      : Math.max(videoDurationSec, audioDurationSec, 0);
 
   if (width > MAX_PIXEL_DIMENSION || height > MAX_PIXEL_DIMENSION) {
     throw new Error(
@@ -136,7 +161,15 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
     );
   }
 
-  return { hasVideo, hasAudio, width, height, durationSec };
+  return {
+    hasVideo,
+    hasAudio,
+    width,
+    height,
+    durationSec,
+    videoDurationSec,
+    audioDurationSec,
+  };
 }
 
 export type StickerCropMode = "center" | "top" | "bottom" | "full";
@@ -206,7 +239,7 @@ export function buildStickerVideoFilter(
 ): string {
   const stages: string[] = [];
   if (fps && fps > 0) {
-    stages.push(`fps=${fps}`);
+    stages.push("setpts=PTS-STARTPTS", `fps=${fps}:start_time=0:round=zero`);
   }
 
   const clampedDetail = Math.max(128, Math.min(512, Math.floor(detailScale / 2) * 2));
@@ -392,33 +425,28 @@ export class StickerService {
     maxSeconds: number = MAX_STICKER_DURATION_SEC,
     cropMode: StickerCropMode = "center",
   ): Promise<number> {
-    // Profil adaptif bertingkat memastikan kanvas 512x512 SELALU di bawah batas keras < 500.000 byte WhatsApp
-    // (bahkan untuk video HD penuh partikel/noise seperti efek debu/grain kamera).
-    const baseProfiles =
-      maxSeconds > 8
+    // Tangga profil Motion-First: mempertahankan FPS tinggi (12-15 fps = 66-83 ms/frame) agar gerakan mulut/beat
+    // sinkron presisi dengan suara, menurunkan detail spasial terlebih dahulu sebelum menurunkan FPS,
+    // serta TIDAK PERNAH memotong durasi `maxSeconds` agar loop visual & audio selalu 1:1.
+    const profiles =
+      maxSeconds > 7
         ? [
-            { fps: 10, q: 36, dur: maxSeconds, detail: 512 },
-            { fps: 8, q: 22, dur: maxSeconds, detail: 512 },
-            { fps: 7, q: 16, dur: maxSeconds, detail: 360 },
+            { fps: 15, q: 38, dur: maxSeconds, detail: 448 },
+            { fps: 12, q: 32, dur: maxSeconds, detail: 384 },
+            { fps: 12, q: 24, dur: maxSeconds, detail: 320 },
+            { fps: 10, q: 18, dur: maxSeconds, detail: 272 },
+            { fps: 8, q: 14, dur: maxSeconds, detail: 224 },
+            { fps: 6, q: 10, dur: maxSeconds, detail: 176 },
+            { fps: 5, q: 6, dur: maxSeconds, detail: 144 },
           ]
-        : maxSeconds > 5
-          ? [
-              { fps: 12, q: 42, dur: maxSeconds, detail: 512 },
-              { fps: 10, q: 26, dur: maxSeconds, detail: 512 },
-              { fps: 8, q: 18, dur: maxSeconds, detail: 384 },
-            ]
-          : [
-              { fps: 15, q: 50, dur: maxSeconds, detail: 512 },
-              { fps: 12, q: 34, dur: maxSeconds, detail: 512 },
-              { fps: 10, q: 22, dur: maxSeconds, detail: 384 },
-            ];
-
-    const profiles = [
-      ...baseProfiles,
-      { fps: 6, q: 12, dur: maxSeconds, detail: 256 },
-      { fps: 5, q: 8, dur: maxSeconds, detail: 192 },
-      { fps: 4, q: 6, dur: Math.min(maxSeconds, 6), detail: 160 },
-    ];
+        : [
+            { fps: 15, q: 48, dur: maxSeconds, detail: 512 },
+            { fps: 15, q: 36, dur: maxSeconds, detail: 416 },
+            { fps: 12, q: 28, dur: maxSeconds, detail: 352 },
+            { fps: 10, q: 20, dur: maxSeconds, detail: 288 },
+            { fps: 8, q: 14, dur: maxSeconds, detail: 224 },
+            { fps: 6, q: 8, dur: maxSeconds, detail: 160 },
+          ];
     const rawWebpPath = `${outPath}.anim.webp`;
 
     try {
@@ -468,11 +496,10 @@ export class StickerService {
           return withExif.length;
         }
 
-        // Lompati profil menengah bila ukuran masih > 2x batas (mis. video HD penuh partikel/grain) agar hemat waktu CPU
-        if (withExif.length > MAX_ANIMATED_STICKER_BYTES * 2.1 && i < profiles.length - 3) {
-          i = profiles.length - 3; // Lompat langsung ke profil detail=192
-        } else if (withExif.length > MAX_ANIMATED_STICKER_BYTES * 1.5 && i < profiles.length - 4) {
-          i = profiles.length - 4; // Lompat ke profil detail=256
+        // Lompati hanya 1-2 tingkat bila ukuran masih sangat jauh (> 2.3x batas, mis. video noise ekstrem),
+        // sehingga video normal tetap mendapatkan 12-15 FPS yang mulus.
+        if (withExif.length > MAX_ANIMATED_STICKER_BYTES * 2.3 && i + 2 < profiles.length) {
+          i += 1;
         }
       }
       return fs.statSync(outPath).size;
@@ -485,10 +512,32 @@ export class StickerService {
     inputPath: string,
     outPath: string,
     maxSeconds: number = MAX_SOUND_DURATION_SEC,
-  ): Promise<{ readonly audioSeconds: number; readonly soundSha256: string }> {
+    audioLeadMs: number = 0,
+  ): Promise<{
+    readonly audioSeconds: number;
+    readonly audioDurationMs: number;
+    readonly soundSha256: string;
+  }> {
     const maxAudioBytes = 950_000;
     const bitrates = ["32k", "24k", "16k"] as const;
-    const safeCapSec = Math.min(MAX_SOUND_DURATION_SEC, Math.max(1, maxSeconds));
+    const safeCapSec = Number(
+      Math.min(MAX_SOUND_DURATION_SEC, Math.max(0.5, maxSeconds)).toFixed(3),
+    );
+    // Aktifkan pre-lead hanya bila klip >= 1.2 detik agar klip super pendek tidak terpotong
+    const effectiveLeadSec =
+      audioLeadMs > 0 && safeCapSec >= 1.2
+        ? Number(Math.min(0.18, audioLeadMs / 1000).toFixed(3))
+        : 0;
+
+    const audioFilterChain = [
+      "aresample=48000:async=1:first_pts=0",
+      ...(effectiveLeadSec > 0
+        ? [`atrim=start=${effectiveLeadSec}:duration=${safeCapSec}`, "asetpts=PTS-STARTPTS"]
+        : [`atrim=start=0:duration=${safeCapSec}`, "asetpts=PTS-STARTPTS"]),
+      "afade=t=in:st=0:d=0.003",
+      `apad=whole_dur=${safeCapSec}`,
+    ].join(",");
+
     let lastStderr = "";
 
     for (const bitrate of bitrates) {
@@ -502,15 +551,19 @@ export class StickerService {
         "-y",
         "-i",
         inputPath,
-        "-t",
-        String(safeCapSec),
         "-vn",
         "-map",
         "0:a:0",
         "-af",
-        "aresample=async=1:first_pts=0,afade=t=in:st=0:d=0.008",
+        audioFilterChain,
+        "-t",
+        String(safeCapSec),
         "-c:a",
         "libopus",
+        "-application",
+        "lowdelay",
+        "-frame_duration",
+        "20",
         "-b:a",
         bitrate,
         "-vbr",
@@ -536,13 +589,18 @@ export class StickerService {
         }
         const soundSha256 = crypto.createHash("sha256").update(oggBuffer).digest("base64");
         const probe = await probeMediaFile(outPath).catch(() => null);
-        // WhatsApp Sound Sticker membatasi durasi integer < 10 detik (1..9 detik)
-        const maxIntSeconds = Math.min(9, Math.floor(safeCapSec));
+        const measuredSec =
+          probe && probe.durationSec > 0 ? Math.min(MAX_SOUND_DURATION_SEC, probe.durationSec) : safeCapSec;
+        const audioDurationMs = Math.max(
+          500,
+          Math.min(MAX_SOUND_DURATION_SEC * 1000, Math.round(measuredSec * 1000)),
+        );
+        // Batas maksimal durasi Sound Sticker: 1..10 detik (<= 10.000 ms)
         const audioSeconds = Math.max(
           1,
-          Math.min(maxIntSeconds, Math.round(probe?.durationSec || 3)),
+          Math.min(MAX_SOUND_DURATION_SEC, Math.round(measuredSec)),
         );
-        return { audioSeconds, soundSha256 };
+        return { audioSeconds, audioDurationMs, soundSha256 };
       }
     }
 
@@ -1114,11 +1172,20 @@ export class StickerService {
           );
         }
 
-        const rawDur = probe.durationSec > 0 ? probe.durationSec : 5;
-        const clipSec = Number(Math.min(MAX_SOUND_DURATION_SEC, Math.max(1, rawDur)).toFixed(2));
+        const overlapDur =
+          probe.videoDurationSec > 0 && probe.audioDurationSec > 0
+            ? Math.min(probe.videoDurationSec, probe.audioDurationSec)
+            : probe.durationSec;
+        const rawDur = overlapDur > 0 ? overlapDur : 5;
+        const clipSec = Number(Math.min(MAX_SOUND_DURATION_SEC, Math.max(0.8, rawDur)).toFixed(3));
         const [, opus] = await Promise.all([
           this.renderAnimatedWebpWithExif(params.videoPath, stickerPath, meta, clipSec, cropMode),
-          this.transcodeAudioToOpus(params.videoPath, audioPath, clipSec),
+          this.transcodeAudioToOpus(
+            params.videoPath,
+            audioPath,
+            clipSec,
+            SOUND_STICKER_VIDEO_AUDIO_LEAD_MS,
+          ),
         ]);
 
         const soundMeta: StickerExifMetadata = {
@@ -1127,7 +1194,8 @@ export class StickerService {
           soundSha256: opus.soundSha256,
         };
         const linkedWebp = injectWebpExif(fs.readFileSync(stickerPath), soundMeta, {
-          forceAnimatedDurationMs: Math.round(opus.audioSeconds * 1000),
+          forceAnimatedDurationMs: opus.audioDurationMs,
+          syncAnimatedLoopDurationMs: opus.audioDurationMs,
         });
         fs.writeFileSync(stickerPath, linkedWebp);
 
@@ -1221,7 +1289,7 @@ export class StickerService {
           soundSha256: opus.soundSha256,
         };
         const linkedWebp = injectWebpExif(fs.readFileSync(stickerPath), soundMeta, {
-          forceAnimatedDurationMs: Math.round(opus.audioSeconds * 1000),
+          forceAnimatedDurationMs: opus.audioDurationMs,
         });
         fs.writeFileSync(stickerPath, linkedWebp);
 

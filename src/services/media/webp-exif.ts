@@ -14,6 +14,12 @@ export interface InjectWebpExifOptions {
    * menjadi 1-frame Animated WebP (`VP8X` + `ANIM` + `ANMF` + `EXIF`) sesuai syarat Sound Sticker WA.
    */
   readonly forceAnimatedDurationMs?: number;
+  /**
+   * Bila > 0 dan input sudah berupa Animated WebP (`ANIM` + `ANMF`), menyelaraskan total durasi
+   * seluruh frame `ANMF` agar sama persis (dalam milidetik) dengan durasi audio Ogg Opus,
+   * sehingga siklus loop visual & audio tidak pernah meleset (0 ms drift).
+   */
+  readonly syncAnimatedLoopDurationMs?: number;
 }
 
 interface RiffChunk {
@@ -215,7 +221,55 @@ export function injectWebpExif(
 
   if (hasAnimChunks) {
     const xmpChunks = chunks.filter((c) => c.fourCC === "XMP ");
-    const bodyChunks = chunks.filter((c) => c.fourCC !== "VP8X" && c.fourCC !== "XMP ");
+    const bodyChunks = chunks
+      .filter((c) => c.fourCC !== "VP8X" && c.fourCC !== "XMP ")
+      .map((c) => (c.fourCC === "ANMF" ? { fourCC: "ANMF", data: Buffer.from(c.data) } : c));
+
+    const targetLoopMs = Math.round(options?.syncAnimatedLoopDurationMs ?? 0);
+    if (targetLoopMs >= 200) {
+      const anmfChunks = bodyChunks.filter((c) => c.fourCC === "ANMF" && c.data.length >= 16);
+      if (anmfChunks.length > 0) {
+        let currentTotalMs = 0;
+        const durations = anmfChunks.map((c) => {
+          const d = readUInt24LE(c.data, 12);
+          const safeD = d > 0 ? d : 66;
+          currentTotalMs += safeD;
+          return safeD;
+        });
+
+        let deltaMs = targetLoopMs - currentTotalMs;
+        // Hanya selaraskan bila durasi klip memang berasal dari timeline yang sama (selisih <= 2500 ms)
+        if (deltaMs !== 0 && Math.abs(deltaMs) <= 2_500) {
+          const minFrameMs = 16;
+          const count = durations.length;
+          // Sebar selisih secara merata dari frame terakhir ke awal agar ritme antar-frame tetap halus
+          let safetyPass = 0;
+          while (deltaMs !== 0 && safetyPass < 8) {
+            safetyPass += 1;
+            let changedInPass = false;
+            for (let idx = count - 1; idx >= 0 && deltaMs !== 0; idx--) {
+              if (deltaMs > 0) {
+                durations[idx] = durations[idx]! + 1;
+                deltaMs -= 1;
+                changedInPass = true;
+              } else if (durations[idx]! > minFrameMs) {
+                durations[idx] = durations[idx]! - 1;
+                deltaMs += 1;
+                changedInPass = true;
+              }
+            }
+            if (!changedInPass) break;
+          }
+          if (deltaMs > 0) {
+            durations[count - 1] = durations[count - 1]! + deltaMs;
+          }
+          for (let idx = 0; idx < count; idx++) {
+            writeUInt24LE(anmfChunks[idx]!.data, durations[idx]!, 12);
+          }
+        }
+      }
+    }
+
     const vp8xPayload = Buffer.alloc(10, 0);
     const oldFlags = existingVp8x?.data[0] ?? 0;
     vp8xPayload[0] =

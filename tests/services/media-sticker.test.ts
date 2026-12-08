@@ -29,6 +29,8 @@ import {
   buildStickerVideoFilter,
   MAX_SOUND_DURATION_SEC,
   parseStickerCommandOptions,
+  probeMediaFile,
+  SOUND_STICKER_VIDEO_AUDIO_LEAD_MS,
   StickerService,
   type ConvertedStickerOutput,
   type StickerReverseMode,
@@ -331,7 +333,7 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
   });
 
   it("routes .toimg on animated stickers to GIF, Sound Stickers to lightweight MP4 video, and .toimg mp3 to MP3", async () => {
-    expect(MAX_SOUND_DURATION_SEC).toBe(9);
+    expect(MAX_SOUND_DURATION_SEC).toBe(10);
     const sentMedia: OutboundMediaPayload[] = [];
     const fakeStickerService = {
       async convertStickerMedia(params: {
@@ -850,18 +852,77 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
           const exifMeta = extractWhatsappExifJson(webpBytes);
           const anim = extractAnimatedWebpFrames(webpBytes, 300);
           const totalAnmfMs = anim.frames.reduce((acc, f) => acc + f.durationMs, 0);
+          const opusProbe = await probeMediaFile(built.audioFilePath);
+          const opusMs = Math.round(opusProbe.durationSec * 1000);
 
           expect(isAnimatedWebp(webpBytes)).toBe(true);
           // Strictly under WhatsApp Android's 500,000 decimal byte limit even on heavy particle noise!
           expect(webpBytes.length).toBeLessThan(500_000);
           expect(anim.canvasWidth).toBe(512);
           expect(anim.canvasHeight).toBe(512);
-          expect(totalAnmfMs).toBeLessThan(10_000);
-          expect(built.audioSeconds).toBeLessThanOrEqual(9);
+          // Must preserve full 10s clip duration (never cut to 6s!) and lock ANMF loop to <= 10,000 ms!
+          expect(totalAnmfMs).toBeGreaterThanOrEqual(9_800);
+          expect(totalAnmfMs).toBeLessThanOrEqual(10_000);
+          expect(Math.abs(totalAnmfMs - Math.min(10_000, opusMs))).toBeLessThanOrEqual(5);
+          expect(built.audioSeconds).toBe(10);
+          expect(SOUND_STICKER_VIDEO_AUDIO_LEAD_MS).toBe(85);
           expect(exifMeta?.["sound-sha256"]).toBe(expectedSha);
           expect(exifMeta?.["emojis"]).toEqual(["🔊"]);
         } finally {
           built.cleanup();
+        }
+
+        // Also test mismatched stream lengths (e.g. 3.40s video + 3.90s audio) -> both locked to ~3.40s with 0ms loop drift!
+        const mismatchMp4 = path.join(tmpDir, "mismatch_av.mp4");
+        execFileSync(
+          "ffmpeg",
+          [
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=480x480:rate=24:duration=3.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=660:sample_rate=48000:duration=3.9",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            mismatchMp4,
+          ],
+          { timeout: 15_000 },
+        );
+
+        const mismatchBuilt = await service.createSoundStickerFromVideo({
+          actorId: "6281234567890@s.whatsapp.net",
+          videoPath: mismatchMp4,
+          cropMode: "full",
+        });
+        try {
+          const mAnim = extractAnimatedWebpFrames(
+            fs.readFileSync(mismatchBuilt.stickerFilePath),
+            300,
+          );
+          const mWebpMs = mAnim.frames.reduce((acc, f) => acc + f.durationMs, 0);
+          const mOpusProbe = await probeMediaFile(mismatchBuilt.audioFilePath);
+          const mOpusMs = Math.round(mOpusProbe.durationSec * 1000);
+
+          // Must trim to the shared 3.4s overlap (not 3.9s) and maintain smooth >=12 FPS (>=40 frames in 3.4s)
+          expect(mAnim.frames.length).toBeGreaterThanOrEqual(40);
+          expect(mWebpMs).toBeGreaterThanOrEqual(3_350);
+          expect(mWebpMs).toBeLessThanOrEqual(3_460);
+          expect(Math.abs(mWebpMs - mOpusMs)).toBeLessThanOrEqual(2);
+        } finally {
+          mismatchBuilt.cleanup();
         }
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
