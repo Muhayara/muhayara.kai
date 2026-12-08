@@ -191,7 +191,7 @@ const CROP_MODE_KEYWORDS: Readonly<Record<string, StickerCropMode>> = {
 export function parseStickerCommandOptions(
   rawArgs: string,
   fallbackMeta: StickerExifMetadata,
-  defaultCropMode: StickerCropMode = "center",
+  defaultCropMode: StickerCropMode = "full",
 ): {
   readonly cropMode: StickerCropMode;
   readonly packMeta: StickerExifMetadata;
@@ -617,7 +617,7 @@ export class StickerService {
     readonly cropMode?: StickerCropMode;
   }): Promise<GeneratedStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
-    const cropMode = params.cropMode ?? "center";
+    const cropMode = params.cropMode ?? "full";
     const token = crypto.randomBytes(6).toString("hex");
     const outPath = path.join(this.tmpRoot, `stk_${token}.webp`);
     const startedAt = Date.now();

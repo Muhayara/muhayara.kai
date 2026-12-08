@@ -17,7 +17,7 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
   - **Facebook** (`.fb`), **Threads** (`.threads`), **Pinterest** (`.pin`), **CapCut** (`.capcut`), **Spotify** (`.spotify`), **SoundCloud** (`.soundcloud`), **Twitter / X** (`.x`), **Reddit** (`.reddit`)
   - **Auto-Detect & Statistik:** `.dl <link>` (mendeteksi ke-11 platform otomatis) dan `.mystats`
 - **Sticker Maker, Sound Sticker, AI Image Tools & View-Once Opener (`.s`, `.toimg`, `.ssound`, `.ssoundc`, `.hd`, `.removebg`, `.rvo`):**
-  - Pembuatan stiker statis (`<= 100 KB`) & animasi (`<= 500 KB`) dengan **Auto Crop 1:1 Tengah** otomatis untuk `.s` (plus mode opsional `full`, `atas`, `bawah`) dan metadata RIFF EXIF pack/author.
+  - Pembuatan stiker statis (`<= 100 KB`) & animasi (`<= 500 KB`) dengan default **Utuh Tanpa Crop (`full`)** untuk `.s` (tambahkan `.s crop`, `.s atas`, atau `.s bawah` bila ingin di-crop 1:1) dan metadata RIFF EXIF pack/author.
   - **AI Ultra HD & Penghapus Background (`.hd`, `.removebg`)**: Penjernih foto/stiker `2x` / `4x` Ultra HD (`.hd`, `.hd 4`) dan penghapus background menjadi **PNG Transparan** (`.removebg`) atau langsung menjadi **Stiker WA Transparan** (`.removebg s`).
   - Konversi balik cerdas (`.toimg`: stiker statis → PNG, stiker animasi → GIF, Sound Sticker → Video MP4 ringan atau `.toimg mp3` / `.tomp3`).
   - **Stiker Bersuara (WhatsApp Beta Sound Sticker, maks. `10 detik`, WebP `< 500 KB`)**: `.ssound` untuk rasio utuh tanpa crop (`full` + padding transparan) dan `.ssoundc` untuk otomatis crop `1:1` tepat di tengah (`center`), mendukung **mode 2-langkah urutan bebas bolak-balik** serta penyaringan pesan ganda WhatsApp `[HD]` (`associatedChildMessage`).

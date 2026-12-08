@@ -421,12 +421,20 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
 });
 
 describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture", () => {
-  it("defaults .s and .ssoundc to 1:1 center crop while .ssound defaults to full (no crop)", async () => {
+  it("defaults .s and .ssound to full (no crop) while .s crop and .ssoundc crop 1:1 center", async () => {
     const def = { packName: "Muhayara.Kai", publisher: "Kai" };
 
     expect(parseStickerCommandOptions("", def)).toEqual({
+      cropMode: "full",
+      packMeta: def,
+    });
+    expect(parseStickerCommandOptions("crop", def)).toEqual({
       cropMode: "center",
       packMeta: def,
+    });
+    expect(parseStickerCommandOptions("crop Custom Pack | Kai", def)).toEqual({
+      cropMode: "center",
+      packMeta: { packName: "Custom Pack", publisher: "Kai" },
     });
     expect(parseStickerCommandOptions("", def, "full")).toEqual({
       cropMode: "full",
@@ -449,7 +457,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       packMeta: def,
     });
     expect(parseStickerCommandOptions("Custom Pack | Kai", def)).toEqual({
-      cropMode: "center",
+      cropMode: "full",
       packMeta: { packName: "Custom Pack", publisher: "Kai" },
     });
 

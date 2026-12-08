@@ -25,7 +25,7 @@
 - `.health clean` membersihkan file temp gantung (`> 30 menit`) secara aman.
 
 ### 5. Sticker Maker & WhatsApp Beta Sound Sticker (`src/services/media/` & `src/commands/media/`)
-- `.s` / `.sticker`: foto, GIF, atau video pendek (maks. `8 detik`) → stiker WebP 512×512 (`<= 100 KB` statis / `<= 500 KB` animasi) dengan **Auto Crop 1:1 Tengah (`center`)** sebagai default untuk media `9:16` / `16:9` (sesuai `docs/rencana-panduan-bot-crop-stiker-wa.md` & `docs/video-9-16.mp4`), mendukung mode opsional `full` (utuh + padding), `atas`, dan `bawah`, serta injeksi metadata RIFF EXIF.
+- `.s` / `.sticker`: foto, GIF, atau video pendek (maks. `8 detik`) → stiker WebP 512×512 (`<= 100 KB` statis / `<= 500 KB` animasi) dengan default **Utuh Tanpa Crop (`full` + padding transparan)**, mendukung mode opsional `.s crop` (1:1 tengah), `.s atas`, dan `.s bawah`, serta injeksi metadata RIFF EXIF.
 - `.toimg` (alias `.topng`, `.togif`, `.tovid`, `.tomp3`):
   - Stiker statis → Gambar **PNG**.
   - Stiker animasi tanpa suara → **GIF WhatsApp** (`gifPlayback: true`, full `ANMF` RGBA delta canvas compositor).

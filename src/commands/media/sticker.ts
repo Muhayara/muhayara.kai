@@ -32,8 +32,8 @@ export function createStickerCommand(
     aliases: ["sticker", "stiker"],
     category: "media",
     description:
-      "Ubah foto, GIF, atau video menjadi stiker WhatsApp 1:1 (otomatis crop tengah, mendukung mode full/atas/bawah).",
-    usage: "s [full|atas|bawah] [Nama Pack | Author]",
+      "Ubah foto, GIF, atau video menjadi stiker WhatsApp utuh tanpa crop (tambahkan 'crop', 'atas', atau 'bawah' jika ingin di-crop 1:1).",
+    usage: "s [crop|atas|bawah|full] [Nama Pack | Author]",
     permission: "whitelist",
     cooldownMs: 2_500,
     async run(ctx, _args, rawArgs) {
@@ -41,11 +41,11 @@ export function createStickerCommand(
       if (!target) {
         await ctx.reply(
           [
-            "🎨 *Sticker Maker (Auto Crop 1:1 Tengah)*",
-            `• Kirim/reply foto atau video (9:16 / 16:9 otomatis di-crop 1:1 tengah): \`${defaultPrefix}s\``,
-            `• Mode tanpa crop (utuh + padding): \`${defaultPrefix}s full\``,
+            "🎨 *Sticker Maker (Default Utuh / Full Tanpa Crop)*",
+            `• Kirim/reply foto, GIF, atau video (utuh tanpa crop): \`${defaultPrefix}s\``,
+            `• Mode crop 1:1 tengah: \`${defaultPrefix}s crop\``,
             `• Mode crop bagian atas/bawah: \`${defaultPrefix}s atas\` atau \`${defaultPrefix}s bawah\``,
-            `• Kustom nama pack: \`${defaultPrefix}s Pack Keren | Kai\``,
+            `• Kustom nama pack: \`${defaultPrefix}s Pack Keren | Kai\` atau \`${defaultPrefix}s crop Pack Keren | Kai\``,
           ].join("\n"),
         );
         return;
@@ -63,6 +63,7 @@ export function createStickerCommand(
         const { cropMode, packMeta } = parseStickerCommandOptions(
           rawArgs,
           stickerService.defaultPackMeta,
+          "full",
         );
         const forceAnimated =
           target.kind === "video" ||
