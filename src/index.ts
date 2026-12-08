@@ -176,13 +176,10 @@ async function main(): Promise<void> {
     audit,
     tmpRoot,
     isConnected: () => connection.getConnectionStatus().connected,
-    sendReminder: async ({ chatId, text, mentions }) => {
-      if (mentions && mentions.length > 0) {
-        await connection.sender.replyWithMentions(chatId, text, mentions);
-      } else {
-        await connection.sender.reply(chatId, text);
-      }
-    },
+    sendReminder: ({ chatId, text, mentions }) =>
+      mentions?.length
+        ? connection.sender.replyWithMentions(chatId, text, mentions)
+        : connection.sender.reply(chatId, text),
   });
   const healthService = new HealthService({
     env,

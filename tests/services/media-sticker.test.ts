@@ -774,12 +774,17 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
     }
   });
 
-  it("converts real 9:16 docs/video-9-16.mp4 into a 512x512 1:1 center-cropped animated sound sticker < 490 KB", async () => {
-    const sampleVideo = path.resolve("/home/kai/projek/wa-bot/docs/video-9-16.mp4");
-    if (!fs.existsSync(sampleVideo)) return;
-
+  it("center-crops a synthetic 9:16 video with audio into a 512x512 animated sound sticker", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-crop916-"));
     try {
+      const sampleVideo = path.join(tmpDir, "portrait.mp4");
+      execFileSync("ffmpeg", [
+        "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=180x320:rate=15:duration=2",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+        "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", sampleVideo,
+      ], { timeout: 15_000 });
+
       const env = parseEnv({
         OWNER_NUMBERS: "6281234567890",
         DB_PATH: path.join(tmpDir, "bot.db"),
@@ -788,6 +793,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       const soundSticker = await service.createSoundStickerFromVideo({
         actorId: "6281234567890@s.whatsapp.net",
         videoPath: sampleVideo,
+        cropMode: "center",
       });
 
       try {
@@ -806,7 +812,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it(
     "embeds exact Ogg Opus base64 sound-sha256 inside WebP 0x5741 EXIF and keeps even 10s high-noise particle HD video < 500,000 bytes & audioSeconds <= 9",

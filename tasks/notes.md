@@ -78,6 +78,11 @@
 - **Migrasi 1:1 Aman (`pnpm auth:migrate`)**: Memigrasikan dan memverifikasi seluruh sesi `./data/auth/` ke `./data/auth.db` tanpa perlu scan QR ulang dan tanpa menghapus folder lama secara otomatis.
 - **Deployment & 1-Command Git Sync**: `deploy/systemd/wa-bot.service`, supervisor POSIX ringan `deploy/chroot/run-wabot.sh` (`~2 MB` RAM untuk chroot tanpa `systemd`), skrip tarik update `./scripts/update-bot.sh`, serta dokumentasi `docs/ARM64-DEPLOY.md`.
 
+### 13. Keandalan pengingat dan pemrosesan media
+- Scheduler menetapkan status `done` setelah Sender mengembalikan ID pesan. Pengingat tanpa ID tetap menunggu percobaan berikutnya dalam batas keterlambatan 15 menit.
+- Unduhan platform dan `.play` memakai slot `DOWNLOAD_CONCURRENCY` hingga normalisasi media selesai.
+- Tes crop 9:16 membuat video dan audio sintetis dengan FFmpeg di direktori sementara.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)

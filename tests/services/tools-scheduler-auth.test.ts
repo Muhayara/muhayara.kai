@@ -109,6 +109,26 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
     expect(replies.at(-1)).toContain("Good morning friend");
   });
 
+  it("keeps a reminder pending when the sender loses its socket and retries on the next tick", async () => {
+    const now = Date.now();
+    const userId = "user@s.whatsapp.net";
+    const row = db.createReminder({ chatId: userId, userId, message: "Cek oven", triggerAt: now });
+    let messageId: string | undefined;
+    const scheduler = new SchedulerService({
+      store: db,
+      tmpRoot: os.tmpdir(),
+      logger: silentLogger,
+      isConnected: () => true,
+      sendReminder: async () => messageId,
+    });
+
+    expect(await scheduler.processDueReminders(now)).toEqual({ sent: 0, missed: 0 });
+    expect(db.listDuePendingReminders(now, 1)[0]?.id).toBe(row.id);
+    messageId = "sent-after-reconnect";
+    expect(await scheduler.processDueReminders(now + 1000)).toEqual({ sent: 1, missed: 0 });
+    expect(await scheduler.processDueReminders(now + 2000)).toEqual({ sent: 0, missed: 0 });
+  });
+
   it("parses relative & WIB reminder times, enforces max 10 active reminders, delivers due items, and marks >=15m overdue as missed", async () => {
     // Fixed reference timestamp: 2026-12-08 01:00:00 UTC == 08:00:00 WIB
     const baseNowMs = Date.UTC(2026, 11, 8, 1, 0, 0, 0);
@@ -175,6 +195,7 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
         isConnected: () => true,
         sendReminder: async (payload) => {
           delivered.push(payload);
+          return "sent-id";
         },
       });
 

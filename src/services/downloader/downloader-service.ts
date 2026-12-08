@@ -91,6 +91,24 @@ export class DownloaderService {
     });
   }
 
+  private queueDownload<T extends { readonly files: readonly DownloadedMediaFile[] }>(
+    jobDir: string,
+    fetchFiles: () => Promise<T>,
+  ) {
+    return this.queue.add(async () => {
+      const result = await fetchFiles();
+      const normalized = result.files.length
+        ? await normalizeDownloadedFilesForWhatsApp({
+            files: result.files,
+            jobDir,
+            maxBytes: this.maxMediaBytes,
+            logger: this.logger,
+          })
+        : { files: [], droppedReasons: [] };
+      return { result, normalized };
+    });
+  }
+
   public async download(params: {
     readonly userId: string;
     readonly platform: DownloadPlatform;
@@ -129,7 +147,7 @@ export class DownloaderService {
     };
 
     try {
-      const result = await this.queue.add(async (): Promise<{
+      const job = await this.queueDownload(jobDir, async (): Promise<{
         files: DownloadedMediaFile[];
         errors: string[];
       }> => {
@@ -198,21 +216,12 @@ export class DownloaderService {
         }
       });
 
-      if (!result) {
+      if (!job) {
         await cleanup();
         return { files: [], errors: ["Antrean unduhan dibatalkan."], cleanup };
       }
 
-      const normalized =
-        result.files.length > 0
-          ? await normalizeDownloadedFilesForWhatsApp({
-              files: result.files,
-              jobDir,
-              maxBytes: this.maxMediaBytes,
-              logger: this.logger,
-            })
-          : { files: [], droppedReasons: [] };
-
+      const { result, normalized } = job;
       const finalFiles = normalized.files;
       const finalErrors = [...result.errors, ...normalized.droppedReasons];
       const durationMs = Date.now() - startedAt;
@@ -300,7 +309,7 @@ export class DownloaderService {
     };
 
     try {
-      const result = await this.queue.add(() =>
+      const job = await this.queueDownload(jobDir, () =>
         searchAndDownloadSong({
           query: params.query,
           jobDir,
@@ -310,22 +319,12 @@ export class DownloaderService {
         }),
       );
 
-      if (!result || result.files.length === 0) {
+      if (!job) {
         await cleanup();
-        return {
-          files: [],
-          trackMeta: null,
-          errors: result?.errors ?? ["Antrean pencarian lagu dibatalkan."],
-          cleanup,
-        };
+        return { files: [], trackMeta: null, errors: ["Antrean pencarian lagu dibatalkan."], cleanup };
       }
 
-      const normalized = await normalizeDownloadedFilesForWhatsApp({
-        files: result.files,
-        jobDir,
-        maxBytes: this.maxMediaBytes,
-        logger: this.logger,
-      });
+      const { result, normalized } = job;
       if (normalized.files.length === 0) {
         await cleanup();
         return {

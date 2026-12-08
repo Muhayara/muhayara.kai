@@ -3,7 +3,14 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { parseEnv } from "../../src/config/env.js";
+import { DownloaderService } from "../../src/services/downloader/downloader-service.js";
+import * as normalizer from "../../src/services/downloader/media-normalizer.js";
+import * as playProvider from "../../src/services/downloader/providers/jerexd-platforms.js";
+import * as xProvider from "../../src/services/downloader/providers/x.js";
+import { createLogger } from "../../src/utils/logger.js";
 import { createDlCommand } from "../../src/commands/downloader/dl.js";
 import { createMystatsCommand } from "../../src/commands/downloader/mystats.js";
 import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
@@ -257,6 +264,43 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
 
   afterEach(() => {
     db.close();
+  });
+
+  it("holds the downloader queue slot through normalization for both .dl and .play", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-dl-queue-"));
+    try {
+      const env = parseEnv({
+        OWNER_NUMBERS: "628000000000",
+        DB_PATH: path.join(tmpDir, "bot.db"),
+        DOWNLOAD_CONCURRENCY: "1",
+      });
+      const service = new DownloaderService(env, db, createLogger("silent"));
+      const file = { kind: "audio" as const, filePath: path.join(tmpDir, "sample.mp3") };
+      const result = { files: [file], errors: [] };
+      vi.spyOn(xProvider, "downloadTwitterMedia").mockResolvedValue(result);
+      vi.spyOn(playProvider, "searchAndDownloadSong").mockResolvedValue({ ...result, trackMeta: null });
+      const events: string[] = [];
+      vi.spyOn(normalizer, "normalizeDownloadedFilesForWhatsApp").mockImplementation(async () => {
+        events.push("start");
+        expect(service.getQueueStats().running).toBe(1);
+        await nextTurn();
+        events.push("end");
+        return { files: [file], droppedReasons: [] };
+      });
+
+      const results = await Promise.all([
+        service.download({ userId: "user", platform: "x", url: "https://x.com/test/status/1" }),
+        service.playSong({ userId: "user", query: "sample" }),
+      ]);
+      expect(events).toEqual(["start", "end", "start", "end"]);
+      for (const outcome of results) {
+        expect(outcome.files).toEqual([file]);
+        await outcome.cleanup();
+      }
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   function makeCtx(

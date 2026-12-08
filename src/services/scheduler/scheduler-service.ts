@@ -150,7 +150,7 @@ export interface SchedulerServiceDeps {
     readonly chatId: string;
     readonly text: string;
     readonly mentions?: readonly string[];
-  }) => Promise<void>;
+  }) => Promise<string | undefined>;
   readonly tickIntervalMs?: number;
 }
 
@@ -238,12 +238,14 @@ export class SchedulerService {
         ].join("\n");
 
         try {
-          await this.deps.sendReminder({
+          const messageId = await this.deps.sendReminder({
             chatId: row.chatId,
             text: body,
             ...(isGroup ? { mentions: [row.userId] } : {}),
           });
-          // Status diubah ke 'done' HANYA setelah pengiriman berhasil
+          if (!messageId) {
+            throw new Error("Pengiriman pengingat belum menghasilkan ID pesan.");
+          }
           this.deps.store.updateReminderStatus(row.id, "done");
           sent += 1;
           this.deps.audit?.record({
