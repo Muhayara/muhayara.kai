@@ -905,7 +905,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       const sampleVideo = path.join(tmpDir, "portrait.mp4");
       execFileSync("ffmpeg", [
         "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-i", "testsrc2=size=180x320:rate=15:duration=2",
+        "-f", "lavfi", "-i", "testsrc2=size=180x320:rate=24:duration=2",
         "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", sampleVideo,
       ], { timeout: 15_000 });
@@ -929,8 +929,20 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
         const extracted = extractAnimatedWebpFrames(webpBuf);
         expect(extracted.canvasWidth).toBe(512);
         expect(extracted.canvasHeight).toBe(512);
-        expect(extracted.frames.length).toBeGreaterThan(10);
+        expect(extracted.frames.length).toBeGreaterThanOrEqual(46);
+        expect(Math.max(...extracted.frames.map((frame) => frame.durationMs))).toBeLessThanOrEqual(45);
         expect(fs.statSync(soundSticker.audioFilePath).size).toBeGreaterThan(1_000);
+
+        const exported = await service.convertStickerMedia({
+          actorId: "6281234567890@s.whatsapp.net",
+          stickerPath: soundSticker.stickerFilePath,
+          audioPath: soundSticker.audioFilePath,
+        });
+        try {
+          expect(await probeMediaFile(exported.filePath)).toMatchObject({ videoFps: 24, hasAudio: true });
+        } finally {
+          exported.cleanup();
+        }
       } finally {
         soundSticker.cleanup();
       }
@@ -1000,6 +1012,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
           expect(anim.canvasWidth).toBe(512);
           expect(anim.canvasHeight).toBe(512);
           // Must preserve full 10s clip duration (never cut to 6s!) and lock ANMF loop to <= 10,000 ms!
+          expect(anim.frames.length).toBeGreaterThanOrEqual(120);
           expect(totalAnmfMs).toBeGreaterThanOrEqual(9_800);
           expect(totalAnmfMs).toBeLessThanOrEqual(10_000);
           expect(Math.abs(totalAnmfMs - Math.min(10_000, opusMs))).toBeLessThanOrEqual(5);
@@ -1067,7 +1080,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     },
-    25_000,
+    45_000,
   );
 
   it("handles all 3 Baileys v7 View-Once formats, recovers stripped mediaKey from ViewOnceCache, and delivers .rvo / .rvo dm", async () => {

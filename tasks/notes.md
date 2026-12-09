@@ -96,6 +96,10 @@
 - `.toimg` mengirim Sound Sticker sebagai video MP4 bersuara. `.toimg webm` menyediakan ekspor dokumen dengan transparansi.
 - `.group admin` dan `.group semua` memakai aksi yang sama dengan `.group close` dan `.group open`.
 
+### 17. Kelancaran animasi Sound Sticker
+- Untuk sumber video, `.sac` dan `.ssound` mencoba hingga 24 FPS sesuai frame rate sumber. Profil kompresi menurunkan detail gambar sebelum beralih ke FPS lebih rendah.
+- Ekspor `.toimg` mengikuti durasi frame animasi hingga 24 FPS agar konversi ulang tidak turun ke 15 FPS secara otomatis.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)

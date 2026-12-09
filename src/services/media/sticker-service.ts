@@ -95,6 +95,7 @@ export interface MediaProbeSummary {
   readonly height: number;
   readonly durationSec: number;
   readonly videoDurationSec: number;
+  readonly videoFps: number;
   readonly audioDurationSec: number;
 }
 
@@ -105,7 +106,7 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
       "-v",
       "error",
       "-show_entries",
-      "format=duration:stream=codec_type,codec_name,width,height,duration:stream_tags=alpha_mode",
+      "format=duration:stream=codec_type,codec_name,width,height,duration,avg_frame_rate:stream_tags=alpha_mode",
       "-of",
       "json",
       filePath,
@@ -121,6 +122,7 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
     streams?: Array<{
       codec_type?: string;
       codec_name?: string;
+      avg_frame_rate?: string;
       tags?: { alpha_mode?: string; ALPHA_MODE?: string };
       width?: number;
       height?: number;
@@ -135,11 +137,17 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
   let width = 0;
   let height = 0;
   let videoDurationSec = 0;
+  let videoFps = 0;
   let audioDurationSec = 0;
 
   for (const s of parsed.streams ?? []) {
     const sDur = Number(s.duration ?? 0);
     if (s.codec_type === "video") {
+      if (!hasVideo) {
+        const [numerator, denominator] = (s.avg_frame_rate ?? "").split("/").map(Number);
+        const fps = (numerator ?? 0) / (denominator ?? 1);
+        videoFps = Number.isFinite(fps) && fps > 0 ? fps : 0;
+      }
       hasVideo = true;
       hasVp9Alpha ||= s.codec_name === "vp9" && (s.tags?.alpha_mode ?? s.tags?.ALPHA_MODE) === "1";
       width = Math.max(width, Number(s.width ?? 0));
@@ -175,6 +183,7 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
     height,
     durationSec,
     videoDurationSec,
+    videoFps,
     audioDurationSec,
   };
 }
@@ -438,13 +447,20 @@ export class StickerService {
     meta: StickerExifMetadata,
     maxSeconds: number = MAX_STICKER_DURATION_SEC,
     cropMode: StickerCropMode = "center",
-    hasVp9Alpha: boolean = false,
+    soundVideo?: MediaProbeSummary,
   ): Promise<number> {
-    // Tangga profil Motion-First: mempertahankan FPS tinggi (12-15 fps = 66-83 ms/frame) agar gerakan mulut/beat
-    // sinkron presisi dengan suara, menurunkan detail spasial terlebih dahulu sebelum menurunkan FPS,
-    // serta TIDAK PERNAH memotong durasi `maxSeconds` agar loop visual & audio selalu 1:1.
-    const profiles =
-      maxSeconds > 7
+    // Kurangi detail sebelum FPS agar gerakan tetap halus tanpa memotong durasi audio.
+    const profiles = soundVideo
+      ? [
+          { fps: 24, q: 42, dur: maxSeconds, detail: 448 },
+          { fps: 24, q: 28, dur: maxSeconds, detail: 320 },
+          { fps: 24, q: 16, dur: maxSeconds, detail: 224 },
+          { fps: 20, q: 10, dur: maxSeconds, detail: 160 },
+          { fps: 15, q: 8, dur: maxSeconds, detail: 128 },
+          { fps: 12, q: 5, dur: maxSeconds, detail: 128 },
+          { fps: 8, q: 4, dur: maxSeconds, detail: 128 },
+        ]
+      : maxSeconds > 7
         ? [
             { fps: 15, q: 38, dur: maxSeconds, detail: 448 },
             { fps: 12, q: 32, dur: maxSeconds, detail: 384 },
@@ -467,7 +483,8 @@ export class StickerService {
     try {
       for (let i = 0; i < profiles.length; i++) {
         const p = profiles[i]!;
-        const filter = buildStickerVideoFilter(cropMode, p.fps, p.detail);
+        const sourceFps = soundVideo?.videoFps || p.fps;
+        const filter = buildStickerVideoFilter(cropMode, Math.min(p.fps, sourceFps), p.detail);
         const res = await runMediaProcess(
           "ffmpeg",
           [
@@ -478,7 +495,7 @@ export class StickerService {
             "4",
             "-y",
             // The native VP9 decoder drops the WebM alpha plane.
-            ...(hasVp9Alpha ? ["-c:v", "libvpx-vp9"] : []),
+            ...(soundVideo?.hasVp9Alpha ? ["-c:v", "libvpx-vp9"] : []),
             "-i",
             inputPath,
             "-t",
@@ -805,7 +822,7 @@ export class StickerService {
     audioPath: string | null,
     keepAlpha = false,
   ): Promise<void> {
-    const extracted = extractAnimatedWebpFrames(rawWebpBytes);
+    const extracted = extractAnimatedWebpFrames(rawWebpBytes, 240);
     if (extracted.frames.length === 0) {
       if (audioPath) {
         await this.renderStaticStickerWithAudio(rawWebpBytes, audioPath, outPath, token, keepAlpha);
@@ -873,7 +890,9 @@ export class StickerService {
         targetTotalMs = Math.max(animLoopMs, Math.min(15_000, audioMs + 150));
       }
 
-      const fps = 15;
+      // Use the shortest frame delay so merged or held frames do not lower the export rate.
+      const shortestFrameMs = Math.min(...extracted.frames.map((frame) => frame.durationMs));
+      const fps = Math.min(24, Math.max(15, Math.round(1_000 / shortestFrameMs)));
       const tickMs = 1_000 / fps;
       const ffArgs = [
         "-loglevel",
@@ -975,7 +994,7 @@ export class StickerService {
               }
 
               accMs += metaFrame.durationMs;
-              while (accMs >= tickMs && !stdinBroken && child.stdin.writable) {
+              while (accMs + 1 >= tickMs && !stdinBroken && child.stdin.writable) {
                 const ok = child.stdin.write(Buffer.from(frameBytes));
                 emittedFrames += 1;
                 emittedMs += tickMs;
@@ -1015,6 +1034,9 @@ export class StickerService {
             child.stdin.end();
           }
         })().catch((err) => {
+          // With -shortest FFmpeg can close stdin during drain after finishing a valid file.
+          // The child close handler checks its exit code and the output.
+          if (stdinBroken) return;
           if (!child.stdin.destroyed) child.stdin.destroy();
           reject(err);
         });
@@ -1210,7 +1232,7 @@ export class StickerService {
         const rawDur = overlapDur > 0 ? overlapDur : 5;
         const clipSec = Number(Math.min(MAX_SOUND_DURATION_SEC, Math.max(0.8, rawDur)).toFixed(3));
         const [, opus] = await Promise.all([
-          this.renderAnimatedWebpWithExif(params.videoPath, stickerPath, meta, clipSec, cropMode, probe.hasVp9Alpha),
+          this.renderAnimatedWebpWithExif(params.videoPath, stickerPath, meta, clipSec, cropMode, probe),
           this.transcodeAudioToOpus(
             params.videoPath,
             audioPath,
@@ -1304,7 +1326,7 @@ export class StickerService {
               meta,
               MAX_SOUND_DURATION_SEC,
               cropMode,
-              probe.hasVp9Alpha,
+              probe,
             );
           } else {
             await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta, cropMode);
