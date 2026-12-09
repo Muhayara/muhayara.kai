@@ -168,6 +168,14 @@ export function buildWhatsappExifPayload(meta: StickerExifMetadata): Buffer {
   return Buffer.concat([tiffHeader, jsonBytes]);
 }
 
+function parseExifJson(payload: Buffer): Record<string, unknown> | null {
+  try {
+    return JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export function extractWhatsappExifJson(webp: Buffer): Record<string, unknown> | null {
   const chunks = parseWebpChunks(webp);
   const exif = chunks.find((c) => c.fourCC === "EXIF");
@@ -183,16 +191,13 @@ export function extractWhatsappExifJson(webp: Buffer): Record<string, unknown> |
     const len = payload.readUInt32BE(14);
     const off = payload.readUInt32BE(18);
     if (off + len <= payload.length) {
-      return JSON.parse(payload.subarray(off, off + len).toString("utf8")) as Record<
-        string,
-        unknown
-      >;
+      return parseExifJson(payload.subarray(off, off + len));
     }
   }
 
   const braceIdx = payload.indexOf(0x7b); // '{'
   if (braceIdx >= 0) {
-    return JSON.parse(payload.subarray(braceIdx).toString("utf8")) as Record<string, unknown>;
+    return parseExifJson(payload.subarray(braceIdx));
   }
   return null;
 }
@@ -350,6 +355,21 @@ export function injectWebpExif(
     ...chunks,
     { fourCC: "EXIF", data: exifData },
   ]);
+}
+
+export function webpHasAlpha(webp: Buffer): boolean {
+  const chunks = parseWebpChunks(webp);
+  const extended = chunks.find((chunk) => chunk.fourCC === "VP8X");
+  if (((extended?.data[0] ?? 0) & VP8X_ALPHA_FLAG) !== 0 || readDimensionsFromSimpleWebp(chunks).hasAlpha) {
+    return true;
+  }
+
+  // Some encoders omit the canvas alpha bit while individual ANMF frames carry alpha.
+  const { canvasWidth, canvasHeight, frames } = extractAnimatedWebpFrames(webp);
+  const first = frames[0];
+  const partialCanvas = first !== undefined
+    && (first.x !== 0 || first.y !== 0 || first.width < canvasWidth || first.height < canvasHeight);
+  return partialCanvas || frames.some((frame) => readDimensionsFromSimpleWebp(parseWebpChunks(frame.webpBytes)).hasAlpha);
 }
 
 export function isAnimatedWebp(webp: Buffer): boolean {

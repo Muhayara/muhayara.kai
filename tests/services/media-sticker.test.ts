@@ -17,7 +17,7 @@ import {
 } from "../../src/commands/media/soundsticker.js";
 import { createSoundStickerCropCommand } from "../../src/commands/media/soundstickerc.js";
 import { createToImgCommand } from "../../src/commands/media/toimg.js";
-import { normalizeInboundMessage } from "../../src/core/normalizer.js";
+import { extractMediaFromMessage, normalizeInboundMessage } from "../../src/core/normalizer.js";
 import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 import {
@@ -331,6 +331,115 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
       db.close();
     }
   });
+
+  it("round-trips a sound sticker with stripped quote metadata through a transparent WebM document and .sac", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-sound-roundtrip-"));
+    const db = new BotDatabase(":memory:");
+    const owner = "6281234567890";
+    const chatId = `${owner}@s.whatsapp.net`;
+    const webp = path.join(tmp, "original.webp");
+    const ogg = path.join(tmp, "original.ogg");
+    const exportedFile = path.join(tmp, "downloaded.webm");
+    const replies: string[] = [];
+
+    try {
+      execFileSync("ffmpeg", [
+        "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=s=64x32:r=12:d=1",
+        "-vf", "format=rgba,pad=96:64:16:16:color=black@0",
+        "-c:v", "libwebp_anim", "-pix_fmt", "bgra", "-lossless", "1", "-loop", "0", webp,
+      ], { timeout: 10_000 });
+      execFileSync("ffmpeg", [
+        "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=1", "-c:a", "libopus", ogg,
+      ], { timeout: 10_000 });
+      const originalBytes = fs.readFileSync(webp);
+      expect(extractAnimatedWebpFrames(originalBytes).frames.length).toBeGreaterThan(1);
+      fs.writeFileSync(webp, injectWebpExif(originalBytes, {
+        packName: "Round trip", publisher: "Test", soundSha256: "test-audio-hash",
+      }));
+
+      const args = { actorId: chatId, stickerPath: webp };
+      const env = parseEnv({ OWNER_NUMBERS: owner, DB_PATH: path.join(tmp, "bot.db") });
+      const service = new StickerService(env, createLogger("silent"));
+      await expect(service.convertStickerMedia(args)).rejects.toThrow("Audio stiker tidak tersedia");
+
+      const original = {
+        stickerMessage: {
+          url: "https://mmg.whatsapp.net/sticker",
+          audioMessage: { url: "https://mmg.whatsapp.net/audio", seconds: 1 },
+        },
+      };
+      const responder = {
+        reply: async (_chat: string, text: string) => { replies.push(text); return "reply"; },
+        react: async () => {},
+        downloadMedia: async (media: { kind: string }) => ({
+          filePath: media.kind === "document" ? exportedFile : media.kind === "audio" ? ogg : webp,
+          cleanup() {},
+        }),
+      };
+
+      const makeQuotedContext = (text: string, quotedMessage: Record<string, unknown>) =>
+        normalizeInboundMessage({
+          msg: {
+            key: { id: text, remoteJid: chatId },
+            message: { extendedTextMessage: { text, contextInfo: { stanzaId: "sticker", quotedMessage } } },
+          },
+          store: db,
+          ownerNumbers: [owner],
+          responder,
+          getRecentSoundSticker: (chat, id) =>
+            chat === chatId && id === "sticker" ? extractMediaFromMessage(original) ?? undefined : undefined,
+        })!;
+
+      const toimg = createToImgCommand(service);
+      const convertCtx = makeQuotedContext(".toimg", { stickerMessage: { isAnimated: true } });
+      await toimg.run({
+        ...convertCtx,
+        sendMedia: async (media) => {
+          expect(media).toMatchObject({ kind: "document", mimetype: "video/webm" });
+          fs.copyFileSync(media.filePath, exportedFile);
+          return "converted";
+        },
+      }, [], "");
+      expect(replies).toEqual([]);
+      const probe = await probeMediaFile(exportedFile);
+      expect(probe).toMatchObject({ width: 96, height: 64, hasAudio: true, hasVp9Alpha: true });
+      const rgba = execFileSync("ffmpeg", [
+        "-loglevel", "error", "-c:v", "libvpx-vp9", "-i", exportedFile,
+        "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1",
+      ]);
+      expect(rgba[3]).toBe(0);
+      expect(rgba[(32 * 96 + 48) * 4 + 3]).toBe(255);
+
+      const sac = createSoundStickerCropCommand(service, true);
+      const rebuildCtx = makeQuotedContext(".sac", {
+        documentMessage: { url: "https://mmg.whatsapp.net/output", mimetype: "video/webm" },
+      });
+      let rebuilt = false;
+      await sac.run({
+        ...rebuildCtx,
+        sendSoundSticker: async (payload) => {
+          const bytes = fs.readFileSync(payload.stickerFilePath);
+          const animation = extractAnimatedWebpFrames(bytes);
+          expect(animation).toMatchObject({ canvasWidth: 512, canvasHeight: 512 });
+          const firstFrame = path.join(tmp, "recreated-frame.webp");
+          fs.writeFileSync(firstFrame, animation.frames[0]!.webpBytes);
+          const pixels = execFileSync("ffmpeg", [
+            "-loglevel", "error", "-i", firstFrame, "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1",
+          ], { maxBuffer: 2 * 1024 * 1024 });
+          expect(pixels[3]).toBe(0);
+          expect((await probeMediaFile(payload.audioFilePath)).hasAudio).toBe(true);
+          rebuilt = true;
+          return "rebuilt";
+        },
+      }, [], "");
+      expect(replies).toEqual([]);
+      expect(rebuilt).toBe(true);
+    } finally {
+      db.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it("routes .toimg on animated stickers to GIF, Sound Stickers to lightweight MP4 video, and .toimg mp3 to MP3", async () => {
     expect(MAX_SOUND_DURATION_SEC).toBe(10);

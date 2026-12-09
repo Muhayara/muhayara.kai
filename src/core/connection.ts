@@ -32,6 +32,7 @@ import {
 } from "./hooks/passive-group-hooks.js";
 import type { IntakeFilter } from "./intake.js";
 import {
+  extractMediaFromMessage,
   extractTextFromMessage,
   normalizeInboundMessage,
   unwrapMessageObject,
@@ -44,6 +45,7 @@ import type {
   GroupParticipantSummary,
   GroupParticipantsAction,
   GroupSettingAction,
+  InboundMediaDescriptor,
   QuotedContext,
   RawInboundMessage,
   ResolvedGroupTarget,
@@ -128,6 +130,10 @@ export class ConnectionManager {
 
   private readonly ownerLids = new Set<string>();
   private readonly msgRetryCounterCache = createLruCacheStore(2_000, 1000 * 60 * 15);
+  private readonly recentSoundStickers = new LRUCache<string, InboundMediaDescriptor>({
+    max: 500,
+    ttl: 1000 * 60 * 30,
+  });
   private readonly groupMetadataCache = new LRUCache<string, GroupMetadata>({
     max: 300,
     ttl: 1000 * 60 * 5,
@@ -561,6 +567,17 @@ export class ConnectionManager {
         await this.sender.deleteMessage(groupJid, targetKey);
       },
     };
+  }
+
+  private cacheInboundSoundSticker(rawMsg: RawInboundMessage): void {
+    const chatId = rawMsg.key?.remoteJid;
+    const id = rawMsg.key?.id;
+    if (!chatId || !id) return;
+
+    const media = extractMediaFromMessage(unwrapMessageObject(rawMsg.message));
+    if (media?.kind === "sticker" && media.pairedAudioMessage) {
+      this.recentSoundStickers.set(`${normalizeUserJid(chatId) ?? chatId}:${id}`, media);
+    }
   }
 
   private captureInboundViewOnce(rawMsg: RawInboundMessage): void {
@@ -1158,6 +1175,7 @@ export class ConnectionManager {
               continue;
             }
 
+            this.cacheInboundSoundSticker(rawMsg);
             await this.tryHydrateSenderLid(rawMsg);
 
             const ctx = normalizeInboundMessage({
@@ -1168,6 +1186,7 @@ export class ConnectionManager {
               store: this.deps.store,
               viewOnceCache: this.deps.viewOnceCache,
               responder: this.sender,
+              getRecentSoundSticker: (chatId, id) => this.recentSoundStickers.get(`${chatId}:${id}`),
               createGroupOperations: (groupParams) =>
                 this.createGroupOperationsForMessage(groupParams),
             });

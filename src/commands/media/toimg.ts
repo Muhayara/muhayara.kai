@@ -33,7 +33,7 @@ export function createToImgCommand(
     aliases: ["topng", "togif", "tovid", "tomp3"],
     category: "media",
     description:
-      "Ubah stiker ke media asli: stiker biasa → PNG, stiker animasi → GIF, stiker bersuara → Video ringan / MP3.",
+      "Ubah stiker ke media asli: stiker biasa → PNG, stiker animasi → GIF, stiker bersuara → Video / MP3.",
     usage: "toimg [mp3 | video | gif | png]",
     permission: "whitelist",
     cooldownMs: 2_500,
@@ -44,8 +44,9 @@ export function createToImgCommand(
           [
             "🖼️ *Konversi Stiker ke Gambar / GIF / Video / MP3*",
             `Silakan *reply* sebuah stiker dengan:`,
-            `• \`${defaultPrefix}toimg\` — Otomatis: PNG (statis), GIF (animasi), atau Video MP4 ringan (stiker bersuara)`,
+            `• \`${defaultPrefix}toimg\` — Otomatis: PNG (statis), GIF (animasi), atau video bersuara (WebM jika transparan)`,
             `• \`${defaultPrefix}toimg mp3\` (atau \`${defaultPrefix}tomp3\`) — Ekstrak suara stiker audio menjadi file MP3`,
+            `• \`${defaultPrefix}toimg video\` — MP4 yang dapat diputar langsung di chat`,
             `• \`${defaultPrefix}toimg png\` — Ambil gambar statis PNG`,
           ].join("\n"),
         );
@@ -129,6 +130,14 @@ export function createToImgCommand(
               filePath: converted.filePath,
               mimetype: "video/mp4",
               gifPlayback: true,
+            });
+          } else if (converted.kind === "webm") {
+            await ctx.sendMedia({
+              kind: "document",
+              filePath: converted.filePath,
+              fileName: "sound-sticker.webm",
+              mimetype: "video/webm",
+              caption: `🔊 Audio dan transparansi dipertahankan. Reply dokumen ini dengan \`${defaultPrefix}sac\` untuk membuat stiker suara.`,
             });
           } else if (converted.kind === "video") {
             await ctx.sendMedia({

@@ -110,7 +110,8 @@ export function extractMediaFromMessage(
 
   const stk = asRecord(unwrapped.stickerMessage);
   if (stk && (stk.mediaKey || stk.directPath || stk.url)) {
-    const pairedAudio = asRecord(stk.audioMessage);
+    const audio = asRecord(stk.audioMessage) ?? asRecord(unwrapped.audioMessage);
+    const pairedAudio = audio && (audio.mediaKey || audio.directPath || audio.url) ? audio : null;
     return {
       kind: "sticker",
       mimetype: typeof stk.mimetype === "string" && stk.mimetype ? stk.mimetype : "image/webp",
@@ -195,6 +196,7 @@ export interface NormalizeMessageParams {
   readonly viewOnceCache?: ViewOnceCache;
   readonly lidToPnLookup?: (lid: string) => string | null | undefined;
   readonly responder: MessageResponder;
+  readonly getRecentSoundSticker?: (chatId: string, id: string) => InboundMediaDescriptor | undefined;
   readonly createGroupOperations?: (params: {
     readonly groupJid: string;
     readonly senderPn: string | null;
@@ -274,17 +276,18 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   if (rawQuoted || quotedViewOnce) {
     const quotedExtracted = extractTextFromMessage(rawQuoted);
     let quotedMedia = extractMediaFromMessage(rawQuoted);
-    if (stanzaId && quotedMedia?.kind === "sticker" && !quotedMedia.pairedAudioMessage) {
+    if (
+      stanzaId &&
+      asRecord(rawQuoted?.stickerMessage) &&
+      (!quotedMedia?.pairedAudioMessage?.mediaKey || !quotedMedia.rawMediaMessage.mediaKey)
+    ) {
       const cachedSent = unwrapMessageObject(
         asRecord(params.responder.getCachedSentMessage?.(stanzaId)),
       );
-      const cachedMedia = extractMediaFromMessage(cachedSent);
-      if (cachedMedia?.pairedAudioMessage) {
-        quotedMedia = {
-          ...quotedMedia,
-          seconds: cachedMedia.seconds ?? quotedMedia.seconds,
-          pairedAudioMessage: cachedMedia.pairedAudioMessage,
-        };
+      const cachedMedia = params.getRecentSoundSticker?.(chatId, stanzaId) ?? extractMediaFromMessage(cachedSent);
+      if (cachedMedia?.kind === "sticker" && cachedMedia.pairedAudioMessage) {
+        // The quote can omit both field 26 and the sticker's download fields.
+        quotedMedia = cachedMedia;
       }
     }
     const qParticipant =
