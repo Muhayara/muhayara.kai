@@ -35,6 +35,7 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
 - **Node.js** `>= 22.13.0`
 - **pnpm** (atau `npm`)
 - **System binaries:** `ffmpeg` (dengan `libwebp` & `libopus`) dan `yt-dlp`
+- **Supervisor chroot:** GNU coreutils (`stdbuf` dan `head`) untuk rotasi log langsung pada 5 MiB.
 
 ## Cara Menjalankan
 1. Install dependensi:

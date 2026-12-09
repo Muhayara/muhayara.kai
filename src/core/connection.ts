@@ -1132,6 +1132,7 @@ export class ConnectionManager {
       this.socketDisposers.push(() => sock.ev.off("messages.update", onMessagesUpdate));
 
       const onMessagesUpsert = (upsert: BaileysEventMap["messages.upsert"]): void => {
+        const receivedAtMonotonicMs = performance.now();
         void (async () => {
           if (generation !== this.socketGeneration || this.stopping) return;
 
@@ -1160,6 +1161,7 @@ export class ConnectionManager {
             await this.tryHydrateSenderLid(rawMsg);
 
             const ctx = normalizeInboundMessage({
+              receivedAtMonotonicMs,
               msg: rawMsg,
               ownerNumbers: this.deps.env.ownerNumbers,
               ownerLids: this.ownerLids,

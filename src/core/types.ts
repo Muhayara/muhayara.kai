@@ -171,6 +171,8 @@ export interface MessageResponder {
  * Clean context passed to commands — never exposes raw WASocket directly.
  */
 export interface BotContext {
+  /** Waktu event messages.upsert menurut performance.now(). */
+  readonly receivedAtMonotonicMs?: number;
   readonly raw: RawInboundMessage;
   readonly msgId: string;
   readonly chatId: string;

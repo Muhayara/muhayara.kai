@@ -83,6 +83,11 @@
 - Unduhan platform dan `.play` memakai slot `DOWNLOAD_CONCURRENCY` hingga normalisasi media selesai.
 - Tes crop 9:16 membuat video dan audio sintetis dengan FFmpeg di direktori sementara.
 
+### 14. Rotasi log chroot dan latensi command
+- Supervisor mengalirkan stdout dan stderr ke log aktif, merotasinya pada 5 MiB, menyimpan satu arsip, dan mencatat kode keluar proses sebelum restart.
+- Sender langsung mengirim setelah mendapat slot antrean, termasuk untuk teks, mention, media dan stiker suara. Batas laju antrean tetap berlaku.
+- `.ping` mengukur waktu dari event pesan masuk hingga handler menyiapkan balasan dengan jam monotonik. Durasi eksekusi per command tersedia pada `durationMs` di log.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)

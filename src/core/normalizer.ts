@@ -186,6 +186,8 @@ export function extractTextFromMessage(unwrapped: Record<string, unknown> | null
 }
 
 export interface NormalizeMessageParams {
+  /** Waktu event messages.upsert menurut performance.now(). */
+  readonly receivedAtMonotonicMs?: number;
   readonly msg: RawInboundMessage;
   readonly ownerNumbers: readonly string[];
   readonly ownerLids?: ReadonlySet<string>;
@@ -312,6 +314,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   return {
     raw: params.msg,
     msgId,
+    receivedAtMonotonicMs: params.receivedAtMonotonicMs,
     chatId,
     senderId,
     senderPn,

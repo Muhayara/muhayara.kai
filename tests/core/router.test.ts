@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHelpCommand } from "../../src/commands/general/help.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
 import { createAddCommand } from "../../src/commands/owner/add.js";
@@ -76,6 +76,17 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     if (!ctx) throw new Error("Expected normalized context");
     return ctx;
   }
+
+  it("reports receive-to-handler time independently of the WhatsApp timestamp", async () => {
+    const ctx = makeCtx(`${ownerNumber}@s.whatsapp.net`, ".ping");
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1012.5);
+    try {
+      await router.dispatch({ ...ctx, receivedAtMonotonicMs: 1000 });
+      expect(replies.at(-1)?.text).toContain("proses lokal sebelum balas: 12.5 ms");
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   it("ignores strangers in whitelist mode, allows Owner to add a friend via !wl, and then allows that friend to run !ping and !help", async () => {
     // 1. Stranger tries !ping -> silently ignored

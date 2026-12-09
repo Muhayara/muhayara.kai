@@ -35,10 +35,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function randomJitter(minMs: number, maxMs: number): number {
-  return Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
-}
-
 export function splitLongText(text: string, maxLen: number = MAX_TEXT_CHUNK): string[] {
   if (text.length <= maxLen) return [text];
   const chunks: string[] = [];
@@ -262,20 +258,11 @@ export class Sender implements MessageResponder {
           return undefined;
         }
 
-        if (chunk.length > 60) {
-          await sock.sendPresenceUpdate("composing", chatId).catch(() => {});
-          await sleep(randomJitter(250, 650));
-        } else {
-          await sleep(randomJitter(120, 300));
-        }
-
         const sent = await sock.sendMessage(
           chatId,
           { text: chunk },
           index === 0 && quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : undefined,
         );
-
-        await sock.sendPresenceUpdate("paused", chatId).catch(() => {});
 
         const id = sent?.key?.id ?? undefined;
         if (id) {
@@ -313,7 +300,6 @@ export class Sender implements MessageResponder {
           return undefined;
         }
 
-        await sleep(randomJitter(150, 380));
         const sent = await sock.sendMessage(
           chatId,
           {
@@ -345,7 +331,6 @@ export class Sender implements MessageResponder {
     await this.textQueue.add(async () => {
       const sock = this.getSocket();
       if (!sock || !key.id) return;
-      await sleep(randomJitter(80, 220));
       const sent = await sock.sendMessage(chatId, {
         delete: {
           id: key.id,
@@ -372,7 +357,6 @@ export class Sender implements MessageResponder {
         return undefined;
       }
 
-      await sleep(randomJitter(200, 500));
       const content = toBaileysMediaContent(media);
       const sent = await sock.sendMessage(
         chatId,
@@ -405,7 +389,6 @@ export class Sender implements MessageResponder {
         return undefined;
       }
 
-      await sleep(randomJitter(220, 520));
       const contextInfo = buildQuotedContextInfo(chatId, quotedRaw);
       const messageProto = await uploadAndBuildSoundSticker({
         sock,
