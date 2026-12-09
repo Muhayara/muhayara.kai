@@ -18,6 +18,7 @@ import {
   flattenRgbaCanvasToRgb24,
   injectWebpExif,
   isAnimatedWebp,
+  type ExtractedWebpAnimation,
   type StickerExifMetadata,
 } from "./webp-exif.js";
 
@@ -350,6 +351,35 @@ const ALPHA_WEBM_VIDEO_ARGS = [
   "-deadline", "realtime", "-cpu-used", "5", "-threads", "2",
 ] as const;
 const ALPHA_WEBM_AUDIO_ARGS = ["-c:a", "libopus", "-b:a", "64k", "-shortest"] as const;
+
+function findAnimationContentBounds(animation: ExtractedWebpAnimation, rgbaPaths: readonly string[]) {
+  const { canvasWidth, canvasHeight, frames } = animation;
+  let left = canvasWidth;
+  let top = canvasHeight;
+  let right = 0;
+  let bottom = 0;
+
+  for (const [index, frame] of frames.entries()) {
+    if (frame.x >= left && frame.y >= top
+        && frame.x + frame.width <= right && frame.y + frame.height <= bottom) continue;
+    const rgba = fs.readFileSync(rgbaPaths[index]!);
+    for (let y = 0; y < frame.height; y++) {
+      for (let x = 0; x < frame.width; x++) {
+        // Ignore faint resampling artifacts on otherwise transparent edges.
+        if ((rgba[(y * frame.width + x) * 4 + 3] ?? 0) <= 8) continue;
+        left = Math.min(left, frame.x + x);
+        top = Math.min(top, frame.y + y);
+        right = Math.max(right, frame.x + x + 1);
+        bottom = Math.max(bottom, frame.y + y + 1);
+      }
+    }
+
+    if (left === 0 && top === 0 && right === canvasWidth && bottom === canvasHeight) return null;
+  }
+
+  if (right <= left || bottom <= top) return null;
+  return { left, top, width: right - left, height: bottom - top };
+}
 
 export class StickerService {
   private readonly queue = new PQueue({ concurrency: 1 });
@@ -820,7 +850,7 @@ export class StickerService {
     outPath: string,
     token: string,
     audioPath: string | null,
-    keepAlpha = false,
+    { keepAlpha = false, trimBorder = false } = {},
   ): Promise<void> {
     const extracted = extractAnimatedWebpFrames(rawWebpBytes, 240);
     if (extracted.frames.length === 0) {
@@ -879,6 +909,13 @@ export class StickerService {
         }
       }
 
+      // GIF playback uses H.264. Trim transparent outer margins shared by every frame
+      // before the alpha channel is replaced with the matte color.
+      const bounds = trimBorder ? findAnimationContentBounds(extracted, rawRgbaPaths) : null;
+      const cropFilter = bounds
+        ? `crop=${bounds.width}:${bounds.height}:${bounds.left}:${bounds.top}:exact=1,scale=ceil(iw/2)*2:ceil(ih/2)*2,setsar=1`
+        : null;
+
       const outW = extracted.canvasWidth + (keepAlpha ? 0 : extracted.canvasWidth % 2);
       const outH = extracted.canvasHeight + (keepAlpha ? 0 : extracted.canvasHeight % 2);
       const animLoopMs = extracted.frames.reduce((acc, f) => acc + f.durationMs, 0);
@@ -911,6 +948,7 @@ export class StickerService {
         "-i",
         "pipe:0",
         ...(audioPath ? ["-i", audioPath] : []),
+        ...(cropFilter ? ["-vf", cropFilter] : []),
         ...(keepAlpha
           ? [...ALPHA_WEBM_VIDEO_ARGS, ...ALPHA_WEBM_AUDIO_ARGS]
           : [
@@ -1140,7 +1178,7 @@ export class StickerService {
         const outPath = path.join(this.tmpRoot, `tovid_${token}.${keepAlpha ? "webm" : "mp4"}`);
         try {
           if (animated) {
-            await this.renderAnimatedWebpVideo(rawBytes, outPath, token, params.audioPath, keepAlpha);
+            await this.renderAnimatedWebpVideo(rawBytes, outPath, token, params.audioPath, { keepAlpha });
           } else {
             await this.renderStaticStickerWithAudio(rawBytes, params.audioPath, outPath, token, keepAlpha);
           }
@@ -1159,7 +1197,9 @@ export class StickerService {
       if (animated) {
         const outGifMp4Path = path.join(this.tmpRoot, `togif_${token}.mp4`);
         try {
-          await this.renderAnimatedWebpVideo(rawBytes, outGifMp4Path, token, null);
+          await this.renderAnimatedWebpVideo(rawBytes, outGifMp4Path, token, null, {
+            trimBorder: mode !== "video",
+          });
           return {
             kind: mode === "video" ? "video" : "gif",
             filePath: outGifMp4Path,

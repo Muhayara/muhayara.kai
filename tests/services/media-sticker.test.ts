@@ -899,6 +899,48 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
     }
   });
 
+  it("trims transparent outer padding from a silent .s crop GIF and preserves opaque edges", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-gif-border-"));
+    try {
+      const env = parseEnv({ OWNER_NUMBERS: "6281234567890", DB_PATH: path.join(tmpDir, "bot.db") });
+      const service = new StickerService(env, createLogger("silent"));
+      const actorId = "6281234567890@s.whatsapp.net";
+
+      for (const transparent of [true, false]) {
+        const inputPath = path.join(tmpDir, `source-${transparent}.mov`);
+        // The source is already square. Only one version has transparent side bars.
+        execFileSync("ffmpeg", [
+          "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=64x96:rate=12:duration=1",
+          "-vf", `format=argb,pad=96:96:16:0:color=${transparent ? "black@0" : "black"}`,
+          "-c:v", "qtrle", inputPath,
+        ], { timeout: 10_000 });
+
+        const sticker = await service.createSticker({ actorId, inputPath, cropMode: "center", forceAnimated: true });
+        try {
+          const gif = await service.convertStickerMedia({ actorId, stickerPath: sticker.filePath });
+          try {
+            const probe = await probeMediaFile(gif.filePath);
+            expect(gif.kind).toBe("gif");
+            expect(probe).toMatchObject({ height: 512, hasAudio: false });
+            if (transparent) {
+              // 64/96 of the original width, with the scaled alpha edge and even-size MP4 alignment.
+              expect(probe.width).toBeGreaterThanOrEqual(340);
+              expect(probe.width).toBeLessThanOrEqual(368);
+            } else {
+              expect(probe.width).toBe(512);
+            }
+          } finally {
+            gif.cleanup();
+          }
+        } finally {
+          sticker.cleanup();
+        }
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("center-crops a synthetic 9:16 video with audio into a 512x512 animated sound sticker", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-crop916-"));
     try {

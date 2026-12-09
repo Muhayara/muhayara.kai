@@ -100,6 +100,9 @@
 - Untuk sumber video, `.sac` dan `.ssound` mencoba hingga 24 FPS sesuai frame rate sumber. Profil kompresi menurunkan detail gambar sebelum beralih ke FPS lebih rendah.
 - Ekspor `.toimg` mengikuti durasi frame animasi hingga 24 FPS agar konversi ulang tidak turun ke 15 FPS secara otomatis.
 
+### 18. Border GIF dari stiker animasi tanpa suara
+- Ekspor GIF WhatsApp memangkas margin transparan di luar area visual seluruh animasi sebelum konversi ke MP4. Tepi buram dan area yang terisi pada frame lain tetap diperhitungkan.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)
