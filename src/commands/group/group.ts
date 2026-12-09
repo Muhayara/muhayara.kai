@@ -10,7 +10,7 @@ export function createGroupSettingCommand(
     aliases: ["grup", "gc"],
     category: "group",
     description: "Buka/tutup akses kirim pesan grup atau kunci/buka edit info grup.",
-    usage: "group <open|close|lock|unlock>",
+    usage: "group <admin|semua|open|close|lock|unlock>",
     permission: "admin",
     groupOnly: true,
     cooldownMs: 3_000,
@@ -20,8 +20,8 @@ export function createGroupSettingCommand(
         await ctx.reply(
           [
             "⚙️ *Pengaturan Akses Grup*",
-            `• \`${defaultPrefix}group open\` — Buka chat grup untuk semua anggota`,
-            `• \`${defaultPrefix}group close\` — Tutup chat grup (hanya Admin yang bisa kirim pesan)`,
+            `• \`${defaultPrefix}group semua\` — Izinkan semua anggota mengirim pesan (alias: open, buka)`,
+            `• \`${defaultPrefix}group admin\` — Izinkan hanya admin mengirim pesan (alias: close, tutup)`,
             `• \`${defaultPrefix}group lock\` — Kunci edit info/deskripsi grup (hanya Admin)`,
             `• \`${defaultPrefix}group unlock\` — Izinkan semua anggota mengedit info grup`,
           ].join("\n"),
@@ -40,10 +40,10 @@ export function createGroupSettingCommand(
       let action: GroupSettingAction | null = null;
       let successMsg = "";
 
-      if (sub === "open" || sub === "buka") {
+      if (sub === "open" || sub === "buka" || sub === "semua") {
         action = "not_announcement";
         successMsg = "🔓 *Grup dibuka!* Seluruh anggota kini dapat mengirim pesan.";
-      } else if (sub === "close" || sub === "tutup") {
+      } else if (sub === "close" || sub === "tutup" || sub === "admin") {
         action = "announcement";
         successMsg = "🔒 *Grup ditutup!* Sekarang hanya Admin Grup yang dapat mengirim pesan.";
       } else if (sub === "lock" || sub === "kunci") {
@@ -56,7 +56,7 @@ export function createGroupSettingCommand(
 
       if (!action) {
         await ctx.reply(
-          `❓ Argumen tidak dikenal. Gunakan \`${defaultPrefix}group <open|close|lock|unlock>\`.`,
+          `❓ Argumen tidak dikenal. Gunakan \`${defaultPrefix}group <admin|semua|open|close|lock|unlock>\`.`,
         );
         return;
       }

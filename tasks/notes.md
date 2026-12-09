@@ -29,7 +29,7 @@
 - `.toimg` (alias `.topng`, `.togif`, `.tovid`, `.tomp3`):
   - Stiker statis → Gambar **PNG**.
   - Stiker animasi tanpa suara → **GIF WhatsApp** (`gifPlayback: true`, full `ANMF` RGBA delta canvas compositor).
-  - Stiker bersuara (*Sound Sticker*) → **Video bersuara**, dengan dokumen **WebM berkanal alfa** untuk sumber transparan. Reply hasilnya dengan `.sac` untuk membuat stiker suara. Tersedia juga `.toimg video` untuk MP4 dan `.toimg mp3` / `.tomp3` untuk audio.
+  - Stiker bersuara (*Sound Sticker*) → **Video MP4 bersuara** yang tampil langsung di chat dan bisa dibalas dengan `.sac`. Gunakan `.toimg webm` untuk dokumen WebM berkanal alfa atau `.toimg mp3` / `.tomp3` untuk audio.
 - `.ssound` & `.ssoundc`: membuat **WhatsApp Beta Sound Sticker** berdurasi maksimal **`10 detik`** (`MAX_SOUND_DURATION_SEC = 10`, `audioSeconds <= 10`, ukuran Animated WebP terjamin `< 500.000` byte bahkan untuk video HD penuh noise/partikel) lengkap dengan header Big-Endian TIFF EXIF `0x5741` `"sound-sha256"`:
   - `.ssound` (alias `.stikersound`, `.sa`, `.stickersound`): default **tanpa crop (`full`)** menjaga proporsi asli media dengan padding transparan.
   - `.ssoundc` (alias `.stikersoundc`, `.sac`, `.stickersoundc`): default **Auto Crop 1:1 Tengah (`center`)**.
@@ -91,6 +91,10 @@
 ### 15. Konversi balik Sound Sticker
 - Pulihkan audio dari metadata pesan asli yang masih di cache saat kutipan tidak lengkap. Jika hash audio tersedia di EXIF tetapi audio tidak bisa ditemukan, tampilkan galat yang bisa ditindaklanjuti.
 - Pertahankan kanvas, transparansi, dan audio melalui dokumen WebM yang dapat dibalas dengan `.sac` atau `.ssound`.
+
+### 16. Video inline dan izin kirim pesan grup
+- `.toimg` mengirim Sound Sticker sebagai video MP4 bersuara. `.toimg webm` menyediakan ekspor dokumen dengan transparansi.
+- `.group admin` dan `.group semua` memakai aksi yang sama dengan `.group close` dan `.group open`.
 
 ---
 

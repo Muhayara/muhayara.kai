@@ -332,7 +332,7 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
     }
   });
 
-  it("round-trips a sound sticker with stripped quote metadata through a transparent WebM document and .sac", async () => {
+  it("exports a stripped sound sticker quote as inline MP4 or transparent WebM, and round-trips via .sac", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-sound-roundtrip-"));
     const db = new BotDatabase(":memory:");
     const owner = "6281234567890";
@@ -393,6 +393,22 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
 
       const toimg = createToImgCommand(service);
       const convertCtx = makeQuotedContext(".toimg", { stickerMessage: { isAnimated: true } });
+      let inspectedInlineVideo = false;
+      await toimg.run({
+        ...convertCtx,
+        sendMedia: async (media) => {
+          expect(media).toMatchObject({ kind: "video", mimetype: "video/mp4" });
+          expect(media).not.toHaveProperty("gifPlayback");
+          expect(await probeMediaFile(media.filePath)).toMatchObject({
+            width: 96, height: 64, hasAudio: true,
+          });
+          inspectedInlineVideo = true;
+          return "inline";
+        },
+      }, [], "");
+      expect(replies).toEqual([]);
+      expect(inspectedInlineVideo).toBe(true);
+
       await toimg.run({
         ...convertCtx,
         sendMedia: async (media) => {
@@ -400,7 +416,7 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
           fs.copyFileSync(media.filePath, exportedFile);
           return "converted";
         },
-      }, [], "");
+      }, ["webm"], "webm");
       expect(replies).toEqual([]);
       const probe = await probeMediaFile(exportedFile);
       expect(probe).toMatchObject({ width: 96, height: 64, hasAudio: true, hasVp9Alpha: true });

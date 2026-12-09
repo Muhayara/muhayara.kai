@@ -357,21 +357,6 @@ export function injectWebpExif(
   ]);
 }
 
-export function webpHasAlpha(webp: Buffer): boolean {
-  const chunks = parseWebpChunks(webp);
-  const extended = chunks.find((chunk) => chunk.fourCC === "VP8X");
-  if (((extended?.data[0] ?? 0) & VP8X_ALPHA_FLAG) !== 0 || readDimensionsFromSimpleWebp(chunks).hasAlpha) {
-    return true;
-  }
-
-  // Some encoders omit the canvas alpha bit while individual ANMF frames carry alpha.
-  const { canvasWidth, canvasHeight, frames } = extractAnimatedWebpFrames(webp);
-  const first = frames[0];
-  const partialCanvas = first !== undefined
-    && (first.x !== 0 || first.y !== 0 || first.width < canvasWidth || first.height < canvasHeight);
-  return partialCanvas || frames.some((frame) => readDimensionsFromSimpleWebp(parseWebpChunks(frame.webpBytes)).hasAlpha);
-}
-
 export function isAnimatedWebp(webp: Buffer): boolean {
   try {
     const chunks = parseWebpChunks(webp);

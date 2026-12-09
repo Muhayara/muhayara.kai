@@ -15,6 +15,7 @@ function parseReverseMode(triggerOrArg: string, rawText: string): StickerReverse
   if (arg === "png" || arg === "img" || cmdWord.endsWith("topng")) {
     return "png";
   }
+  if (arg === "webm") return "webm";
   if (arg === "gif" || cmdWord.endsWith("togif")) {
     return "gif";
   }
@@ -34,7 +35,7 @@ export function createToImgCommand(
     category: "media",
     description:
       "Ubah stiker ke media asli: stiker biasa → PNG, stiker animasi → GIF, stiker bersuara → Video / MP3.",
-    usage: "toimg [mp3 | video | gif | png]",
+    usage: "toimg [mp3 | video | gif | png | webm]",
     permission: "whitelist",
     cooldownMs: 2_500,
     async run(ctx, args) {
@@ -44,9 +45,9 @@ export function createToImgCommand(
           [
             "🖼️ *Konversi Stiker ke Gambar / GIF / Video / MP3*",
             `Silakan *reply* sebuah stiker dengan:`,
-            `• \`${defaultPrefix}toimg\` — Otomatis: PNG (statis), GIF (animasi), atau video bersuara (WebM jika transparan)`,
+            `• \`${defaultPrefix}toimg\` — Otomatis: PNG (statis), GIF (animasi), atau video MP4 bersuara`,
             `• \`${defaultPrefix}toimg mp3\` (atau \`${defaultPrefix}tomp3\`) — Ekstrak suara stiker audio menjadi file MP3`,
-            `• \`${defaultPrefix}toimg video\` — MP4 yang dapat diputar langsung di chat`,
+            `• \`${defaultPrefix}toimg webm\` — Dokumen WebM untuk mempertahankan transparansi stiker bersuara`,
             `• \`${defaultPrefix}toimg png\` — Ambil gambar statis PNG`,
           ].join("\n"),
         );
@@ -145,7 +146,7 @@ export function createToImgCommand(
               filePath: converted.filePath,
               mimetype: "video/mp4",
               caption: quotedMedia.pairedAudioMessage
-                ? `🔊 Video ringan dari Sound Sticker _(ketik \`${defaultPrefix}toimg mp3\` jika hanya ingin file MP3)_`
+                ? `🔊 Reply video ini dengan \`${defaultPrefix}sac\` untuk membuat stiker suara. Gunakan \`${defaultPrefix}toimg webm\` pada stiker asli untuk mempertahankan transparansi.`
                 : undefined,
             });
           } else if (converted.kind === "mp3") {

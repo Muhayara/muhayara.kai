@@ -337,10 +337,16 @@ describe("Slice 3 — Whitelisted Group Moderation, Passive Hooks & Utilities", 
         }),
       ).toBe("Halo @1002 di Muhayara Corp");
 
-      // .group close
-      const grpClose = createFakeGroupContext({ text: ".group close", isSenderAdmin: true });
-      await createGroupSettingCommand(audit, ".").run(grpClose.ctx, ["close"], "close");
-      expect(grpClose.settingUpdates).toEqual(["announcement"]);
+      // Both the existing arguments and the Indonesian aliases change WhatsApp send permissions.
+      const settings = createGroupSettingCommand(audit, ".");
+      for (const [arg, expected] of [
+        ["close", "announcement"], ["admin", "announcement"],
+        ["open", "not_announcement"], ["semua", "not_announcement"],
+      ] as const) {
+        const group = createFakeGroupContext({ text: `.group ${arg}`, isSenderAdmin: true });
+        await settings.run(group.ctx, [arg], arg);
+        expect(group.settingUpdates).toEqual([expected]);
+      }
 
       // .hidetag & .tagall
       const ht = createFakeGroupContext({ text: ".hidetag Rapat malam ini", isSenderAdmin: true });

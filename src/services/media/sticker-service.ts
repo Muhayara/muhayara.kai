@@ -18,7 +18,6 @@ import {
   flattenRgbaCanvasToRgb24,
   injectWebpExif,
   isAnimatedWebp,
-  webpHasAlpha,
   type StickerExifMetadata,
 } from "./webp-exif.js";
 
@@ -311,7 +310,7 @@ export interface GeneratedSoundStickerResult {
   cleanup(): void;
 }
 
-export type StickerReverseMode = "auto" | "png" | "gif" | "video" | "mp3";
+export type StickerReverseMode = "auto" | "png" | "gif" | "video" | "mp3" | "webm";
 
 export type ConvertedStickerOutput =
   | {
@@ -1093,10 +1092,14 @@ export class StickerService {
 
       if (
         !hasAudio &&
-        (mode === "auto" || mode === "video") &&
+        (mode === "auto" || mode === "video" || mode === "webm") &&
         extractWhatsappExifJson(rawBytes)?.["sound-sha256"]
       ) {
         throw new Error("Audio stiker tidak tersedia di kutipan WhatsApp. Kirim ulang stiker aslinya lalu reply, atau gabungkan visual dan audio asli lewat dua langkah .sac.");
+      }
+
+      if (mode === "webm" && !hasAudio) {
+        throw new Error("Mode WebM memerlukan stiker bersuara.");
       }
 
       if (mode === "png" || (mode === "auto" && !animated && !hasAudio)) {
@@ -1111,7 +1114,7 @@ export class StickerService {
       }
 
       if (hasAudio && params.audioPath) {
-        const keepAlpha = mode === "auto" && webpHasAlpha(rawBytes);
+        const keepAlpha = mode === "webm";
         const outPath = path.join(this.tmpRoot, `tovid_${token}.${keepAlpha ? "webm" : "mp4"}`);
         try {
           if (animated) {
