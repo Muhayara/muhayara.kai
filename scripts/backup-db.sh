@@ -23,8 +23,11 @@ mkdir -p "${BACKUP_DIR}"
 chmod 700 "${BACKUP_DIR}"
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
-RAW_OUT="${BACKUP_DIR}/bot-${STAMP}.db"
-GZ_OUT="${RAW_OUT}.gz"
+GZ_OUT="${BACKUP_DIR}/bot-${STAMP}.db.gz"
+STAGING_DIR="$(mktemp -d "${BACKUP_DIR}/.verify.XXXXXXXX")"
+trap 'rm -rf -- "$STAGING_DIR"' EXIT
+RAW_OUT="${STAGING_DIR}/bot-${STAMP}.db"
+STAGED_ARCHIVE="${RAW_OUT}.gz"
 
 echo "💾 [backup] Membuat snapshot atomik SQLite dari ${DB_FILE}..."
 node --disable-warning=ExperimentalWarning -e '
@@ -42,7 +45,16 @@ node --disable-warning=ExperimentalWarning -e '
 ' "${DB_FILE}" "${RAW_OUT}"
 
 gzip -f "${RAW_OUT}"
-chmod 600 "${GZ_OUT}"
+chmod 600 "${STAGED_ARCHIVE}"
+
+echo "[backup] Memverifikasi arsip sebelum rotasi dan unggahan..."
+if ! node --disable-warning=ExperimentalWarning "${SCRIPT_DIR}/verify-backup.mjs" "${STAGED_ARCHIVE}"; then
+  echo "[backup] Verifikasi gagal. Arsip tidak dipublikasikan atau diunggah ke Google Drive." >&2
+  exit 1
+fi
+
+# Publikasikan arsip terverifikasi secara atomik dan jangan timpa arsip dengan timestamp yang sama.
+ln -- "${STAGED_ARCHIVE}" "${GZ_OUT}"
 
 # Rotasi otomatis: simpan hanya KEEP_COUNT backup terbaru
 mapfile -t ALL_BACKUPS < <(ls -1t "${BACKUP_DIR}"/bot-*.db.gz 2>/dev/null || true)

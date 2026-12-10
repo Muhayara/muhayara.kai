@@ -117,6 +117,7 @@
 
 ### 22. Verifikasi arsip backup
 - `node scripts/verify-backup.mjs <arsip>` memeriksa integritas gzip dan SQLite, lalu merangkum whitelist, pengaturan grup, dan pengingat dari salinan sementara yang dibuka dalam mode baca saja.
+- Backup otomatis menjalankan verifikasi sebelum publikasi lokal, rotasi, dan unggah Drive. Jika verifikasi gagal, arsip lama tetap tersedia dan maintenance berhenti.
 
 ---
 

@@ -57,7 +57,7 @@ it("continues maintenance after a Drive failure only if the local snapshot succe
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wa-backup-maintenance-"));
   try {
     fs.mkdirSync(path.join(root, "scripts"));
-    for (const script of ["backup-db.sh", "maintain-server.sh"]) {
+    for (const script of ["backup-db.sh", "maintain-server.sh", "verify-backup.mjs"]) {
       fs.copyFileSync(`scripts/${script}`, path.join(root, "scripts", script));
     }
 
@@ -67,7 +67,7 @@ case "$1" in
     if [ "$DRIVE_FAILURE" = "list" ]; then exit 9; fi
     printf 'gdrive:\\n'
     ;;
-  copy) exit 7 ;;
+  copy) echo ran-upload; [ "$DRIVE_FAILURE" != "copy" ] ;;
 esac
 `, { mode: 0o700 });
     fs.writeFileSync(path.join(root, "sudo"), "#!/bin/sh\necho ran-maintenance\n", { mode: 0o700 });
@@ -76,7 +76,13 @@ esac
     const dbPath = path.join(root, "bot.db");
     const db = new DatabaseSync(dbPath);
     try {
-      db.exec("CREATE TABLE sample (value INTEGER); INSERT INTO sample VALUES (7)");
+      db.exec(`
+        CREATE TABLE sample (value INTEGER);
+        INSERT INTO sample VALUES (7);
+        CREATE TABLE whitelisted_users (lid TEXT);
+        CREATE TABLE whitelisted_groups (settings_json TEXT);
+        CREATE TABLE reminders (status TEXT, trigger_at INTEGER);
+      `);
     } finally {
       db.close();
     }
@@ -89,6 +95,7 @@ esac
           DB_PATH: source,
           BACKUP_DIR: backupDir,
           BACKUP_RCLONE_REMOTE: "gdrive:test",
+          BACKUP_KEEP_COUNT: "1",
           DRIVE_FAILURE: driveFailure,
         },
         encoding: "utf8",
@@ -113,6 +120,27 @@ esac
     } finally {
       restoredDb.close();
     }
+
+    const valid = run("backup-db.sh", dbPath, path.join(root, "valid"), "");
+    expect(valid.status, valid.stderr).toBe(0);
+    expect(valid.stdout.indexOf("Integritas: gzip dan SQLite OK")).toBeGreaterThanOrEqual(0);
+    expect(valid.stdout.indexOf("ran-upload")).toBeGreaterThan(valid.stdout.indexOf("Integritas: gzip dan SQLite OK"));
+
+    const invalidSource = path.join(root, "invalid.db");
+    const invalidDb = new DatabaseSync(invalidSource);
+    try {
+      invalidDb.exec("CREATE TABLE missing_bot_schema (id INTEGER)");
+    } finally {
+      invalidDb.close();
+    }
+
+    const existingFiles = fs.readdirSync(backupDir);
+    const invalid = run("maintain-server.sh", invalidSource, backupDir, "");
+    expect(invalid.status).toBe(1);
+    expect(invalid.stderr).toContain("Verifikasi gagal");
+    expect(invalid.stdout).not.toContain("ran-upload");
+    expect(invalid.stdout).not.toContain("ran-maintenance");
+    expect(fs.readdirSync(backupDir)).toEqual(existingFiles);
 
     const missing = run("maintain-server.sh", path.join(root, "missing.db"), path.join(root, "missing"), "copy");
     expect(missing.status).toBe(1);
