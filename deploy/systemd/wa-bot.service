@@ -14,11 +14,13 @@ Environment=NODE_OPTIONS=--max-old-space-size=256
 ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning dist/index.js
 Restart=always
 RestartSec=5
+# Berhenti rapi tanpa restart-loop bila sesi WA 401 Logged Out (exit code 42)
+RestartPreventExitStatus=42
 KillSignal=SIGTERM
 TimeoutStopSec=15
 
-# Guardrail Memori & Keamanan untuk Server HP ARM64 24/7
-MemoryMax=320M
+# Guardrail Memori & Keamanan untuk Server 24/7
+MemoryMax=768M
 NoNewPrivileges=true
 PrivateTmp=true
 

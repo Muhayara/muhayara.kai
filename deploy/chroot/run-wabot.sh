@@ -63,6 +63,10 @@ while [ "$stopping" -eq 0 ]; do
   child_pid=""
   wait "$writer_pid"
   [ "$stopping" -eq 0 ] || break
+  if [ "$exit_code" -eq 42 ]; then
+    echo "[supervisor] Sesi WA 401 Logged Out (kode 42). Berhenti rapi tanpa restart-loop." | write_logs
+    break
+  fi
   echo "[supervisor] Proses bot berhenti (kode ${exit_code}). Restart dalam 5 detik..." | write_logs
   sleep 5 &
   child_pid=$!

@@ -105,6 +105,8 @@ export interface ParticipatingGroupSummary {
   readonly participantsCount: number;
 }
 
+export const EXIT_CODE_LOGGED_OUT = 42;
+
 export interface ConnectionManagerDeps {
   readonly env: AppEnv;
   readonly authProvider: AuthProvider;
@@ -114,6 +116,7 @@ export interface ConnectionManagerDeps {
   readonly logger: Logger;
   readonly audit?: AuditService;
   readonly viewOnceCache?: ViewOnceCache;
+  readonly onFatalLoggedOut?: () => void;
 }
 
 export class ConnectionManager {
@@ -1141,9 +1144,10 @@ export class ConnectionManager {
               }
 
               this.deps.logger.fatal(
-                { statusCode },
-                "Sesi WhatsApp dilepas dari HP (401 Logged Out). Hapus isi folder AUTH_DIR jika ingin scan QR ulang.",
+                { statusCode, exitCode: EXIT_CODE_LOGGED_OUT },
+                "Sesi WhatsApp dilepas dari HP (401 Logged Out). Menghentikan bot dengan kode 42 agar tidak restart-loop; hapus sesi auth jika ingin scan QR ulang.",
               );
+              this.deps.onFatalLoggedOut?.();
               return;
             }
 

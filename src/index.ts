@@ -68,7 +68,7 @@ import { createTranslateCommand } from "./commands/tools/translate.js";
 import { parseEnv } from "./config/env.js";
 import { MultiFileAuthProvider } from "./core/auth/multifile-auth-provider.js";
 import { SqliteAuthProvider } from "./core/auth/sqlite-auth-provider.js";
-import { ConnectionManager } from "./core/connection.js";
+import { ConnectionManager, EXIT_CODE_LOGGED_OUT } from "./core/connection.js";
 import { IntakeFilter } from "./core/intake.js";
 import { CommandRegistry } from "./core/registry.js";
 import { CommandRouter } from "./core/router.js";
@@ -148,6 +148,7 @@ async function main(): Promise<void> {
       ? new SqliteAuthProvider(env.authDbPath, logger)
       : new MultiFileAuthProvider(env.authDir, logger);
   const viewOnceCache = new ViewOnceCache();
+  let triggerShutdown: ((signal: string, exitCode?: number) => Promise<void>) | null = null;
   const connection = new ConnectionManager(
     {
       env,
@@ -158,6 +159,13 @@ async function main(): Promise<void> {
       logger,
       audit,
       viewOnceCache,
+      onFatalLoggedOut: () => {
+        if (triggerShutdown) {
+          void triggerShutdown("WA_LOGGED_OUT_401", EXIT_CODE_LOGGED_OUT);
+        } else {
+          process.exit(EXIT_CODE_LOGGED_OUT);
+        }
+      },
     },
     (getSocket) => new Sender(getSocket, intake, logger, tmpRoot),
   );
@@ -331,11 +339,11 @@ async function main(): Promise<void> {
   });
 
   let shuttingDown = false;
-  const shutdown = async (signal: string) => {
+  const shutdown = async (signal: string, exitCode: number = 0): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
 
-    logger.info({ signal }, "Menerima sinyal berhenti, menutup koneksi dan menyimpan WAL SQLite...");
+    logger.info({ signal, exitCode }, "Menerima sinyal berhenti, menutup koneksi dan menyimpan WAL SQLite...");
     try {
       scheduler.stop();
       audit.record({
@@ -345,18 +353,19 @@ async function main(): Promise<void> {
         target: "bot.shutdown",
         status: "ok",
         severity: "info",
-        detail: { signal },
+        detail: { signal, exitCode },
       });
       await connection.sender.drain(8_000);
       await connection.stop();
       store.checkpointAndClose();
-      logger.info("Shutdown bersih selesai.");
-      process.exit(0);
+      logger.info({ exitCode }, "Shutdown bersih selesai.");
+      process.exit(exitCode);
     } catch (err) {
       logger.error({ err: String(err) }, "Terjadi error saat shutdown");
-      process.exit(1);
+      process.exit(exitCode || 1);
     }
   };
+  triggerShutdown = shutdown;
 
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
