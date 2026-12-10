@@ -5,6 +5,8 @@
 # Menyimpan 4 arsip terbaru di ./data/backups/ agar disk tetap hemat.
 # ==============================================================================
 set -euo pipefail
+# Reserve exit 2 for offsite failures after the local snapshot is ready.
+trap 'exit 1' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -53,23 +55,46 @@ fi
 SIZE_KB="$(du -k "${GZ_OUT}" | awk '{print $1}')"
 echo "✅ [backup] Lokal selesai: ${GZ_OUT} (${SIZE_KB} KB, total tersimpan: $(ls -1 "${BACKUP_DIR}"/bot-*.db.gz | wc -l)/${KEEP_COUNT})"
 
-# Upload otomatis ke Google Drive (atau remote rclone lain) bila sudah dikonfigurasi
-RCLONE_DEST="${BACKUP_RCLONE_REMOTE:-gdrive:Backup-wabot}"
+trap - ERR
+
+# Upload otomatis ke Google Drive (dipisahkan per hostname agar backup PC & Azure tidak bercampur)
+HOST_TAG="$(hostname -s 2>/dev/null | tr -cd 'a-zA-Z0-9._-' || echo 'host')"
+[ -n "${HOST_TAG}" ] || HOST_TAG="host"
+RCLONE_DEST="${BACKUP_RCLONE_REMOTE:-gdrive:Backup-wabot/${HOST_TAG}}"
 RCLONE_REMOTE_NAME="${RCLONE_DEST%%:*}"
 RCLONE_CFG_ARGS=()
-if [ -n "${RCLONE_CONFIG:-}" ] && [ -f "${RCLONE_CONFIG}" ]; then
+if [ -n "${RCLONE_CONFIG:-}" ]; then
   RCLONE_CFG_ARGS=(--config "${RCLONE_CONFIG}")
 elif [ -f "/home/muhayara/.config/rclone/rclone.conf" ]; then
   RCLONE_CFG_ARGS=(--config "/home/muhayara/.config/rclone/rclone.conf")
 fi
 
-if command -v rclone >/dev/null 2>&1 && rclone "${RCLONE_CFG_ARGS[@]}" listremotes 2>/dev/null | grep -qx "${RCLONE_REMOTE_NAME}:"; then
-  echo "☁️  [backup] Mengunggah ke ${RCLONE_DEST} via rclone..."
-  if rclone "${RCLONE_CFG_ARGS[@]}" copy "${GZ_OUT}" "${RCLONE_DEST}"; then
-    # Bersihkan arsip Google Drive yang lebih lama dari 35 hari agar tetap rapi
-    rclone "${RCLONE_CFG_ARGS[@]}" delete "${RCLONE_DEST}" --include "bot-*.db.gz" --min-age 35d >/dev/null 2>&1 || true
-    echo "✅ [backup] Berhasil diunggah ke ${RCLONE_DEST}!"
-  else
-    echo "⚠️  [backup] Gagal unggah ke ${RCLONE_DEST} (backup lokal tetap aman)." >&2
-  fi
+if ! command -v rclone >/dev/null 2>&1; then
+  echo "ℹ️  [backup] Google Drive: Dilewati (rclone belum terpasang)."
+  exit 0
 fi
+
+if [ -n "${RCLONE_CONFIG:-}" ] && [ ! -r "${RCLONE_CONFIG}" ]; then
+  echo "⚠️  [backup] Google Drive: Berkas konfigurasi rclone tidak dapat dibaca (backup lokal tetap aman)." >&2
+  exit 2
+fi
+
+if ! RCLONE_REMOTES="$(rclone "${RCLONE_CFG_ARGS[@]}" listremotes)"; then
+  echo "⚠️  [backup] Google Drive: GAGAL membaca daftar remote (backup lokal tetap aman)." >&2
+  exit 2
+fi
+
+if ! grep -Fxq -- "${RCLONE_REMOTE_NAME}:" <<< "${RCLONE_REMOTES}"; then
+  echo "ℹ️  [backup] Google Drive: Dilewati (remote '${RCLONE_REMOTE_NAME}:' belum terpasang di host ini)."
+  exit 0
+fi
+
+echo "☁️  [backup] Mengunggah ke ${RCLONE_DEST} via rclone..."
+if ! rclone "${RCLONE_CFG_ARGS[@]}" copy "${GZ_OUT}" "${RCLONE_DEST}"; then
+  echo "⚠️  [backup] Google Drive: GAGAL unggah ke ${RCLONE_DEST} (backup lokal tetap aman)." >&2
+  exit 2
+fi
+
+# Bersihkan arsip Google Drive pada folder host ini yang lebih lama dari 35 hari
+rclone "${RCLONE_CFG_ARGS[@]}" delete "${RCLONE_DEST}" --include "bot-*.db.gz" --min-age 35d >/dev/null 2>&1 || true
+echo "✅ [backup] Google Drive: Berhasil diunggah ke ${RCLONE_DEST}"

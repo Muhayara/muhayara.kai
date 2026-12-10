@@ -1665,8 +1665,45 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
         { timeout: 10_000 },
       );
       await expect(service.convertMediaToMp3({ actorId, inputPath: silentClip })).rejects.toThrow(/tidak memiliki trek suara/);
+
+      // 6. .toimg exports >240 frames cleanly via streaming batches without truncating at 9.6s
+      const long16s = path.join(tmpDir, "long16s.mp4");
+      execFileSync(
+        "ffmpeg",
+        [
+          "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i", "color=c=navy:s=160x160:r=20:d=16",
+          "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", long16s,
+        ],
+        { timeout: 15_000 },
+      );
+      const longStk = await service.createSticker({
+        actorId,
+        inputPath: long16s,
+        forceAnimated: true,
+        cropMode: "full",
+        maxDurationSec: 16,
+        maxFps: 20,
+      });
+      try {
+        const animation = extractAnimatedWebpFrames(fs.readFileSync(longStk.filePath), 500);
+        expect(animation.frames.length).toBeGreaterThan(240);
+        const exported = await service.convertStickerMedia({
+          actorId,
+          stickerPath: longStk.filePath,
+          mode: "gif",
+        });
+        try {
+          const probeOut = await probeMediaFile(exported.filePath);
+          expect(probeOut.durationSec).toBeGreaterThanOrEqual(14.5);
+        } finally {
+          exported.cleanup();
+        }
+      } finally {
+        longStk.cleanup();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 60_000);
 });

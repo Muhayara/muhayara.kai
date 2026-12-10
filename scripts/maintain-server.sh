@@ -13,7 +13,13 @@ SERVICE_NAME="${WA_BOT_SERVICE:-wa-bot}"
 echo "🛠️  [maintain] Memulai pemeliharaan mingguan wa-bot ($(date '+%Y-%m-%d %H:%M:%S %Z'))..."
 
 # 1. Backup atomik bot.db terlebih dahulu
-bash "${SCRIPT_DIR}/backup-db.sh"
+backup_exit=0
+bash "${SCRIPT_DIR}/backup-db.sh" || backup_exit=$?
+case "$backup_exit" in
+  0) ;;
+  2) echo "⚠️  [maintain] Snapshot lokal berhasil. Maintenance lanjut meski backup Drive gagal." >&2 ;;
+  *) exit "$backup_exit" ;;
+esac
 
 # 2. Update yt-dlp (binary standalone — langsung aktif tanpa reboot)
 if command -v yt-dlp >/dev/null 2>&1; then

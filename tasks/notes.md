@@ -103,6 +103,11 @@
 ### 18. Border GIF dari stiker animasi tanpa suara
 - Ekspor GIF WhatsApp memangkas margin transparan di luar area visual seluruh animasi sebelum konversi ke MP4. Tepi buram dan area yang terisi pada frame lain tetap diperhitungkan.
 
+### 19. Ekspor stiker panjang, heartbeat, dan backup parsial
+- Ekspor `.toimg` mendekode secara bertahap, membatasi ukuran batch, dan membaca satu frame RGBA per giliran.
+- Heartbeat membaca status di direktori database. File yang tetap hilang setelah toleransi startup menghasilkan ping gagal.
+- Kode backup `2` berarti snapshot lokal berhasil dan backup Drive gagal. Maintenance tetap lanjut pada kondisi ini dan berhenti jika snapshot lokal gagal.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)

@@ -77,6 +77,29 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
         const res = await runBackupScript(scriptPath, deps.dbPath);
         const durationSec = ((Date.now() - startedAt) / 1000).toFixed(1);
 
+        if (res.code === 2) {
+          deps.audit?.record({
+            actorId: ctx.senderId,
+            actorName: ctx.pushName,
+            action: "SYSTEM",
+            target: "manual_backup",
+            status: "failed",
+            severity: "warning",
+            detail: { code: 2, localOk: true, driveOk: false, durationMs: Date.now() - startedAt },
+          });
+          await ctx.react("⚠️").catch(() => {});
+          await ctx.reply(
+            [
+              `⚠️ *Backup Parsial* (${durationSec}s)`,
+              "• Lokal: ✅ Berhasil",
+              "• Google Drive: ❌ Backup offsite gagal",
+              "",
+              res.output || "Cek konfigurasi rclone di server.",
+            ].join("\n"),
+          );
+          return;
+        }
+
         if (res.code !== 0) {
           deps.audit?.record({
             actorId: ctx.senderId,
@@ -88,10 +111,11 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
             detail: { code: res.code, durationMs: Date.now() - startedAt },
           });
           await ctx.react("❌").catch(() => {});
-          await ctx.reply(`❌ *Backup gagal* (kode ${res.code ?? "timeout"}):\n${res.output || "Tidak ada output."}`);
+          await ctx.reply(`❌ *Backup Gagal* (kode ${res.code ?? "timeout"}):\n${res.output || "Tidak ada output."}`);
           return;
         }
 
+        const driveUploaded = res.output.includes("Google Drive: Berhasil");
         deps.audit?.record({
           actorId: ctx.senderId,
           actorName: ctx.pushName,
@@ -99,12 +123,15 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
           target: "manual_backup",
           status: "ok",
           severity: "info",
-          detail: { durationMs: Date.now() - startedAt },
+          detail: { localOk: true, driveUploaded, durationMs: Date.now() - startedAt },
         });
         await ctx.react("✅").catch(() => {});
         await ctx.reply(
           [
             `💾 *Backup Database Selesai* (${durationSec}s)`,
+            "• Lokal: ✅ Berhasil",
+            `• Google Drive: ${driveUploaded ? "✅ Berhasil diunggah" : "ℹ️ Dilewati (tidak terkonfigurasi)"}`,
+            "",
             res.output || "✅ Snapshot tersimpan.",
           ].join("\n"),
         );

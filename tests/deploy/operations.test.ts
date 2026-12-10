@@ -1,0 +1,123 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { gunzipSync } from "node:zlib";
+import { expect, it } from "vitest";
+
+it("reports missing heartbeat after startup and resolves state alongside the configured database", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wa-heartbeat-"));
+  try {
+    fs.mkdirSync(path.join(root, "scripts"));
+    fs.copyFileSync("scripts/heartbeat.sh", path.join(root, "scripts/heartbeat.sh"));
+    fs.symlinkSync(path.resolve("node_modules"), path.join(root, "node_modules"), "dir");
+    fs.writeFileSync(path.join(root, ".env"), 'DB_PATH="custom dir/bot.db"\n');
+    fs.writeFileSync(path.join(root, "systemctl"), `#!/bin/sh
+if [ "$1" = "is-active" ]; then printf 'active\\n'; else printf '%s\\n' "$ACTIVE_SINCE_US"; fi
+`, { mode: 0o700 });
+    fs.writeFileSync(path.join(root, "curl"), '#!/bin/bash\nprintf "%s\\n" "${!#}"\n', { mode: 0o700 });
+
+    const url = "https://example.invalid/check";
+    const ping = (uptimeMs: number) => {
+      const result = spawnSync("bash", ["scripts/heartbeat.sh"], {
+        cwd: root,
+        env: {
+          PATH: `${root}:${process.env.PATH}`,
+          HEALTHCHECK_PING_URL: url,
+          ACTIVE_SINCE_US: String(process.hrtime.bigint() / 1000n - BigInt(uptimeMs) * 1000n),
+        },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+
+    expect(ping(1000)).toBe(url);
+    expect(ping(240_000)).toBe(`${url}/fail`);
+
+    const healthPath = path.join(root, "custom dir", "wa-health.json");
+    fs.mkdirSync(path.dirname(healthPath));
+    fs.writeFileSync(healthPath, JSON.stringify({ connected: true, state: "open", updatedAtMs: Date.now() }));
+    expect(ping(240_000)).toBe(url);
+
+    fs.writeFileSync(healthPath, JSON.stringify({
+      connected: false,
+      state: "reconnecting",
+      updatedAtMs: Date.now(),
+      disconnectedSinceMs: Date.now() - 240_000,
+    }));
+    expect(ping(240_000)).toBe(`${url}/fail`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("continues maintenance after a Drive failure only if the local snapshot succeeded", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wa-backup-maintenance-"));
+  try {
+    fs.mkdirSync(path.join(root, "scripts"));
+    for (const script of ["backup-db.sh", "maintain-server.sh"]) {
+      fs.copyFileSync(`scripts/${script}`, path.join(root, "scripts", script));
+    }
+
+    fs.writeFileSync(path.join(root, "rclone"), `#!/bin/sh
+case "$1" in
+  listremotes)
+    if [ "$DRIVE_FAILURE" = "list" ]; then exit 9; fi
+    printf 'gdrive:\\n'
+    ;;
+  copy) exit 7 ;;
+esac
+`, { mode: 0o700 });
+    fs.writeFileSync(path.join(root, "sudo"), "#!/bin/sh\necho ran-maintenance\n", { mode: 0o700 });
+    fs.writeFileSync(path.join(root, "yt-dlp"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+
+    const dbPath = path.join(root, "bot.db");
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec("CREATE TABLE sample (value INTEGER); INSERT INTO sample VALUES (7)");
+    } finally {
+      db.close();
+    }
+
+    const run = (script: string, source: string, backupDir: string, driveFailure: string) =>
+      spawnSync("bash", [`scripts/${script}`], {
+        cwd: root,
+        env: {
+          PATH: `${root}:${process.env.PATH}`,
+          DB_PATH: source,
+          BACKUP_DIR: backupDir,
+          BACKUP_RCLONE_REMOTE: "gdrive:test",
+          DRIVE_FAILURE: driveFailure,
+        },
+        encoding: "utf8",
+      });
+
+    const listing = run("backup-db.sh", dbPath, path.join(root, "listing"), "list");
+    expect(listing.status, listing.stderr).toBe(2);
+    expect(listing.stderr).toContain("GAGAL membaca daftar remote");
+
+    const backupDir = path.join(root, "partial");
+    const partial = run("maintain-server.sh", dbPath, backupDir, "copy");
+    expect(partial.status, partial.stderr).toBe(0);
+    expect(partial.stderr).toContain("Maintenance lanjut");
+    expect(partial.stdout).toContain("ran-maintenance");
+    const snapshot = fs.readdirSync(backupDir).find((name) => name.endsWith(".db.gz"));
+    expect(snapshot).toBeDefined();
+    const restored = path.join(root, "restored.db");
+    fs.writeFileSync(restored, gunzipSync(fs.readFileSync(path.join(backupDir, snapshot!))));
+    const restoredDb = new DatabaseSync(restored, { readOnly: true });
+    try {
+      expect(restoredDb.prepare("SELECT value FROM sample").get()).toMatchObject({ value: 7 });
+    } finally {
+      restoredDb.close();
+    }
+
+    const missing = run("maintain-server.sh", path.join(root, "missing.db"), path.join(root, "missing"), "copy");
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).not.toContain("ran-maintenance");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

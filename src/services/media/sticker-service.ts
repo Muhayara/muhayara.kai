@@ -19,13 +19,13 @@ import {
   flattenRgbaCanvasToRgb24,
   injectWebpExif,
   isAnimatedWebp,
-  type ExtractedWebpAnimation,
   type StickerExifMetadata,
 } from "./webp-exif.js";
 
 const MAX_STATIC_STICKER_BYTES = 95 * 1024; // Strictly < 100,000 decimal bytes WA validator limit
 const MAX_ANIMATED_STICKER_BYTES = 950 * 1024; // 972,800 bytes — strictly < 1,000,000 decimal bytes (1 MB) WA limit
 const MAX_PIXEL_DIMENSION = 4_096;
+const MAX_RGBA_DECODE_BATCH_BYTES = 64 * 1024 * 1024;
 export const MAX_STICKER_DURATION_SEC = 180;
 export const MAX_SOUND_DURATION_SEC = 30;
 export const HARD_MAX_EXPLICIT_STICKER_SEC = 180;
@@ -434,35 +434,6 @@ const ALPHA_WEBM_VIDEO_ARGS = [
   "-deadline", "realtime", "-cpu-used", "5", "-threads", "2",
 ] as const;
 const ALPHA_WEBM_AUDIO_ARGS = ["-c:a", "libopus", "-b:a", "64k", "-shortest"] as const;
-
-function findAnimationContentBounds(animation: ExtractedWebpAnimation, rgbaPaths: readonly string[]) {
-  const { canvasWidth, canvasHeight, frames } = animation;
-  let left = canvasWidth;
-  let top = canvasHeight;
-  let right = 0;
-  let bottom = 0;
-
-  for (const [index, frame] of frames.entries()) {
-    if (frame.x >= left && frame.y >= top
-        && frame.x + frame.width <= right && frame.y + frame.height <= bottom) continue;
-    const rgba = fs.readFileSync(rgbaPaths[index]!);
-    for (let y = 0; y < frame.height; y++) {
-      for (let x = 0; x < frame.width; x++) {
-        // Ignore faint resampling artifacts on otherwise transparent edges.
-        if ((rgba[(y * frame.width + x) * 4 + 3] ?? 0) <= 8) continue;
-        left = Math.min(left, frame.x + x);
-        top = Math.min(top, frame.y + y);
-        right = Math.max(right, frame.x + x + 1);
-        bottom = Math.max(bottom, frame.y + y + 1);
-      }
-    }
-
-    if (left === 0 && top === 0 && right === canvasWidth && bottom === canvasHeight) return null;
-  }
-
-  if (right <= left || bottom <= top) return null;
-  return { left, top, width: right - left, height: bottom - top };
-}
 
 const SYSTEM_BOLD_FONTS = [
   "/usr/share/fonts/noto/NotoSans-Bold.ttf",
@@ -1207,7 +1178,8 @@ export class StickerService {
     audioPath: string | null,
     { keepAlpha = false, trimBorder = false } = {},
   ): Promise<void> {
-    const extracted = extractAnimatedWebpFrames(rawWebpBytes, 240);
+    // Dukung stiker panjang hingga 180s (mis. 4.320 frame @ 24fps) sambil tetap aman dari input korup ekstrem
+    const extracted = extractAnimatedWebpFrames(rawWebpBytes, 5_000);
     if (extracted.frames.length === 0) {
       if (audioPath) {
         await this.renderStaticStickerWithAudio(rawWebpBytes, audioPath, outPath, token, keepAlpha);
@@ -1225,25 +1197,26 @@ export class StickerService {
 
     try {
       const frameCount = extracted.frames.length;
-      const webpPaths: string[] = [];
-      const rawRgbaPaths: string[] = [];
+      const maxFrameBytes = extracted.canvasWidth * extracted.canvasHeight * 4;
+      const batchSize = Math.min(24, Math.max(1, Math.floor(MAX_RGBA_DECODE_BATCH_BYTES / maxFrameBytes)));
 
-      for (let i = 0; i < frameCount; i++) {
-        const wPath = path.join(workDir, `f_${i}.webp`);
-        const rPath = path.join(workDir, `f_${i}.raw`);
-        fs.writeFileSync(wPath, extracted.frames[i]!.webpBytes);
-        webpPaths.push(wPath);
-        rawRgbaPaths.push(rPath);
-      }
-
-      // Decode frame WebP ke raw RGBA secara batch (24 frame per proses ffmpeg agar sangat cepat)
-      const batchSize = 24;
-      for (let start = 0; start < frameCount; start += batchSize) {
-        const end = Math.min(start + batchSize, frameCount);
+      const decodeBatchToRgba = async (
+        start: number,
+        end: number,
+      ): Promise<{ readFrame(index: number): Buffer; cleanup(): void }> => {
+        const batchWebp: string[] = [];
+        const batchRaw: string[] = [];
         const batchArgs: string[] = ["-nostdin", "-loglevel", "error", "-threads", "2", "-y"];
+
         for (let i = start; i < end; i++) {
-          batchArgs.push("-i", webpPaths[i]!);
+          const wPath = path.join(workDir, `f_${i}.webp`);
+          const rPath = path.join(workDir, `f_${i}.raw`);
+          fs.writeFileSync(wPath, extracted.frames[i]!.webpBytes);
+          batchWebp.push(wPath);
+          batchRaw.push(rPath);
+          batchArgs.push("-i", wPath);
         }
+
         for (let i = start; i < end; i++) {
           const localIdx = i - start;
           batchArgs.push(
@@ -1255,18 +1228,75 @@ export class StickerService {
             "rawvideo",
             "-pix_fmt",
             "rgba",
-            rawRgbaPaths[i]!,
+            batchRaw[localIdx]!,
           );
         }
+
+        const cleanup = () => {
+          for (const p of batchWebp) fs.rmSync(p, { force: true });
+          for (const p of batchRaw) fs.rmSync(p, { force: true });
+        };
+
         const decRes = await runMediaProcess("ffmpeg", batchArgs, 30_000);
         if (decRes.code !== 0) {
+          cleanup();
           throw new Error(decRes.stderr.trim() || "Gagal mendekode frame stiker animasi WebP.");
+        }
+
+        // Retain the decoded batch on disk and load just the frame being processed.
+        return { readFrame: (index) => fs.readFileSync(batchRaw[index - start]!), cleanup };
+      };
+
+      // GIF playback uses H.264. Trim transparent outer margins shared by every frame
+      // before the alpha channel is replaced with the matte color, scanning per batch.
+      let bounds: { left: number; top: number; width: number; height: number } | null = null;
+      if (trimBorder) {
+        const { canvasWidth, canvasHeight, frames } = extracted;
+        let left = canvasWidth;
+        let top = canvasHeight;
+        let right = 0;
+        let bottom = 0;
+        let reachedFullCanvas = false;
+
+        for (let start = 0; start < frameCount && !reachedFullCanvas; start += batchSize) {
+          const end = Math.min(start + batchSize, frameCount);
+          const batch = await decodeBatchToRgba(start, end);
+          try {
+            for (let i = start; i < end; i++) {
+              const frame = frames[i]!;
+              if (
+                frame.x >= left &&
+                frame.y >= top &&
+                frame.x + frame.width <= right &&
+                frame.y + frame.height <= bottom
+              ) {
+                continue;
+              }
+              const rgba = batch.readFrame(i);
+              for (let y = 0; y < frame.height; y++) {
+                for (let x = 0; x < frame.width; x++) {
+                  if ((rgba[(y * frame.width + x) * 4 + 3] ?? 0) <= 8) continue;
+                  left = Math.min(left, frame.x + x);
+                  top = Math.min(top, frame.y + y);
+                  right = Math.max(right, frame.x + x + 1);
+                  bottom = Math.max(bottom, frame.y + y + 1);
+                }
+              }
+              if (left === 0 && top === 0 && right === canvasWidth && bottom === canvasHeight) {
+                reachedFullCanvas = true;
+                break;
+              }
+            }
+          } finally {
+            batch.cleanup();
+          }
+        }
+
+        if (!reachedFullCanvas && right > left && bottom > top) {
+          bounds = { left, top, width: right - left, height: bottom - top };
         }
       }
 
-      // GIF playback uses H.264. Trim transparent outer margins shared by every frame
-      // before the alpha channel is replaced with the matte color.
-      const bounds = trimBorder ? findAnimationContentBounds(extracted, rawRgbaPaths) : null;
       const cropFilter = bounds
         ? `crop=${bounds.width}:${bounds.height}:${bounds.left}:${bounds.top}:exact=1,scale=ceil(iw/2)*2:ceil(ih/2)*2,setsar=1`
         : null;
@@ -1279,13 +1309,14 @@ export class StickerService {
       if (audioPath) {
         const audProbe = await probeMediaFile(audioPath).catch(() => null);
         const audioMs = Math.max(1_000, Math.round((audProbe?.durationSec || 3) * 1_000));
-        targetTotalMs = Math.max(animLoopMs, Math.min(15_000, audioMs + 150));
+        targetTotalMs = Math.max(animLoopMs, Math.min(MAX_SOUND_DURATION_SEC * 1_000 + 500, audioMs + 150));
       }
 
       // Use the shortest frame delay so merged or held frames do not lower the export rate.
       const shortestFrameMs = Math.min(...extracted.frames.map((frame) => frame.durationMs));
       const fps = Math.min(24, Math.max(15, Math.round(1_000 / shortestFrameMs)));
       const tickMs = 1_000 / fps;
+      const exportTimeoutMs = targetTotalMs > 20_000 ? 120_000 : 60_000;
       const ffArgs = [
         "-loglevel",
         "error",
@@ -1324,7 +1355,7 @@ export class StickerService {
         const timer = setTimeout(() => {
           child.kill("SIGTERM");
           reject(new Error("Waktu konversi video dari stiker animasi habis."));
-        }, 45_000);
+        }, exportTimeoutMs);
 
         child.stderr.setEncoding("utf8");
         child.stderr.on("data", (c: string) => {
@@ -1358,58 +1389,67 @@ export class StickerService {
 
           outer: while (emittedMs < targetTotalMs && !stdinBroken) {
             canvas.fill(0);
-            for (let i = 0; i < frameCount; i++) {
+            for (let start = 0; start < frameCount; start += batchSize) {
               if (stdinBroken || !child.stdin.writable) break outer;
-              const metaFrame = extracted.frames[i]!;
-              const rawFrame = fs.readFileSync(rawRgbaPaths[i]!);
+              const end = Math.min(start + batchSize, frameCount);
+              const batch = await decodeBatchToRgba(start, end);
+              try {
+                for (let i = start; i < end; i++) {
+                  if (stdinBroken || !child.stdin.writable) break outer;
+                  const metaFrame = extracted.frames[i]!;
+                  const rawFrame = batch.readFrame(i);
 
-              compositeRgbaFrameOntoCanvas({
-                canvas,
-                canvasWidth: extracted.canvasWidth,
-                canvasHeight: extracted.canvasHeight,
-                frameRgba: rawFrame,
-                x: metaFrame.x,
-                y: metaFrame.y,
-                width: metaFrame.width,
-                height: metaFrame.height,
-                blend: metaFrame.blend,
-              });
+                  compositeRgbaFrameOntoCanvas({
+                    canvas,
+                    canvasWidth: extracted.canvasWidth,
+                    canvasHeight: extracted.canvasHeight,
+                    frameRgba: rawFrame,
+                    x: metaFrame.x,
+                    y: metaFrame.y,
+                    width: metaFrame.width,
+                    height: metaFrame.height,
+                    blend: metaFrame.blend,
+                  });
 
-              if (!keepAlpha) {
-                flattenRgbaCanvasToRgb24({
-                  canvas,
-                  canvasWidth: extracted.canvasWidth,
-                  canvasHeight: extracted.canvasHeight,
-                  outRgb: frameBytes,
-                  outWidth: outW,
-                  outHeight: outH,
-                });
-              }
+                  if (!keepAlpha) {
+                    flattenRgbaCanvasToRgb24({
+                      canvas,
+                      canvasWidth: extracted.canvasWidth,
+                      canvasHeight: extracted.canvasHeight,
+                      outRgb: frameBytes,
+                      outWidth: outW,
+                      outHeight: outH,
+                    });
+                  }
 
-              accMs += metaFrame.durationMs;
-              while (accMs + 1 >= tickMs && !stdinBroken && child.stdin.writable) {
-                const ok = child.stdin.write(Buffer.from(frameBytes));
-                emittedFrames += 1;
-                emittedMs += tickMs;
-                accMs -= tickMs;
-                if (!ok && !stdinBroken && child.stdin.writable) {
-                  await once(child.stdin, "drain");
+                  accMs += metaFrame.durationMs;
+                  while (accMs + 1 >= tickMs && !stdinBroken && child.stdin.writable) {
+                    const ok = child.stdin.write(Buffer.from(frameBytes));
+                    emittedFrames += 1;
+                    emittedMs += tickMs;
+                    accMs -= tickMs;
+                    if (!ok && !stdinBroken && child.stdin.writable) {
+                      await once(child.stdin, "drain");
+                    }
+                    if (emittedMs >= targetTotalMs && emittedFrames >= 2) {
+                      break outer;
+                    }
+                  }
+
+                  if (metaFrame.disposeToBg) {
+                    disposeRgbaCanvasRect(
+                      canvas,
+                      extracted.canvasWidth,
+                      extracted.canvasHeight,
+                      metaFrame.x,
+                      metaFrame.y,
+                      metaFrame.width,
+                      metaFrame.height,
+                    );
+                  }
                 }
-                if (emittedMs >= targetTotalMs && emittedFrames >= 2) {
-                  break outer;
-                }
-              }
-
-              if (metaFrame.disposeToBg) {
-                disposeRgbaCanvasRect(
-                  canvas,
-                  extracted.canvasWidth,
-                  extracted.canvasHeight,
-                  metaFrame.x,
-                  metaFrame.y,
-                  metaFrame.width,
-                  metaFrame.height,
-                );
+              } finally {
+                batch.cleanup();
               }
             }
 

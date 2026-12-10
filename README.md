@@ -37,9 +37,9 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
   - Keluar bersih dengan **exit code `42`** + `RestartPreventExitStatus=42` saat `401 Logged Out` agar `systemd` maupun supervisor chroot tidak restart-loop.
   - Skrip operasional siap pakai:
     - `./scripts/update-bot.sh` — sinkronisasi 1 perintah (`git pull`, `pnpm install`, `pnpm build`, restart `systemd`).
-    - `./scripts/backup-db.sh` — snapshot atomik `bot.db` (`VACUUM INTO`, aman saat bot hidup), rotasi 4 arsip lokal, + upload otomatis ke Google Drive via `rclone` (`gdrive:Backup-wabot`).
-    - `./scripts/maintain-server.sh` — pemeliharaan mingguan otomatis tanpa reboot VPS (backup `bot.db` + `yt-dlp -U` + upgrade `ffmpeg`/`nodejs`/`fonts` saja).
-    - `./scripts/heartbeat.sh` — ping ke healthchecks.io tiap 5 menit (`HEALTHCHECK_PING_URL`), sehingga Owner mendapat email bila bot mati atau VPS down.
+    - `./scripts/backup-db.sh` — snapshot atomik `bot.db` (`VACUUM INTO`, aman saat bot hidup), rotasi 4 arsip lokal, + upload otomatis ke Google Drive via `rclone` (`gdrive:Backup-wabot/<hostname>`).
+    - `./scripts/maintain-server.sh` — pemeliharaan mingguan otomatis tanpa reboot VPS (backup `bot.db` + `yt-dlp -U` + upgrade `ffmpeg`/`nodejs`/`fonts` saja). Jika unggahan Drive gagal setelah snapshot lokal berhasil, maintenance tetap lanjut.
+    - `./scripts/heartbeat.sh` — ping ke healthchecks.io tiap 5 menit (`HEALTHCHECK_PING_URL`), dengan status koneksi WhatsApp dari `wa-health.json` di direktori `DB_PATH`. Gunakan `WA_HEALTH_FILE` di konfigurasi cron jika service memakai jalur database khusus yang tidak ada di `.env`.
     - `deploy/journald/wa-bot-journal.conf` — batas log `journald` 200 MB agar disk tidak penuh.
 
 ## Persyaratan Sistem

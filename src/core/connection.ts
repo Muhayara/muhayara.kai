@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import {
   Browsers,
   DisconnectReason,
@@ -130,6 +132,9 @@ export class ConnectionManager {
   private isConnected = false;
   private socketGeneration = 0;
   private stopping = false;
+  private disconnectedSinceMs: number | null = null;
+  private healthTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly healthFilePath: string;
 
   private readonly ownerLids = new Set<string>();
   private readonly msgRetryCounterCache = createLruCacheStore(2_000, 1000 * 60 * 15);
@@ -153,7 +158,37 @@ export class ConnectionManager {
     createSender: (getSocket: () => WASocket | null) => Sender,
   ) {
     this.sender = createSender(() => this.activeSocket);
+    this.healthFilePath = path.join(path.dirname(path.resolve(deps.env.dbPath)), "wa-health.json");
     this.seedKnownOwnerLidsFromStore();
+  }
+
+  private writeHealthStatus(state: string, statusCode: number | null = null): void {
+    try {
+      const dir = path.dirname(this.healthFilePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const payload = JSON.stringify({
+        connected: this.isConnected,
+        state,
+        statusCode,
+        disconnectedSinceMs: this.isConnected ? null : this.disconnectedSinceMs,
+        updatedAtMs: Date.now(),
+      });
+      const tmpPath = `${this.healthFilePath}.tmp`;
+      fs.writeFileSync(tmpPath, payload, "utf8");
+      fs.renameSync(tmpPath, this.healthFilePath);
+    } catch {
+      // Best-effort health status file
+    }
+  }
+
+  private startHealthHeartbeatTimer(): void {
+    if (this.healthTimer) return;
+    this.healthTimer = setInterval(() => {
+      if (!this.stopping) {
+        this.writeHealthStatus(this.isConnected ? "open" : "reconnecting", null);
+      }
+    }, 60_000);
+    this.healthTimer.unref();
   }
 
   private seedKnownOwnerLidsFromStore(): void {
@@ -836,6 +871,9 @@ export class ConnectionManager {
 
   public async start(): Promise<void> {
     this.stopping = false;
+    this.disconnectedSinceMs ??= Date.now();
+    this.writeHealthStatus("reconnecting");
+    this.startHealthHeartbeatTimer();
     await this.connectSocket();
   }
 
@@ -1086,7 +1124,9 @@ export class ConnectionManager {
 
           if (connection === "open") {
             this.isConnected = true;
+            this.disconnectedSinceMs = null;
             this.retryAttempt = 0;
+            this.writeHealthStatus("open", null);
             const meJid = sock.user?.id ?? "unknown";
             const meLid = (sock.user as { lid?: string } | undefined)?.lid ?? null;
             if (meLid && meJid !== "unknown") {
@@ -1143,6 +1183,8 @@ export class ConnectionManager {
                 return;
               }
 
+              this.disconnectedSinceMs ??= Date.now();
+              this.writeHealthStatus("logged_out_401", 401);
               this.deps.logger.fatal(
                 { statusCode, exitCode: EXIT_CODE_LOGGED_OUT },
                 "Sesi WhatsApp dilepas dari HP (401 Logged Out). Menghentikan bot dengan kode 42 agar tidak restart-loop; hapus sesi auth jika ingin scan QR ulang.",
@@ -1152,6 +1194,8 @@ export class ConnectionManager {
             }
 
             if (statusCode === DisconnectReason.connectionReplaced) {
+              this.disconnectedSinceMs ??= Date.now();
+              this.writeHealthStatus("replaced_440", 440);
               this.deps.audit?.record({
                 actorId: "system",
                 actorName: "ConnectionManager",
@@ -1162,18 +1206,23 @@ export class ConnectionManager {
                 detail: { statusCode: 440 },
               });
               this.deps.logger.fatal(
-                { statusCode },
-                "Koneksi digantikan oleh sesi lain (440). Menghentikan reconnect otomatis demi mencegah loop.",
+                { statusCode, exitCode: EXIT_CODE_LOGGED_OUT },
+                "Koneksi digantikan oleh sesi lain (440). Menghentikan bot dengan kode 42 agar tidak menjadi proses zombie.",
               );
+              this.deps.onFatalLoggedOut?.();
               return;
             }
 
             if (statusCode === DisconnectReason.restartRequired) {
+              this.disconnectedSinceMs ??= Date.now();
+              this.writeHealthStatus("reconnecting", 515);
               this.deps.logger.info("WhatsApp meminta restart koneksi (515), menyambung ulang...");
               this.scheduleReconnect(250);
               return;
             }
 
+            this.disconnectedSinceMs ??= Date.now();
+            this.writeHealthStatus("reconnecting", statusCode ?? null);
             this.retryAttempt += 1;
             const delayMs = Math.min(3_000 * 2 ** (this.retryAttempt - 1), 60_000);
             this.deps.logger.warn(
@@ -1293,6 +1342,10 @@ export class ConnectionManager {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.healthTimer) {
+      clearInterval(this.healthTimer);
+      this.healthTimer = null;
     }
 
     this.detachActiveListeners();
