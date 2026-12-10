@@ -44,7 +44,7 @@ export function createWhitelistCommand(
         const users = store.listWhitelistedUsers();
         const groups = store.listWhitelistedGroups();
         if (users.length === 0 && groups.length === 0) {
-          await ctx.reply("📋 Daftar whitelist user & grup masih kosong.");
+          await ctx.reply("Daftar whitelist user & grup masih kosong.");
           return;
         }
 
@@ -67,12 +67,12 @@ export function createWhitelistCommand(
             const noteSuffix = g.note ? ` — _${g.note}_` : "";
             return `${idx + 1}. *${g.name}* — \`${g.jid}\`${noteSuffix}`;
           });
-          sections.push(`👥 *Whitelist Grup (${groups.length} grup)*\n${groupLines.join("\n")}`);
+          sections.push(`*Whitelist Grup (${groups.length} grup)*\n${groupLines.join("\n")}`);
         } else {
-          sections.push("👥 *Whitelist Grup (0 grup)*\n_Belum ada grup_");
+          sections.push("*Whitelist Grup (0 grup)*\n_Belum ada grup_");
         }
 
-        await ctx.reply(`📋 *Daftar Whitelist Aktif*\n\n${sections.join("\n\n")}`);
+        await ctx.reply(`*Daftar Whitelist Aktif*\n\n${sections.join("\n\n")}`);
         return;
       }
 
@@ -168,7 +168,7 @@ export function createWhitelistCommand(
         const match = matchParticipatingGroups(groups, parsed.groupQuery);
         if (match.kind === "none") {
           await ctx.reply(
-            `ℹ️ Tidak ditemukan grup yang diikuti bot dengan nama *"${parsed.groupQuery}"*.`,
+            `Tidak ditemukan grup yang diikuti bot dengan nama *"${parsed.groupQuery}"*.`,
           );
           return;
         }
@@ -217,7 +217,7 @@ export function createWhitelistCommand(
         if (parsed.kind === "phone" && parsed.note === "") {
           const removed = store.removeWhitelistedUser(parsed.pnJid);
           if (!removed) {
-            await ctx.reply(`ℹ️ Nomor *${parsed.digits}* tidak ditemukan di daftar whitelist.`);
+            await ctx.reply(`Nomor *${parsed.digits}* tidak ditemukan di daftar whitelist.`);
             return;
           }
 
@@ -231,7 +231,7 @@ export function createWhitelistCommand(
             detail: { op: "whitelist_remove" },
           });
 
-          await ctx.reply(`🗑️ Nomor *${parsed.digits}* telah dihapus dari whitelist.`);
+          await ctx.reply(`Nomor *${parsed.digits}* telah dihapus dari whitelist.`);
           return;
         }
 
@@ -253,7 +253,7 @@ export function createWhitelistCommand(
           });
 
           await ctx.reply(
-            `🗑️ Grup *${groupRemoval.removed.name}* (\`${groupRemoval.removed.jid}\`) telah dihapus dari whitelist.`,
+            `Grup *${groupRemoval.removed.name}* (\`${groupRemoval.removed.jid}\`) telah dihapus dari whitelist.`,
           );
           return;
         }
@@ -274,7 +274,7 @@ export function createWhitelistCommand(
         }
 
         await ctx.reply(
-          `ℹ️ Target *"${rawTarget}"* tidak ditemukan di daftar whitelist user maupun grup.`,
+          `Target *"${rawTarget}"* tidak ditemukan di daftar whitelist user maupun grup.`,
         );
         return;
       }

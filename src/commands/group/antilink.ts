@@ -22,7 +22,7 @@ export function createAntilinkCommand(
 
       if (!sub) {
         const lines = [
-          `🛡️ *Anti-Link Grup WhatsApp:* *${current.antilink ? "ON ✅" : "OFF ⚪"}*`,
+          `*Anti-Link Grup WhatsApp:* *${current.antilink ? "ON ✅" : "OFF ⚪"}*`,
           `Gunakan \`${defaultPrefix}antilink on\` atau \`${defaultPrefix}antilink off\`.`,
         ];
         if (!isBotAdmin) {

@@ -25,13 +25,13 @@ export function createPromoteCommand(
       const target = await ctx.group?.resolveTargetMember(args[0]);
       if (!target) {
         await ctx.reply(
-          `ℹ️ Tag atau balas pesan anggota yang ingin dijadikan Admin Grup.\nContoh: \`${defaultPrefix}promote @member\``,
+          `Tag atau balas pesan anggota yang ingin dijadikan Admin Grup.\nContoh: \`${defaultPrefix}promote @member\``,
         );
         return;
       }
 
       if (target.isAdmin) {
-        await ctx.reply("ℹ️ Anggota tersebut sudah berstatus *Admin Grup*.");
+        await ctx.reply("Anggota tersebut sudah berstatus *Admin Grup*.");
         return;
       }
 

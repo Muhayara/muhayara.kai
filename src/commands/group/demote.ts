@@ -25,7 +25,7 @@ export function createDemoteCommand(
       const target = await ctx.group?.resolveTargetMember(args[0]);
       if (!target) {
         await ctx.reply(
-          `ℹ️ Tag atau balas pesan Admin yang ingin diturunkan jabatannya.\nContoh: \`${defaultPrefix}demote @admin\``,
+          `Tag atau balas pesan Admin yang ingin diturunkan jabatannya.\nContoh: \`${defaultPrefix}demote @admin\``,
         );
         return;
       }
@@ -46,7 +46,7 @@ export function createDemoteCommand(
       }
 
       if (!target.isAdmin) {
-        await ctx.reply("ℹ️ Anggota tersebut memang bukan Admin Grup.");
+        await ctx.reply("Anggota tersebut memang bukan Admin Grup.");
         return;
       }
 

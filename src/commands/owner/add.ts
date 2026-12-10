@@ -341,7 +341,7 @@ export function createAddCommand(
         if (match.kind === "none") {
           await ctx.reply(
             [
-              `ℹ️ Tidak ditemukan grup yang diikuti bot dengan nama *"${parsed.groupQuery}"*.`,
+              `Tidak ditemukan grup yang diikuti bot dengan nama *"${parsed.groupQuery}"*.`,
               `• Pastikan bot sudah tergabung di grup tersebut.`,
               `• Atau ketik \`${defaultPrefix}add\` langsung di dalam grup target.`,
             ].join("\n"),

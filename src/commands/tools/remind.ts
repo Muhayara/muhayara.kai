@@ -69,7 +69,7 @@ export function createRemindCommand(store: BotDatabase, defaultPrefix: string = 
           return;
         }
 
-        await ctx.reply(`🗑️ Pengingat \`#${rawId}\` berhasil dibatalkan.`);
+        await ctx.reply(`Pengingat \`#${rawId}\` berhasil dibatalkan.`);
         return;
       }
 

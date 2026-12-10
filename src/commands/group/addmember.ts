@@ -64,7 +64,7 @@ export function createAddMemberCommand(
       if (!targetPnJid) {
         await ctx.reply(
           [
-            "ℹ️ Masukkan nomor WhatsApp yang ingin ditambahkan ke grup (atau reply pesan lama orang tersebut).",
+            "Masukkan nomor WhatsApp yang ingin ditambahkan ke grup (atau reply pesan lama orang tersebut).",
             `Contoh: \`${defaultPrefix}addmember 081234567890\` atau \`${defaultPrefix}undang 6281234567890\``,
             "_(Catatan: perintah `.add` khusus untuk mendaftarkan Whitelist Owner, sedangkan `.addmember` / `.undang` untuk memasukkan anggota ke grup)_",
           ].join("\n"),
@@ -75,7 +75,7 @@ export function createAddMemberCommand(
       const targetDigits = jidToDigits(targetPnJid);
       const existing = await ctx.group.resolveTargetMember(targetDigits);
       if (existing) {
-        await ctx.reply(`ℹ️ Nomor \`${targetDigits}\` sudah berada di dalam grup ini.`);
+        await ctx.reply(`Nomor \`${targetDigits}\` sudah berada di dalam grup ini.`);
         return;
       }
 
@@ -130,7 +130,7 @@ export function createAddMemberCommand(
       }
 
       if (status === "409") {
-        await ctx.reply(`ℹ️ Nomor \`${targetDigits}\` sudah menjadi anggota grup ini.`);
+        await ctx.reply(`Nomor \`${targetDigits}\` sudah menjadi anggota grup ini.`);
         return;
       }
 

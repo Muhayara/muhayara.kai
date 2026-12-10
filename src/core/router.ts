@@ -124,7 +124,7 @@ export class CommandRouter {
 
     // 4. Group-Only & Command Permission Gate
     if (command.groupOnly && !ctx.isGroup) {
-      await ctx.reply("ℹ️ Perintah ini hanya dapat digunakan di dalam Grup Whitelist.");
+      await ctx.reply("Perintah ini hanya dapat digunakan di dalam Grup Whitelist.");
       return;
     }
 
@@ -141,7 +141,7 @@ export class CommandRouter {
     }
     if (requiredPerm === "admin" && !ctx.isOwner) {
       if (!ctx.isGroup) {
-        await ctx.reply("ℹ️ Perintah ini hanya dapat digunakan di dalam Grup Whitelist.");
+        await ctx.reply("Perintah ini hanya dapat digunakan di dalam Grup Whitelist.");
         return;
       }
       const isSenderAdmin = (await ctx.group?.isSenderAdmin()) ?? false;

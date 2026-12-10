@@ -15,7 +15,7 @@ export function createCapcutCommand(downloader: DownloaderService): Command {
     async run(ctx, _args, rawArgs) {
       const urls = extractTargetUrls(ctx, rawArgs).filter((u) => isAllowedPlatformUrl(u, "capcut"));
       if (urls.length === 0) {
-        await ctx.reply("ℹ️ Kirim atau reply link template CapCut.\nContoh: `.capcut https://www.capcut.com/t/...`");
+        await ctx.reply("Kirim atau reply link template CapCut.\nContoh: `.capcut https://www.capcut.com/t/...`");
         return;
       }
       for (const url of urls) {

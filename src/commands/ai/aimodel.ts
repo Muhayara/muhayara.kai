@@ -78,7 +78,7 @@ export function createAiModelCommand(ai: AiService, defaultPrefix: string = ".")
         const targetLevel = (args[1] ?? "").trim();
         if (!targetLevel) {
           await ctx.reply(
-            `ℹ️ Gunakan: \`${defaultPrefix}aimodel think <${GEMINI_THINKING_LEVELS.join("|")}>\``,
+            `Gunakan: \`${defaultPrefix}aimodel think <${GEMINI_THINKING_LEVELS.join("|")}>\``,
           );
           return;
         }
@@ -86,7 +86,7 @@ export function createAiModelCommand(ai: AiService, defaultPrefix: string = ".")
           const res = ai.setThinkingLevel(targetLevel, ctx.senderId, ctx.pushName);
           const adjustedNote =
             res.effectiveForActiveModel !== res.level
-              ? `\nℹ️ _Model \`${ai.getActiveModel()}\` menyesuaikan level menjadi \`${res.effectiveForActiveModel}\`._`
+              ? `\n_Model \`${ai.getActiveModel()}\` menyesuaikan level menjadi \`${res.effectiveForActiveModel}\`._`
               : "";
           await ctx.reply(
             `✅ Level thinking AI diatur ke: *\`${res.level}\`* _(efektif pada \`${ai.getActiveModel()}\`: \`${res.effectiveForActiveModel}\`)_${adjustedNote}`,
@@ -102,7 +102,7 @@ export function createAiModelCommand(ai: AiService, defaultPrefix: string = ".")
         const updated = ai.setActiveModel(requested, ctx.senderId, ctx.pushName);
         const effectiveThink = ai.getEffectiveThinkingLevel(updated.model);
         const note = updated.substitutedFrom
-          ? `\nℹ️ _Catatan: Model lawas \`${updated.substitutedFrom}\` otomatis dialihkan ke \`${updated.model}\`._`
+          ? `\n_Catatan: Model lawas \`${updated.substitutedFrom}\` otomatis dialihkan ke \`${updated.model}\`._`
           : "";
         await ctx.reply(
           `✅ Model AI aktif berhasil diubah ke: *\`${updated.model}\`* _(think: \`${effectiveThink}\`)_${note}`,

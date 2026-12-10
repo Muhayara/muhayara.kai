@@ -17,7 +17,7 @@ export function createSoundCloudCommand(downloader: DownloaderService): Command 
         isAllowedPlatformUrl(u, "soundcloud"),
       );
       if (urls.length === 0) {
-        await ctx.reply("ℹ️ Kirim atau reply link trek SoundCloud.\nContoh: `.sc https://soundcloud.com/...`");
+        await ctx.reply("Kirim atau reply link trek SoundCloud.\nContoh: `.sc https://soundcloud.com/...`");
         return;
       }
       for (const url of urls) {

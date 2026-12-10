@@ -23,7 +23,7 @@ export function createGroupInfoCommand(store: BotDatabase, defaultPrefix: string
       const adminsCount = meta.participants.filter((p) => p.isAdmin).length;
 
       const lines: string[] = [
-        `👥 *INFORMASI GRUP WHITELIST*`,
+        `*INFORMASI GRUP WHITELIST*`,
         `• *Nama:* ${meta.subject}`,
         `• *JID:* \`${meta.jid}\``,
         `• *Anggota:* ${meta.participants.length} orang (${adminsCount} Admin)`,
@@ -31,7 +31,7 @@ export function createGroupInfoCommand(store: BotDatabase, defaultPrefix: string
         `• *Edit Info Grup:* ${meta.isLocked ? "🔒 Terkunci (Hanya Admin)" : "🔓 Terbuka"}`,
         `• *Peran Bot:* ${isBotAdmin ? "✅ Admin Grup" : "⚠️ Anggota Biasa"}`,
         "",
-        "🛡️ *Status Moderasi Bot*",
+        "*Status Moderasi Bot*",
         `• Anti-Link WA (\`${defaultPrefix}antilink\`): *${settings.antilink ? "ON ✅" : "OFF ⚪"}*`,
         `• Sambutan Masuk (\`${defaultPrefix}welcome\`): *${settings.welcome ? "ON ✅" : "OFF ⚪"}*`,
         `• Sambutan Keluar (\`${defaultPrefix}goodbye\`): *${settings.goodbye ? "ON ✅" : "OFF ⚪"}*`,

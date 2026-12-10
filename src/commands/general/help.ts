@@ -6,14 +6,24 @@ export interface HelpCommandOptions {
   readonly defaultPrefix?: string;
 }
 
+const CATEGORY_ORDER: readonly Category[] = [
+  "media",
+  "downloader",
+  "group",
+  "tools",
+  "ai",
+  "general",
+  "owner",
+];
+
 const CATEGORY_LABELS: Record<Category, string> = {
-  general: "Umum",
-  owner: "Owner",
-  tools: "Utilitas",
-  ai: "AI Assistant",
   media: "Media & Stiker",
-  downloader: "Downloader",
-  group: "Grup",
+  downloader: "Downloader (11 Platform)",
+  group: "Moderasi & Utilitas Grup",
+  tools: "Utilitas Produktivitas",
+  ai: "AI Assistant",
+  general: "Umum",
+  owner: "Owner & Operasional",
 };
 
 export function createHelpCommand(
@@ -72,15 +82,22 @@ export function createHelpCommand(
 
       const menuScopeLabel = ctx.isGroup ? "Menu Grup Whitelist" : "Menu Chat Personal";
       const sections: string[] = [
-        `🤖 *${botName}* — ${menuScopeLabel}`,
-        `Halo, *${ctx.pushName}*! Ketik \`${prefix}help <perintah>\` untuk detail.`,
+        `*${botName}* — ${menuScopeLabel}`,
+        `Halo, *${ctx.pushName}*! (${visibleCommands.length} perintah aktif)`,
+        `Ketik \`${prefix}help <perintah>\` untuk detail & alias.`,
       ];
 
-      for (const [category, cmds] of grouped.entries()) {
+      for (const category of CATEGORY_ORDER) {
+        const cmds = grouped.get(category);
+        if (!cmds || cmds.length === 0) continue;
         const label = CATEGORY_LABELS[category] ?? category;
         const rows = cmds.map((c) => `  • \`${prefix}${c.name}\` — ${c.description}`);
         sections.push(`\n*${label}*\n${rows.join("\n")}`);
       }
+
+      sections.push(
+        `\n💡 *Tip Cepat:* \`${prefix}sa 25s 60fps\` (stiker suara maks 30s) • \`${prefix}s 45s 24fps\` (stiker animasi maks 180s) • \`${prefix}wm Pack | Author\` • \`${prefix}qc\` (reply chat)`,
+      );
 
       await ctx.reply(sections.join("\n"));
     },

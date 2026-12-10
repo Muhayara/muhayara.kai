@@ -15,7 +15,7 @@ export function createPinCommand(downloader: DownloaderService): Command {
     async run(ctx, _args, rawArgs) {
       const urls = extractTargetUrls(ctx, rawArgs).filter((u) => isAllowedPlatformUrl(u, "pin"));
       if (urls.length === 0) {
-        await ctx.reply("ℹ️ Kirim atau reply link Pinterest (`pinterest.com` / `pin.it`).\nContoh: `.pin https://pin.it/...`");
+        await ctx.reply("Kirim atau reply link Pinterest (`pinterest.com` / `pin.it`).\nContoh: `.pin https://pin.it/...`");
         return;
       }
       for (const url of urls) {

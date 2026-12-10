@@ -139,7 +139,7 @@ export async function runAndDeliverDownload(params: {
     }
 
     if (outcome.errors.length > 0) {
-      await ctx.reply(`ℹ️ Catatan sebagian media: ${outcome.errors.join(" | ")}`);
+      await ctx.reply(`Catatan sebagian media: ${outcome.errors.join(" | ")}`);
     }
 
     await ctx.react("✅").catch(() => {});

@@ -17,7 +17,7 @@ export function createDelCommand(
     async run(ctx) {
       if (!ctx.quoted?.stanzaId) {
         await ctx.reply(
-          `ℹ️ Balas (reply) pesan yang ingin dihapus dengan perintah \`${defaultPrefix}del\`.`,
+          `Balas (reply) pesan yang ingin dihapus dengan perintah \`${defaultPrefix}del\`.`,
         );
         return;
       }

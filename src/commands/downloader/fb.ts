@@ -15,7 +15,7 @@ export function createFbCommand(downloader: DownloaderService): Command {
     async run(ctx, _args, rawArgs) {
       const urls = extractTargetUrls(ctx, rawArgs).filter((u) => isAllowedPlatformUrl(u, "fb"));
       if (urls.length === 0) {
-        await ctx.reply("ℹ️ Kirim atau reply link video/Reels Facebook.\nContoh: `.fb https://www.facebook.com/watch/?v=...`");
+        await ctx.reply("Kirim atau reply link video/Reels Facebook.\nContoh: `.fb https://www.facebook.com/watch/?v=...`");
         return;
       }
       for (const url of urls) {

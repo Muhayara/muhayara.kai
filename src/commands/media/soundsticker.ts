@@ -108,9 +108,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         if (prev) {
           fs.rmSync(prev.filePath, { force: true });
           draftByUser.delete(ctx.senderId);
-          await ctx.reply("🗑️ Draft Stiker Sound berhasil dibatalkan.");
+          await ctx.reply("Draft Stiker Sound berhasil dibatalkan.");
         } else {
-          await ctx.reply("ℹ️ Tidak ada draft Stiker Sound yang aktif.");
+          await ctx.reply("Tidak ada draft Stiker Sound yang aktif.");
         }
         return;
       }
@@ -321,7 +321,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
           await ctx.reply(
             [
-              "🎨 *Visual GIF / Video Tersimpan! (Langkah 1/2)*",
+              "*Visual GIF / Video Tersimpan! (Langkah 1/2)*",
               `Sekarang kirim atau *reply* **Voice Note / Audio** dengan \`${defaultPrefix}${name}\` dalam 5 menit untuk menggabungkannya jadi Stiker Bersuara.`,
               `_(Ketik \`${defaultPrefix}${name} batal\` jika ingin membatalkan)_`,
             ].join("\n"),
@@ -376,7 +376,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
         await ctx.reply(
           [
-            "🎨 *Visual Stiker Tersimpan! (Langkah 1/2)*",
+            "*Visual Stiker Tersimpan! (Langkah 1/2)*",
             `Sekarang kirim atau *reply* **Voice Note / Audio** dengan \`${defaultPrefix}${name}\` dalam 5 menit untuk menggabungkannya jadi Stiker Bersuara.`,
             `_(Ketik \`${defaultPrefix}${name} batal\` jika ingin membatalkan)_`,
           ].join("\n"),
@@ -417,7 +417,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           `1️⃣ *Dari Video Bersuara (1 langkah):* Kirim/reply video bersuara dengan \`${defaultPrefix}${name}\``,
           `2️⃣ *2 Langkah Urutan Bebas:* Reply **Stiker / Gambar / GIF / Video** dulu lalu **Audio/VN** (atau **Audio/VN** dulu lalu **Visual**) dengan \`${defaultPrefix}${name}\``,
           `3️⃣ *Ganti Suara Video Bersuara:* Reply video bersuara dengan \`${defaultPrefix}${name} simpan\`, lalu kirim/reply audio barunya dengan \`${defaultPrefix}${name}\``,
-          `💡 _Tanpa crop (rasio utuh): \`${defaultPrefix}ssound\` | Auto crop 1:1 tengah: \`${defaultPrefix}ssoundc\`_`,
+          `💡 _Default maks 30s / 24fps (< 950 KB). Contoh spesifik: \`${defaultPrefix}sa 25s 60fps\` • Tanpa crop: \`${defaultPrefix}ssound\` | Crop 1:1: \`${defaultPrefix}ssoundc\`_`,
         ].join("\n"),
       );
     },
@@ -434,8 +434,8 @@ export function createSoundStickerCommand(
     name: "ssound",
     aliases: ["stikersound", "sa", "stickersound"],
     description:
-      "Buat Stiker Bersuara utuh tanpa crop (rasio asli) dari video atau stiker/foto + audio/VN.",
-    usage: "ssound [Nama Pack | Author]",
+      "Buat Stiker Bersuara utuh tanpa crop (maks 30s, < 950 KB, default 24fps) dari video atau stiker/foto + audio/VN.",
+    usage: "ssound [30s] [60fps] [Nama Pack | Author]",
     defaultCropMode: "full",
     stickerService,
     enabled,

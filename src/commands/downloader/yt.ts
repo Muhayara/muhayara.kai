@@ -44,7 +44,7 @@ export function createYtCommand(
         const pending = downloader.getPendingYoutubeChoice(ctx.senderId);
         if (!pending) {
           await ctx.reply(
-            `ℹ️ Tidak ada pilihan kualitas YouTube yang aktif (atau sudah lewat 10 menit). Kirim ulang \`${defaultPrefix}yt <link>\`.`,
+            `Tidak ada pilihan kualitas YouTube yang aktif (atau sudah lewat 10 menit). Kirim ulang \`${defaultPrefix}yt <link>\`.`,
           );
           return;
         }

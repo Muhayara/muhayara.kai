@@ -15,7 +15,7 @@ export function createThreadsCommand(downloader: DownloaderService): Command {
     async run(ctx, _args, rawArgs) {
       const urls = extractTargetUrls(ctx, rawArgs).filter((u) => isAllowedPlatformUrl(u, "threads"));
       if (urls.length === 0) {
-        await ctx.reply("ℹ️ Kirim atau reply link Threads.\nContoh: `.threads https://www.threads.net/@user/post/...`");
+        await ctx.reply("Kirim atau reply link Threads.\nContoh: `.threads https://www.threads.net/@user/post/...`");
         return;
       }
       for (const url of urls) {

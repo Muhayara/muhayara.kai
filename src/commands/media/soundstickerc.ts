@@ -15,8 +15,8 @@ export function createSoundStickerCropCommand(
     name: "ssoundc",
     aliases: ["stikersoundc", "sac", "stickersoundc"],
     description:
-      "Buat Stiker Bersuara otomatis crop 1:1 tengah (center) dari video 9:16/16:9 atau foto + audio/VN.",
-    usage: "ssoundc [atas|bawah] [Nama Pack | Author]",
+      "Buat Stiker Bersuara otomatis crop 1:1 tengah (maks 30s, < 950 KB, default 24fps) dari video atau foto + audio/VN.",
+    usage: "ssoundc [30s] [60fps] [atas|bawah] [Nama Pack | Author]",
     defaultCropMode: "center",
     stickerService,
     enabled,

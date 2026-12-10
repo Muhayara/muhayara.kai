@@ -44,7 +44,7 @@ export function createStickerCommand(
       if (!target) {
         await ctx.reply(
           [
-            "🎨 *Sticker Maker (Default Utuh / Full Tanpa Crop)*",
+            "*Sticker Maker (Default Utuh / Full Tanpa Crop)*",
             `• Kirim/reply foto, GIF, atau video (utuh tanpa crop): \`${defaultPrefix}s\``,
             `• Mode crop 1:1 tengah: \`${defaultPrefix}s crop\``,
             `• Mode crop bagian atas/bawah: \`${defaultPrefix}s atas\` atau \`${defaultPrefix}s bawah\``,

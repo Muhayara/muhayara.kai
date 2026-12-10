@@ -114,7 +114,7 @@ export function createInfoCommand(options: InfoCommandOptions): Command {
       const lines = [
         "📊 *INFO & STATUS BOT*",
         "",
-        "🤖 *Bot & Koneksi*",
+        "*Bot & Koneksi*",
         `• Nama: *${options.botName}*`,
         `• Prefix: ${prefixDisplay}`,
         `• Mode Chat: ${chatScope}`,

@@ -25,7 +25,7 @@ export function createKickCommand(
       const target = await ctx.group?.resolveTargetMember(args[0]);
       if (!target) {
         await ctx.reply(
-          `ℹ️ Tag atau balas pesan anggota yang ingin dikeluarkan.\nContoh: \`${defaultPrefix}kick @member\``,
+          `Tag atau balas pesan anggota yang ingin dikeluarkan.\nContoh: \`${defaultPrefix}kick @member\``,
         );
         return;
       }

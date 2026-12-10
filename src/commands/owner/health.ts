@@ -98,9 +98,9 @@ export function createHealthCommand(
         "",
         "🔌 *4. Integrasi API & Fitur*",
         `• Gemini AI: ${r.integrations.geminiConfigured ? `✅ Siap (\`${r.integrations.activeGeminiModel}\`)` : "⚠️ GEMINI_API_KEY kosong"}`,
-        `• JereXD API: ${r.integrations.jerexdKeysCount > 0 ? `✅ Aktif (*${r.integrations.jerexdKeysCount} Akun* — Rotasi & Failover)` : "ℹ️ Kosong"}`,
-        `• RapidAPI IG: ${r.integrations.rapidApiConfigured ? "✅ Aktif (+ fallback yt-dlp)" : "ℹ️ Kosong (mode langsung yt-dlp)"}`,
-        `• Proxy Reddit: ${r.integrations.redditProxyConfigured ? "✅ Worker Aktif" : "ℹ️ Direct JSON"}`,
+        `• JereXD API: ${r.integrations.jerexdKeysCount > 0 ? `✅ Aktif (*${r.integrations.jerexdKeysCount} Akun* — Rotasi & Failover)` : "Kosong"}`,
+        `• RapidAPI IG: ${r.integrations.rapidApiConfigured ? "✅ Aktif (+ fallback yt-dlp)" : "Kosong (mode langsung yt-dlp)"}`,
+        `• Proxy Reddit: ${r.integrations.redditProxyConfigured ? "✅ Worker Aktif" : "Direct JSON"}`,
         `• Sound Sticker WA Beta: ${r.integrations.soundStickerEnabled ? "✅ Aktif" : "⏸️ Nonaktif"}`,
       );
 
