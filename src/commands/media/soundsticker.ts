@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import { LRUCache } from "lru-cache";
-import type { Command, InboundMediaDescriptor } from "../../core/types.js";
+import type { BotContext, Command, InboundMediaDescriptor } from "../../core/types.js";
+import {
+  formatQueueWait,
+  MEDIA_QUEUE_FULL_MESSAGE,
+  MediaQueueFullError,
+} from "../../services/media-job-queue.js";
 import {
   extractStickerMediaOverrides,
   HARD_MAX_EXPLICIT_FPS,
@@ -58,6 +63,17 @@ function toVisualKind(m: InboundMediaDescriptor): "sticker" | "image" | "video" 
   return "image";
 }
 
+async function replySoundStickerError(ctx: BotContext, err: unknown): Promise<void> {
+  if (err instanceof MediaQueueFullError) {
+    await ctx.reply(err.message);
+    return;
+  }
+
+  await ctx.react("❌").catch(() => {});
+  const message = err instanceof Error ? err.message : String(err);
+  await ctx.reply(`❌ *Sound Sticker:* ${message}`);
+}
+
 export interface BuildSoundStickerVariantParams {
   readonly name: string;
   readonly aliases: readonly string[];
@@ -93,7 +109,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
     cooldownMs: 3_500,
     async run(ctx, args, rawArgs) {
       if (!enabled) {
-        await ctx.reply("⏸️ Fitur *Sound Sticker* sedang dinonaktifkan (`ENABLE_SOUND_STICKER=false`).");
+        await ctx.reply("Fitur *Sound Sticker* sedang dinonaktifkan (`ENABLE_SOUND_STICKER=false`).");
         return;
       }
 
@@ -114,6 +130,8 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         }
         return;
       }
+
+      const onQueued = (jobsAhead: number) => ctx.reply(formatQueueWait(jobsAhead));
 
       const direct = ctx.media ?? null;
       const quoted = ctx.quoted?.media ?? null;
@@ -137,6 +155,10 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
       const directVisualQuotedAudio = isVisualLike(direct) && isAudioLike(quoted);
       const directAudioQuotedVisual = isAudioLike(direct) && isVisualLike(quoted);
       if (directVisualQuotedAudio || directAudioQuotedVisual) {
+        if (stickerService.isQueueFull) {
+          await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+          return;
+        }
         const visualTarget = (directVisualQuotedAudio ? direct : quoted)!;
         const audioTarget = (directVisualQuotedAudio ? quoted : direct)!;
 
@@ -148,6 +170,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
         try {
           const built = await stickerService.createSoundStickerFromPair({
+            onQueued,
             actorId: ctx.senderId,
             visualPath: dlVis.filePath,
             visualKind: toVisualKind(visualTarget),
@@ -170,8 +193,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             built.cleanup();
           }
         } catch (err) {
-          await ctx.react("❌").catch(() => {});
-          await ctx.reply(`❌ *Sound Sticker:* ${err instanceof Error ? err.message : String(err)}`);
+          await replySoundStickerError(ctx, err);
         } finally {
           dlVis.cleanup();
           dlAud.cleanup();
@@ -183,6 +205,15 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
       const pickedMedia = direct ?? quoted;
 
       if (existingDraft && pickedMedia) {
+        const draftExpiresAt = performance.now() + draftByUser.getRemainingTTL(ctx.senderId);
+        const restoreDraftOnFullQueue = (err: unknown): boolean => {
+          const ttl = draftExpiresAt - performance.now();
+          if (!(err instanceof MediaQueueFullError) || ttl <= 0 || draftByUser.has(ctx.senderId)) return false;
+          existingDraft.consumed = false;
+          draftByUser.set(ctx.senderId, existingDraft, { ttl });
+          return true;
+        };
+
         if (existingDraft.storedKind === "visual" && isAudioLike(pickedMedia)) {
           if (!fs.existsSync(existingDraft.filePath)) {
             draftByUser.delete(ctx.senderId);
@@ -192,11 +223,17 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             return;
           }
 
+          if (stickerService.isQueueFull) {
+            await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+            return;
+          }
+
           existingDraft.consumed = true;
           draftByUser.delete(ctx.senderId);
           await ctx.react("⏳").catch(() => {});
           let dlAud: Awaited<ReturnType<NonNullable<typeof ctx.downloadMedia>>> | null = null;
 
+          let restoredDraft = false;
           try {
             dlAud = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
             const effectiveCrop =
@@ -205,6 +242,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             const effectiveBytes = maxBytes ?? existingDraft.maxBytes;
             const effectiveFps = maxFps ?? existingDraft.maxFps;
             const built = await stickerService.createSoundStickerFromPair({
+              onQueued,
               actorId: ctx.senderId,
               visualPath: existingDraft.filePath,
               visualKind: existingDraft.visualKind ?? "sticker",
@@ -227,10 +265,10 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               built.cleanup();
             }
           } catch (err) {
-            await ctx.react("❌").catch(() => {});
-            await ctx.reply(`❌ *Sound Sticker:* ${err instanceof Error ? err.message : String(err)}`);
+            restoredDraft = restoreDraftOnFullQueue(err);
+            await replySoundStickerError(ctx, err);
           } finally {
-            fs.rmSync(existingDraft.filePath, { force: true });
+            if (!restoredDraft) fs.rmSync(existingDraft.filePath, { force: true });
             dlAud?.cleanup();
           }
           return;
@@ -245,17 +283,24 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             return;
           }
 
+          if (stickerService.isQueueFull) {
+            await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+            return;
+          }
+
           existingDraft.consumed = true;
           draftByUser.delete(ctx.senderId);
           await ctx.react("⏳").catch(() => {});
           let dlVis: Awaited<ReturnType<NonNullable<typeof ctx.downloadMedia>>> | null = null;
 
+          let restoredDraft = false;
           try {
             dlVis = await ctx.downloadMedia(pickedMedia, 25 * 1024 * 1024);
             const effectiveDuration = maxDurationSec ?? existingDraft.maxDurationSec;
             const effectiveBytes = maxBytes ?? existingDraft.maxBytes;
             const effectiveFps = maxFps ?? existingDraft.maxFps;
             const built = await stickerService.createSoundStickerFromPair({
+              onQueued,
               actorId: ctx.senderId,
               visualPath: dlVis.filePath,
               visualKind: toVisualKind(pickedMedia),
@@ -278,10 +323,10 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               built.cleanup();
             }
           } catch (err) {
-            await ctx.react("❌").catch(() => {});
-            await ctx.reply(`❌ *Sound Sticker:* ${err instanceof Error ? err.message : String(err)}`);
+            restoredDraft = restoreDraftOnFullQueue(err);
+            await replySoundStickerError(ctx, err);
           } finally {
-            fs.rmSync(existingDraft.filePath, { force: true });
+            if (!restoredDraft) fs.rmSync(existingDraft.filePath, { force: true });
             dlVis?.cleanup();
           }
           return;
@@ -298,9 +343,13 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           (pickedMedia.kind === "document" && pickedMedia.mimetype.startsWith("video/")))
       ) {
         const forceSaveVisualDraft = ["draft", "simpan", "visual"].includes(firstArg);
-        const dlVid = await ctx.downloadMedia(pickedMedia, 30 * 1024 * 1024);
-
         const isGifFlag = Boolean(pickedMedia.rawMediaMessage?.gifPlayback);
+        if (!forceSaveVisualDraft && !isGifFlag && stickerService.isQueueFull) {
+          await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+          return;
+        }
+
+        const dlVid = await ctx.downloadMedia(pickedMedia, 30 * 1024 * 1024);
         const hasAudioTrack =
           forceSaveVisualDraft || isGifFlag
             ? false
@@ -329,9 +378,16 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           return;
         }
 
+        if (stickerService.isQueueFull) {
+          dlVid.cleanup();
+          await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+          return;
+        }
+
         await ctx.react("⏳").catch(() => {});
         try {
           const built = await stickerService.createSoundStickerFromVideo({
+            onQueued,
             actorId: ctx.senderId,
             videoPath: dlVid.filePath,
             packMeta,
@@ -352,8 +408,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             built.cleanup();
           }
         } catch (err) {
-          await ctx.react("❌").catch(() => {});
-          await ctx.reply(`❌ *Sound Sticker:* ${err instanceof Error ? err.message : String(err)}`);
+          await replySoundStickerError(ctx, err);
         } finally {
           dlVid.cleanup();
         }

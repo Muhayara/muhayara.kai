@@ -2,12 +2,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
-import PQueue from "p-queue";
 import type { Logger } from "pino";
 import type { AppEnv } from "../../config/env.js";
 import { sanitizeUrlDomain, type AuditService } from "../audit/audit-service.js";
 import type { BotDatabase } from "../db/store.js";
 import type { QueueSnapshot } from "../health/health-service.js";
+import { MEDIA_QUEUE_FULL_MESSAGE, MediaJobQueue, type QueueWaitListener } from "../media-job-queue.js";
 import { JereXdKeyPool } from "./jerexd-client.js";
 import { normalizeDownloadedFilesForWhatsApp } from "./media-normalizer.js";
 import { downloadInstagramMedia } from "./providers/ig.js";
@@ -34,7 +34,7 @@ export interface PendingYoutubeChoice {
 }
 
 export class DownloaderService {
-  private readonly queue: PQueue;
+  private readonly queue: MediaJobQueue;
   private readonly tmpRoot: string;
   private readonly maxMediaBytes: number;
   private readonly jerexdPool: JereXdKeyPool;
@@ -50,7 +50,7 @@ export class DownloaderService {
     private readonly logger: Logger,
     private readonly audit?: AuditService,
   ) {
-    this.queue = new PQueue({ concurrency: env.downloadConcurrency });
+    this.queue = new MediaJobQueue(env.downloadConcurrency);
     this.tmpRoot = path.resolve(path.dirname(path.resolve(env.dbPath)), "tmp");
     this.maxMediaBytes = env.maxMediaMb * 1024 * 1024;
     this.jerexdPool = new JereXdKeyPool(env.jerexdApiKeys, logger);
@@ -59,6 +59,10 @@ export class DownloaderService {
 
   public get maxWhatsappMb(): number {
     return this.env.maxMediaMb;
+  }
+
+  public get isQueueFull(): boolean {
+    return this.queue.isFull;
   }
 
   public getQueueStats(): QueueSnapshot {
@@ -94,6 +98,7 @@ export class DownloaderService {
   private queueDownload<T extends { readonly files: readonly DownloadedMediaFile[] }>(
     jobDir: string,
     fetchFiles: () => Promise<T>,
+    onQueued?: QueueWaitListener,
   ) {
     return this.queue.add(async () => {
       const result = await fetchFiles();
@@ -106,7 +111,7 @@ export class DownloaderService {
           })
         : { files: [], droppedReasons: [] };
       return { result, normalized };
-    });
+    }, onQueued);
   }
 
   public async download(params: {
@@ -114,6 +119,7 @@ export class DownloaderService {
     readonly platform: DownloadPlatform;
     readonly url: string;
     readonly quality?: string;
+    readonly onQueued?: QueueWaitListener;
   }): Promise<DownloadOutcome> {
     const domain = sanitizeUrlDomain(params.url);
 
@@ -131,6 +137,10 @@ export class DownloaderService {
         errors: [`URL tidak valid atau bukan domain resmi untuk ${params.platform.toUpperCase()}.`],
         async cleanup() {},
       };
+    }
+
+    if (this.queue.isFull) {
+      return { files: [], errors: [MEDIA_QUEUE_FULL_MESSAGE], queueFull: true, async cleanup() {} };
     }
 
     const jobId = crypto.randomBytes(6).toString("hex");
@@ -214,7 +224,7 @@ export class DownloaderService {
               logger: this.logger,
             });
         }
-      });
+      }, params.onQueued);
 
       if (!job) {
         await cleanup();

@@ -37,6 +37,7 @@ export interface DownloadedMediaFile {
 export interface DownloadOutcome {
   readonly files: readonly DownloadedMediaFile[];
   readonly errors: readonly string[];
+  readonly queueFull?: boolean;
   cleanup(): Promise<void>;
 }
 

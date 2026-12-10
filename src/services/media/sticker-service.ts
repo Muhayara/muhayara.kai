@@ -3,13 +3,13 @@ import crypto from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
-import PQueue from "p-queue";
 import type { Logger } from "pino";
 import sharp from "sharp";
 import type { AppEnv } from "../../config/env.js";
 import type { AuditService } from "../audit/audit-service.js";
 import { hasSystemBinary } from "../downloader/ytdlp-runner.js";
 import type { QueueSnapshot } from "../health/health-service.js";
+import { MediaJobQueue, type QueueWaitListener } from "../media-job-queue.js";
 import {
   compositeRgbaFrameOntoCanvas,
   disposeRgbaCanvasRect,
@@ -612,7 +612,7 @@ function buildWhatsAppBubblePath(params: {
 }
 
 export class StickerService {
-  private readonly queue = new PQueue({ concurrency: 1 });
+  private readonly queue = new MediaJobQueue(1);
   private readonly tmpRoot: string;
 
   constructor(
@@ -622,6 +622,10 @@ export class StickerService {
   ) {
     this.tmpRoot = path.resolve(path.dirname(path.resolve(env.dbPath)), "tmp");
     fs.mkdirSync(this.tmpRoot, { recursive: true });
+  }
+
+  public get isQueueFull(): boolean {
+    return this.queue.isFull;
   }
 
   public getQueueStats(): QueueSnapshot {
@@ -1503,6 +1507,7 @@ export class StickerService {
     readonly stickerPath: string;
     readonly audioPath?: string | null;
     readonly mode?: StickerReverseMode;
+    readonly onQueued?: QueueWaitListener;
   }): Promise<ConvertedStickerOutput> {
     const mode = params.mode ?? "auto";
     const token = crypto.randomBytes(6).toString("hex");
@@ -1614,7 +1619,7 @@ export class StickerService {
         wasAnimated: png.wasAnimated,
         cleanup: png.cleanup,
       };
-    });
+    }, params.onQueued);
 
     if (!result) {
       throw new Error("Antrean konversi stiker dibatalkan.");
@@ -1643,6 +1648,7 @@ export class StickerService {
     readonly maxDurationSec?: number;
     readonly maxBytes?: number;
     readonly maxFps?: number;
+    readonly onQueued?: QueueWaitListener;
   }): Promise<GeneratedSoundStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
     const cropMode = params.cropMode ?? "center";
@@ -1721,7 +1727,7 @@ export class StickerService {
             fs.rmSync(audioPath, { force: true });
           },
         };
-      });
+      }, params.onQueued);
 
       if (!result) {
         throw new Error("Antrean Sound Sticker dibatalkan.");
@@ -1766,6 +1772,7 @@ export class StickerService {
     readonly maxDurationSec?: number;
     readonly maxBytes?: number;
     readonly maxFps?: number;
+    readonly onQueued?: QueueWaitListener;
   }): Promise<GeneratedSoundStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
     const cropMode = params.cropMode ?? "center";
@@ -1834,7 +1841,7 @@ export class StickerService {
             fs.rmSync(audioPath, { force: true });
           },
         };
-      });
+      }, params.onQueued);
 
       if (!result) {
         throw new Error("Antrean Sound Sticker dibatalkan.");

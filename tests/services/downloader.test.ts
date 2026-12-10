@@ -336,6 +336,46 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
     };
   }
 
+  it("tells .dl users how many downloads are ahead and rejects overflow without starting a provider", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-dl-capacity-"));
+    let release!: () => void;
+    const blocker = new Promise<void>((resolve) => { release = resolve; });
+    const jobs: Promise<unknown>[] = [];
+    try {
+      const env = parseEnv({
+        OWNER_NUMBERS: "628000000000",
+        DB_PATH: path.join(tmpDir, "bot.db"),
+        DOWNLOAD_CONCURRENCY: "1",
+      });
+      const service = new DownloaderService(env, db, createLogger("silent"));
+      const provider = vi.spyOn(xProvider, "downloadTwitterMedia").mockImplementation(async () => {
+        await blocker;
+        return { files: [], errors: ["stub"] };
+      });
+      const url = "https://x.com/test/status/1";
+      const download = () => service.download({ userId: "test", platform: "x", url })
+        .then((outcome) => outcome.cleanup());
+      jobs.push(download());
+
+      const dl = createDlCommand(service);
+      const waitingReplies: string[] = [];
+      jobs.push(dl.run(makeCtx(waitingReplies, []), [], url));
+      await vi.waitFor(() => expect(waitingReplies).toEqual([expect.stringContaining("1 pekerjaan di depan")]));
+
+      for (let i = 0; i < 4; i++) jobs.push(download());
+      const fullReplies: string[] = [];
+      await dl.run(makeCtx(fullReplies, []), [], `${url} https://x.com/test/status/2`);
+      expect(fullReplies).toEqual([expect.stringContaining("Antrean penuh")]);
+      expect(service.getQueueStats()).toMatchObject({ running: 1, queued: 5 });
+      expect(provider).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      await Promise.allSettled(jobs);
+      vi.restoreAllMocks();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("streams downloaded media, cleans up temp directory in finally, and records stats for .mystats", async () => {
     let cleanedUp = false;
     const sentMedia: OutboundMediaPayload[] = [];

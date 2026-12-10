@@ -108,6 +108,10 @@
 - Heartbeat membaca status di direktori database. File yang tetap hilang setelah toleransi startup menghasilkan ping gagal.
 - Kode backup `2` berarti snapshot lokal berhasil dan backup Drive gagal. Maintenance tetap lanjut pada kondisi ini dan berhenti jika snapshot lokal gagal.
 
+### 20. Status antrean media
+- `.sac`, `.toimg`, dan `.dl` memberi tahu jumlah pekerjaan yang sedang berjalan dan menunggu di depan permintaan baru, ketika permintaan harus menunggu.
+- Antrean pemrosesan stiker dan unduhan masing-masing menerima maksimal lima pekerjaan menunggu. Permintaan di luar kapasitas ditolak tanpa menambah pekerjaan.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)

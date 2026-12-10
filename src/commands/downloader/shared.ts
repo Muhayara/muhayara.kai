@@ -7,6 +7,7 @@ import {
   type DownloadedMediaFile,
   type DownloadPlatform,
 } from "../../services/downloader/types.js";
+import { formatQueueWait, MEDIA_QUEUE_FULL_MESSAGE } from "../../services/media-job-queue.js";
 import { extractUrlsFromText } from "../../services/downloader/url-guard.js";
 
 export const DIRECT_DOCUMENT_THRESHOLD_BYTES = 100 * 1024 * 1024;
@@ -113,9 +114,15 @@ export async function runAndDeliverDownload(params: {
   readonly platform: DownloadPlatform;
   readonly url: string;
   readonly quality?: string;
-}): Promise<void> {
+  readonly notifyQueue?: boolean;
+}): Promise<false | void> {
   const { ctx, downloader, platform, url, quality } = params;
   const label = PLATFORM_LABELS[platform];
+
+  if (downloader.isQueueFull) {
+    await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+    return false;
+  }
 
   await ctx.react("⏳").catch(() => {});
 
@@ -124,9 +131,14 @@ export async function runAndDeliverDownload(params: {
     platform,
     url,
     quality,
+    ...(params.notifyQueue ? { onQueued: (jobsAhead) => ctx.reply(formatQueueWait(jobsAhead)) } : {}),
   });
 
   try {
+    if (outcome.queueFull) {
+      await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+      return false;
+    }
     if (outcome.files.length === 0) {
       await ctx.react("❌").catch(() => {});
       const errDetail = outcome.errors[0] ?? `Gagal mengunduh media dari ${label}.`;

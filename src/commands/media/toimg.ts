@@ -3,6 +3,7 @@ import type {
   DownloadedInboundMedia,
   InboundMediaDescriptor,
 } from "../../core/types.js";
+import { formatQueueWait, MEDIA_QUEUE_FULL_MESSAGE, MediaQueueFullError } from "../../services/media-job-queue.js";
 import type { StickerReverseMode, StickerService } from "../../services/media/sticker-service.js";
 
 function parseReverseMode(triggerOrArg: string, rawText: string): StickerReverseMode {
@@ -43,7 +44,7 @@ export function createToImgCommand(
       if (!quotedMedia || quotedMedia.kind !== "sticker") {
         await ctx.reply(
           [
-            "🖼️ *Konversi Stiker ke Gambar / GIF / Video / MP3*",
+            "*Konversi Stiker ke Gambar / GIF / Video / MP3*",
             `Silakan *reply* sebuah stiker dengan:`,
             `• \`${defaultPrefix}toimg\` — Otomatis: PNG (statis), GIF (animasi), atau video MP4 bersuara`,
             `• \`${defaultPrefix}toimg mp3\` (atau \`${defaultPrefix}tomp3\`) — Ekstrak suara stiker audio menjadi file MP3`,
@@ -62,6 +63,11 @@ export function createToImgCommand(
       const mode = parseReverseMode(args[0] ?? "", ctx.text);
       if (mode === "mp3" && !quotedMedia.pairedAudioMessage) {
         await ctx.reply("⚠️ Stiker yang di-reply tidak memiliki suara (bukan Sound Sticker).");
+        return;
+      }
+
+      if (stickerService.isQueueFull) {
+        await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
         return;
       }
 
@@ -116,6 +122,7 @@ export function createToImgCommand(
           stickerPath: downloadedSticker ? downloadedSticker.filePath : "",
           audioPath: downloadedAudio ? downloadedAudio.filePath : null,
           mode,
+          onQueued: (jobsAhead) => ctx.reply(formatQueueWait(jobsAhead)),
         });
 
         try {
@@ -164,6 +171,10 @@ export function createToImgCommand(
 
         await ctx.react("✅").catch(() => {});
       } catch (err) {
+        if (err instanceof MediaQueueFullError) {
+          await ctx.reply(err.message);
+          return;
+        }
         await ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Konversi Stiker Gagal:* ${msg}`);

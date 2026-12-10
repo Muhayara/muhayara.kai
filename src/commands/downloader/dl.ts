@@ -18,7 +18,7 @@ export function createDlCommand(downloader: DownloaderService): Command {
       if (urls.length === 0) {
         await ctx.reply(
           [
-            "📥 *Auto Multi-Platform Downloader (11 Platform)*",
+            "*Auto Multi-Platform Downloader (11 Platform)*",
             "Kirim `.dl <link>` atau reply pesan berisi link dari:",
             "• TikTok, Instagram, YouTube, X/Twitter, Reddit",
             "• Facebook, Threads, Pinterest, CapCut, Spotify, SoundCloud",
@@ -35,13 +35,15 @@ export function createDlCommand(downloader: DownloaderService): Command {
           );
           continue;
         }
-        await runAndDeliverDownload({
+        const accepted = await runAndDeliverDownload({
           ctx,
           downloader,
           platform,
           url,
           quality: platform === "yt" ? "720" : undefined,
+          notifyQueue: true,
         });
+        if (accepted === false) return;
       }
     },
   };
