@@ -115,6 +115,9 @@
 ### 21. Log penautan WhatsApp
 - Tampilkan kode pairing hanya di terminal interaktif selama penautan. Log aplikasi dan audit koneksi menyimpan nomor yang sudah disamarkan.
 
+### 22. Verifikasi arsip backup
+- `node scripts/verify-backup.mjs <arsip>` memeriksa integritas gzip dan SQLite, lalu merangkum whitelist, pengaturan grup, dan pengingat dari salinan sementara yang dibuka dalam mode baca saja.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)

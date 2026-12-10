@@ -42,6 +42,14 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
     - `./scripts/heartbeat.sh` — ping ke healthchecks.io tiap 5 menit (`HEALTHCHECK_PING_URL`), dengan status koneksi WhatsApp dari `wa-health.json` di direktori `DB_PATH`. Gunakan `WA_HEALTH_FILE` di konfigurasi cron jika service memakai jalur database khusus yang tidak ada di `.env`.
     - `deploy/journald/wa-bot-journal.conf` — batas log `journald` 200 MB agar disk tidak penuh.
 
+### Memeriksa arsip backup
+
+```bash
+node scripts/verify-backup.mjs ~/Downloads/bot-YYYYMMDD-HHMMSS.db.gz
+```
+
+Skrip membaca satu arsip gzip, membuka salinan SQLite sementara dalam mode baca saja, dan melaporkan integritas database serta jumlah data whitelist, pengaturan grup, dan pengingat. Salinan dibersihkan setelah pemeriksaan. Status keluar `0` berarti pemeriksaan lulus.
+
 ## Persyaratan Sistem
 - **Node.js** `>= 22.13.0`
 - **pnpm** (atau `npm`)
