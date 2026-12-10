@@ -1621,6 +1621,50 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       } finally {
         qcDark.cleanup();
       }
+
+      // 5. .tomp3 & .tovn conversion from a video with audio
+      const avClip = path.join(tmpDir, "av_clip.mp4");
+      execFileSync(
+        "ffmpeg",
+        [
+          "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i", "color=c=teal:s=160x160:r=10:d=2",
+          "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+          "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+          "-c:a", "aac", "-shortest", avClip,
+        ],
+        { timeout: 15_000 },
+      );
+
+      const mp3 = await service.convertMediaToMp3({ actorId, inputPath: avClip });
+      try {
+        const mp3Probe = await probeMediaFile(mp3.filePath);
+        expect(mp3Probe.hasAudio).toBe(true);
+        expect(mp3Probe.hasVideo).toBe(false);
+        expect(mp3.sizeBytes).toBeGreaterThan(1_000);
+      } finally {
+        mp3.cleanup();
+      }
+
+      const vn = await service.convertMediaToVoiceNote({ actorId, inputPath: avClip });
+      try {
+        const vnBytes = fs.readFileSync(vn.filePath);
+        expect(vnBytes.toString("ascii", 0, 4)).toBe("OggS");
+        const vnProbe = await probeMediaFile(vn.filePath);
+        expect(vnProbe.hasAudio).toBe(true);
+        expect(vnProbe.hasVideo).toBe(false);
+      } finally {
+        vn.cleanup();
+      }
+
+      // Silent video must be rejected with a clear message
+      const silentClip = path.join(tmpDir, "silent.mp4");
+      execFileSync(
+        "ffmpeg",
+        ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x64:r=5:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", silentClip],
+        { timeout: 10_000 },
+      );
+      await expect(service.convertMediaToMp3({ actorId, inputPath: silentClip })).rejects.toThrow(/tidak memiliki trek suara/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -1,0 +1,118 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import type { Command } from "../../core/types.js";
+import type { AuditService } from "../../services/audit/audit-service.js";
+
+export interface BackupCommandDeps {
+  readonly dbPath: string;
+  readonly scriptPath?: string;
+  readonly audit?: AuditService;
+}
+
+function runBackupScript(
+  scriptPath: string,
+  dbPath: string,
+): Promise<{ readonly code: number | null; readonly output: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("bash", [scriptPath], {
+      env: {
+        ...process.env,
+        DB_PATH: path.resolve(dbPath),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let combined = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+    }, 60_000);
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      if (combined.length < 16_384) combined += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      if (combined.length < 16_384) combined += chunk;
+    });
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, output: combined.trim() });
+    });
+  });
+}
+
+export function createBackupCommand(deps: BackupCommandDeps): Command {
+  const scriptPath = deps.scriptPath ?? path.resolve(process.cwd(), "scripts", "backup-db.sh");
+
+  return {
+    name: "backup",
+    aliases: ["backupdb"],
+    category: "owner",
+    description: "Buat snapshot atomik bot.db dan unggah ke Google Drive (khusus DM Owner).",
+    usage: "backup",
+    permission: "owner",
+    cooldownMs: 10_000,
+    async run(ctx) {
+      if (ctx.isGroup) {
+        await ctx.reply("🔒 Demi keamanan, jalankan `.backup` langsung di DM pribadi Owner.");
+        return;
+      }
+
+      if (!fs.existsSync(scriptPath)) {
+        await ctx.reply("⚠️ Skrip `scripts/backup-db.sh` tidak ditemukan di server.");
+        return;
+      }
+
+      await ctx.react("⏳").catch(() => {});
+      const startedAt = Date.now();
+
+      try {
+        const res = await runBackupScript(scriptPath, deps.dbPath);
+        const durationSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+
+        if (res.code !== 0) {
+          deps.audit?.record({
+            actorId: ctx.senderId,
+            actorName: ctx.pushName,
+            action: "SYSTEM",
+            target: "manual_backup",
+            status: "failed",
+            severity: "error",
+            detail: { code: res.code, durationMs: Date.now() - startedAt },
+          });
+          await ctx.react("❌").catch(() => {});
+          await ctx.reply(`❌ *Backup gagal* (kode ${res.code ?? "timeout"}):\n${res.output || "Tidak ada output."}`);
+          return;
+        }
+
+        deps.audit?.record({
+          actorId: ctx.senderId,
+          actorName: ctx.pushName,
+          action: "SYSTEM",
+          target: "manual_backup",
+          status: "ok",
+          severity: "info",
+          detail: { durationMs: Date.now() - startedAt },
+        });
+        await ctx.react("✅").catch(() => {});
+        await ctx.reply(
+          [
+            `💾 *Backup Database Selesai* (${durationSec}s)`,
+            res.output || "✅ Snapshot tersimpan.",
+          ].join("\n"),
+        );
+      } catch (err) {
+        await ctx.react("❌").catch(() => {});
+        const msg = err instanceof Error ? err.message : String(err);
+        await ctx.reply(`❌ *Backup error:* ${msg}`);
+      }
+    },
+  };
+}

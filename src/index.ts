@@ -55,9 +55,12 @@ import {
 import { createSoundStickerCropCommand } from "./commands/media/soundstickerc.js";
 import { createStickerCommand } from "./commands/media/sticker.js";
 import { createToImgCommand } from "./commands/media/toimg.js";
+import { createToMp3Command } from "./commands/media/tomp3.js";
+import { createToVnCommand } from "./commands/media/tovn.js";
 import { createTtpCommand } from "./commands/media/ttp.js";
 import { createWmCommand } from "./commands/media/wm.js";
 import { createAddCommand } from "./commands/owner/add.js";
+import { createBackupCommand } from "./commands/owner/backup.js";
 import { createHealthCommand } from "./commands/owner/health.js";
 import { createLogExportCommand } from "./commands/owner/logexport.js";
 import { createLogsCommand } from "./commands/owner/logs.js";
@@ -260,6 +263,9 @@ async function main(): Promise<void> {
   registry.register(createTtpCommand(stickerService, defaultPrefix));
   registry.register(createQcCommand(stickerService, defaultPrefix));
   registry.register(createToImgCommand(stickerService, defaultPrefix));
+  registry.register(createToMp3Command(stickerService, defaultPrefix));
+  registry.register(createToVnCommand(stickerService, defaultPrefix));
+  registry.register(createBackupCommand({ dbPath: env.dbPath, audit }));
   registry.register(createHdCommand(downloader, stickerService, defaultPrefix));
   registry.register(createRemoveBgCommand(downloader, stickerService, defaultPrefix));
   registry.register(

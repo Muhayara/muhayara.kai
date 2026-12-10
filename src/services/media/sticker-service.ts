@@ -389,6 +389,12 @@ export interface RewrittenStickerResult extends GeneratedStickerResult {
   readonly hasSoundSha256: boolean;
 }
 
+export interface ConvertedAudioResult {
+  readonly filePath: string;
+  readonly sizeBytes: number;
+  cleanup(): void;
+}
+
 export interface GeneratedSoundStickerResult {
   readonly stickerFilePath: string;
   readonly audioFilePath: string;
@@ -2333,6 +2339,176 @@ export class StickerService {
         actorId: params.actorId,
         action: "STICKER",
         target: "qc",
+        status: "failed",
+        severity: "error",
+        detail: { err: msg, durationMs: Date.now() - startedAt },
+      });
+      throw err;
+    }
+  }
+
+  /**
+   * Mengekstrak / mengonversi video, audio, VN, atau audio Sound Sticker menjadi file MP3 (192 kbps).
+   */
+  public async convertMediaToMp3(params: {
+    readonly actorId: string;
+    readonly inputPath: string;
+  }): Promise<ConvertedAudioResult> {
+    const token = crypto.randomBytes(6).toString("hex");
+    const outPath = path.join(this.tmpRoot, `audio_${token}.mp3`);
+    const startedAt = Date.now();
+
+    try {
+      const result = await this.queue.add(async (): Promise<ConvertedAudioResult> => {
+        const probe = await probeMediaFile(params.inputPath);
+        if (!probe.hasAudio) {
+          throw new Error("Media ini tidak memiliki trek suara (bisu/mute).");
+        }
+
+        const res = await runMediaProcess(
+          "ffmpeg",
+          [
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-threads",
+            "2",
+            "-y",
+            "-i",
+            params.inputPath,
+            "-vn",
+            "-map",
+            "0:a:0",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "192k",
+            "-ar",
+            "44100",
+            outPath,
+          ],
+          90_000,
+        );
+
+        if (res.code !== 0 || !fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
+          throw new Error(res.stderr.trim() || "Gagal mengonversi media ke format MP3.");
+        }
+
+        const sizeBytes = fs.statSync(outPath).size;
+        return {
+          filePath: outPath,
+          sizeBytes,
+          cleanup: () => fs.rmSync(outPath, { force: true }),
+        };
+      });
+
+      if (!result) throw new Error("Antrean konversi MP3 dibatalkan.");
+
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "MEDIA",
+        target: "tomp3",
+        status: "ok",
+        severity: "info",
+        detail: { sizeBytes: result.sizeBytes, durationMs: Date.now() - startedAt },
+      });
+
+      return result;
+    } catch (err) {
+      fs.rmSync(outPath, { force: true });
+      const msg = err instanceof Error ? err.message : String(err);
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "MEDIA",
+        target: "tomp3",
+        status: "failed",
+        severity: "error",
+        detail: { err: msg, durationMs: Date.now() - startedAt },
+      });
+      throw err;
+    }
+  }
+
+  /**
+   * Mengonversi audio, video, atau audio Sound Sticker menjadi Voice Note WhatsApp (Ogg Opus mono 48 kHz).
+   */
+  public async convertMediaToVoiceNote(params: {
+    readonly actorId: string;
+    readonly inputPath: string;
+  }): Promise<ConvertedAudioResult> {
+    const token = crypto.randomBytes(6).toString("hex");
+    const outPath = path.join(this.tmpRoot, `vn_${token}.ogg`);
+    const startedAt = Date.now();
+
+    try {
+      const result = await this.queue.add(async (): Promise<ConvertedAudioResult> => {
+        const probe = await probeMediaFile(params.inputPath);
+        if (!probe.hasAudio) {
+          throw new Error("Media ini tidak memiliki trek suara (bisu/mute).");
+        }
+
+        const res = await runMediaProcess(
+          "ffmpeg",
+          [
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-threads",
+            "2",
+            "-y",
+            "-i",
+            params.inputPath,
+            "-vn",
+            "-map",
+            "0:a:0",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "48k",
+            "-vbr",
+            "on",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-f",
+            "ogg",
+            outPath,
+          ],
+          90_000,
+        );
+
+        if (res.code !== 0 || !fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
+          throw new Error(res.stderr.trim() || "Gagal mengonversi media ke Voice Note (Ogg Opus).");
+        }
+
+        const sizeBytes = fs.statSync(outPath).size;
+        return {
+          filePath: outPath,
+          sizeBytes,
+          cleanup: () => fs.rmSync(outPath, { force: true }),
+        };
+      });
+
+      if (!result) throw new Error("Antrean konversi Voice Note dibatalkan.");
+
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "MEDIA",
+        target: "tovn",
+        status: "ok",
+        severity: "info",
+        detail: { sizeBytes: result.sizeBytes, durationMs: Date.now() - startedAt },
+      });
+
+      return result;
+    } catch (err) {
+      fs.rmSync(outPath, { force: true });
+      const msg = err instanceof Error ? err.message : String(err);
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "MEDIA",
+        target: "tovn",
         status: "failed",
         severity: "error",
         detail: { err: msg, durationMs: Date.now() - startedAt },

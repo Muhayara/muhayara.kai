@@ -31,7 +31,7 @@ export function createToImgCommand(
 ): Command {
   return {
     name: "toimg",
-    aliases: ["topng", "togif", "tovid", "tomp3"],
+    aliases: ["topng", "togif", "tovid"],
     category: "media",
     description:
       "Ubah stiker ke media asli: stiker biasa → PNG, stiker animasi → GIF, stiker bersuara → Video / MP3.",
