@@ -2,7 +2,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { DownloadedMediaFile } from "../types.js";
-import { FileTooLargeError, streamHttpDownload } from "../url-guard.js";
+import { FileTooLargeError, readProviderJson, streamHttpDownload } from "../url-guard.js";
 import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
 
 const FXTWITTER_API = "https://api.fxtwitter.com";
@@ -32,6 +32,8 @@ const FxTweetObjectSchema = z.object({
 const FxApiResponseSchema = z.object({
   tweet: FxTweetObjectSchema.optional(),
 });
+const VxMediaItemSchema = z.object({ url: z.string().url(), type: z.string().optional() });
+const VxApiResponseSchema = z.object({ media_extended: z.array(z.unknown()).optional() });
 
 export interface ExtractedXMedia {
   readonly url: string;
@@ -99,20 +101,17 @@ export async function downloadTwitterMedia(params: {
     const resp = await fetch(`${FXTWITTER_API}/status/${tweetId}`, {
       headers: FX_HEADERS,
       signal: AbortSignal.timeout(15_000),
+      redirect: "error",
     });
 
     if (resp.ok) {
-      const json: unknown = await resp.json();
+      const json = await readProviderJson(resp);
       const parsed = FxApiResponseSchema.safeParse(json);
       const tweet = parsed.success ? parsed.data.tweet : undefined;
       if (tweet) {
         const items = extractFxTwitterMedia(tweet);
-        if (items.length === 0) {
-          return { files: [], errors: ["Tweet tersebut tidak memiliki foto/video."] };
-        }
-
         const files: DownloadedMediaFile[] = [];
-        for (const [idx, item] of items.entries()) {
+        for (const [idx, item] of items.slice(0, 12).entries()) {
           const dest = path.join(params.jobDir, `x_${tweetId}_${idx + 1}${item.ext}`);
           try {
             const ok = await streamHttpDownload({
@@ -147,15 +146,17 @@ export async function downloadTwitterMedia(params: {
     const vxResp = await fetch(`${VXTWITTER_API}/Twitter/status/${tweetId}`, {
       headers: FX_HEADERS,
       signal: AbortSignal.timeout(15_000),
+      redirect: "error",
     });
     if (vxResp.ok) {
-      const vxJson = (await vxResp.json()) as {
-        media_extended?: ReadonlyArray<{ readonly type?: string; readonly url?: string }>;
-      };
-      const extList = Array.isArray(vxJson?.media_extended) ? vxJson.media_extended : [];
+      const vxJson = VxApiResponseSchema.safeParse(await readProviderJson(vxResp));
+      const extList = vxJson.success ? (vxJson.data.media_extended ?? []) : [];
       const vxFiles: DownloadedMediaFile[] = [];
-      for (const [idx, m] of extList.entries()) {
-        if (typeof m?.url !== "string" || !/^https?:\/\//i.test(m.url)) continue;
+      for (const [idx, rawItem] of extList.slice(0, 12).entries()) {
+        const item = VxMediaItemSchema.safeParse(rawItem);
+        if (!item.success) continue;
+        const m = item.data;
+        if (!/^https?:\/\//i.test(m.url)) continue;
         const mType = (m.type ?? "").toLowerCase();
         const isVid = mType === "video" || mType === "gif";
         const dest = path.join(params.jobDir, `x_vx_${tweetId}_${idx + 1}${isVid ? ".mp4" : ".jpg"}`);

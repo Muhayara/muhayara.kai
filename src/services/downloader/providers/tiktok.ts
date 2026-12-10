@@ -3,17 +3,23 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { JereXdKeyPool } from "../jerexd-client.js";
+import { probeMediaFile } from "../media-normalizer.js";
 import type { DownloadedMediaFile } from "../types.js";
 import {
   assertSafePublicUrl,
   DEFAULT_HTTP_HEADERS,
   FileTooLargeError,
+  readProviderJson,
   streamHttpDownload,
 } from "../url-guard.js";
 import { listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
 
 const TIKWM_API_URL = "https://www.tikwm.com/api/";
 const MAX_SLIDESHOW_IMAGES = 15;
+const TIKWM_API_TIMEOUT_MS = 4_500;
+const JEREXD_API_BUDGET_MS = 7_000;
+const CDN_TIMEOUT_MS = 15_000;
+const CDN_BATCH_BUDGET_MS = 35_000;
 
 const TikWmDataSchema = z.object({
   id: z.string().optional(),
@@ -128,14 +134,14 @@ async function tryTikWmDownload(params: {
     },
     body: body.toString(),
     redirect: "manual",
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(TIKWM_API_TIMEOUT_MS),
   });
 
   if (!resp.ok) {
     throw new Error(`TikWM HTTP ${resp.status}`);
   }
 
-  const rawJson = (await resp.json()) as unknown;
+  const rawJson = await readProviderJson(resp);
   const extracted = extractTikWmMediaItems(rawJson, params.mode);
   if (extracted.items.length === 0) {
     return { files: [], notes: [] };
@@ -143,12 +149,23 @@ async function tryTikWmDownload(params: {
 
   const files: DownloadedMediaFile[] = [];
   const notes: string[] = [];
+  const transferBudget = AbortSignal.timeout(CDN_BATCH_BUDGET_MS);
 
   if (extracted.truncatedCount > 0) {
     notes.push(`Slideshow dibatasi ${MAX_SLIDESHOW_IMAGES} foto pertama (${extracted.truncatedCount} foto sisanya dilewati).`);
   }
 
-  for (const [index, candidate] of extracted.items.entries()) {
+  const candidates = [...extracted.items];
+  const parsed = TikWmResponseSchema.safeParse(rawJson);
+  const standard = parsed.success ? parsed.data.data?.play : undefined;
+  const standardUrl = standard ? normalizeTikWmMediaUrl(standard) : null;
+  if (candidates[0]?.kind === "video" && standardUrl && standardUrl !== candidates[0].url) {
+    candidates.push({ ...candidates[0], url: standardUrl });
+  }
+
+  let tooLarge: FileTooLargeError | undefined;
+  for (const [index, candidate] of candidates.entries()) {
+    if (transferBudget.aborted) break;
     const destPath = path.join(
       params.jobDir,
       `tt_${String(index + 1).padStart(2, "0")}${candidate.ext}`,
@@ -159,6 +176,8 @@ async function tryTikWmDownload(params: {
         url: candidate.url,
         destPath,
         maxBytes: params.maxBytes,
+        timeoutMs: CDN_TIMEOUT_MS,
+        signal: transferBudget,
         headers: {
           ...DEFAULT_HTTP_HEADERS,
           Referer: "https://www.tikwm.com/",
@@ -172,10 +191,12 @@ async function tryTikWmDownload(params: {
           sizeBytes: st.size,
           title: extracted.title,
         });
+        if (candidate.kind === "video") break;
       }
     } catch (err) {
       if (err instanceof FileTooLargeError) {
-        throw err;
+        tooLarge = err;
+        continue;
       }
       params.logger.debug(
         { err: String(err), idx: index },
@@ -184,6 +205,7 @@ async function tryTikWmDownload(params: {
     }
   }
 
+  if (!files.length && tooLarge) throw tooLarge;
   return { files, notes };
 }
 
@@ -193,6 +215,7 @@ async function fallbackYtDlpTikTok(params: {
   readonly jobDir: string;
   readonly maxBytes: number;
   readonly cookiePath?: string;
+  readonly minCompatibleDimension?: number;
 }): Promise<DownloadedMediaFile[]> {
   const maxMb = Math.max(5, Math.floor(params.maxBytes / (1024 * 1024)));
   fs.mkdirSync(params.jobDir, { recursive: true });
@@ -200,6 +223,10 @@ async function fallbackYtDlpTikTok(params: {
   const args: string[] = [
     "--ignore-config",
     "--no-playlist",
+    "--socket-timeout", "8",
+    "--retries", "1",
+    "--extractor-retries", "0",
+    "--fragment-retries", "1",
     "--max-filesize",
     `${maxMb}M`,
     "-o",
@@ -210,7 +237,10 @@ async function fallbackYtDlpTikTok(params: {
     args.push("--cookies", params.cookiePath);
   }
 
-  if (params.mode === "audio") {
+  if (params.minCompatibleDimension !== undefined) {
+    const compatible = `[ext=mp4][vcodec~='^(avc1|h264)'][width>=${params.minCompatibleDimension}][height>=${params.minCompatibleDimension}]`;
+    args.push("-f", `b${compatible}/bv${compatible}+ba[ext=m4a]`, "--merge-output-format", "mp4");
+  } else if (params.mode === "audio") {
     args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
   } else {
     args.push(
@@ -225,7 +255,7 @@ async function fallbackYtDlpTikTok(params: {
 
   args.push("--", params.url);
 
-  const res = await runYtDlp(args, 120_000);
+  const res = await runYtDlp(args, params.minCompatibleDimension === undefined ? 120_000 : 15_000);
   if (res.timedOut) {
     throw new Error("Unduhan TikTok melebihi batas waktu (timeout).");
   }
@@ -263,6 +293,47 @@ async function fallbackYtDlpTikTok(params: {
   return results;
 }
 
+async function preferCompatibleTikTokVideo(
+  files: DownloadedMediaFile[],
+  params: { readonly url: string; readonly jobDir: string; readonly maxBytes: number; readonly logger: Logger },
+): Promise<DownloadedMediaFile[]> {
+  const original = files[0];
+  if (files.length !== 1 || original?.kind !== "video") return files;
+
+  const probe = await probeMediaFile(original.filePath);
+  const video = probe?.streams?.find((stream) => stream.codec_type === "video");
+  const hasAudio = probe?.streams?.some((stream) => stream.codec_type === "audio");
+  const duration = Number(probe?.format?.duration);
+  if (!video || video.codec_name === "h264" || !Number.isFinite(duration) || duration < 120) return files;
+
+  const minCompatibleDimension = Math.max(360, Math.floor(Math.min(video.width ?? 0, video.height ?? 0) * 0.75));
+  try {
+    const alternatives = await fallbackYtDlpTikTok({
+      url: params.url,
+      mode: "auto",
+      jobDir: path.join(params.jobDir, "yt-compatible"),
+      maxBytes: params.maxBytes,
+      minCompatibleDimension,
+    });
+    const alternative = alternatives[0];
+    if (alternatives.length === 1 && alternative?.kind === "video") {
+      const result = await probeMediaFile(alternative.filePath);
+      const compatibleVideo = result?.streams?.some((stream) =>
+        stream.codec_name === "h264" && stream.pix_fmt === "yuv420p" &&
+        Math.min(stream.width ?? 0, stream.height ?? 0) >= minCompatibleDimension,
+      );
+      const durationMatches = Math.abs(Number(result?.format?.duration) - duration) <= Math.max(2, duration * 0.02);
+      if (compatibleVideo && durationMatches && (!hasAudio || result?.streams?.some((stream) => stream.codec_type === "audio"))) {
+        params.logger.debug("TikTok memakai format H.264 siap kirim");
+        return [{ ...alternative, title: original.title }];
+      }
+    }
+  } catch {
+    params.logger.debug("Format H.264 TikTok tidak tersedia dalam batas waktu");
+  }
+  return files;
+}
+
 export async function downloadTikTokMedia(params: {
   readonly url: string;
   readonly quality?: string;
@@ -287,7 +358,7 @@ export async function downloadTikTokMedia(params: {
       logger: params.logger,
     });
     if (primary.files.length > 0) {
-      return { files: primary.files, errors: primary.notes };
+      return { files: await preferCompatibleTikTokVideo(primary.files, params), errors: primary.notes };
     }
   } catch (err) {
     if (err instanceof FileTooLargeError) {
@@ -306,9 +377,10 @@ export async function downloadTikTokMedia(params: {
   // 2. Jalur kedua: JereXD Dual-Key API Pool (No-Watermark Video, Slideshow, & Audio MP3)
   if (params.jerexdPool?.hasKeys) {
     try {
-      const jereRes = await params.jerexdPool.fetchTikTokMedia(params.url, mode);
+      const jereRes = await params.jerexdPool.fetchTikTokMedia(params.url, mode, AbortSignal.timeout(JEREXD_API_BUDGET_MS));
       const jereFiles: DownloadedMediaFile[] = [];
       const jereNotes: string[] = [];
+      const transferBudget = AbortSignal.timeout(CDN_BATCH_BUDGET_MS);
 
       if (jereRes.truncatedCount > 0) {
         jereNotes.push(
@@ -317,6 +389,7 @@ export async function downloadTikTokMedia(params: {
       }
 
       for (const [index, item] of jereRes.items.entries()) {
+        if (transferBudget.aborted) break;
         const destPath = path.join(
           params.jobDir,
           `tt_jerexd_${String(index + 1).padStart(2, "0")}${item.ext}`,
@@ -325,10 +398,15 @@ export async function downloadTikTokMedia(params: {
           url: item.url,
           destPath,
           maxBytes: params.maxBytes,
+          timeoutMs: CDN_TIMEOUT_MS,
+          signal: transferBudget,
           headers: {
             ...DEFAULT_HTTP_HEADERS,
             Referer: "https://www.tiktok.com/",
           },
+        }).catch((err: unknown) => {
+          if (err instanceof FileTooLargeError) throw err;
+          return false;
         });
         if (ok && fs.existsSync(destPath)) {
           jereFiles.push({
@@ -340,7 +418,7 @@ export async function downloadTikTokMedia(params: {
       }
 
       if (jereFiles.length > 0) {
-        return { files: jereFiles, errors: jereNotes };
+        return { files: await preferCompatibleTikTokVideo(jereFiles, params), errors: jereNotes };
       }
     } catch (err) {
       if (err instanceof FileTooLargeError) {
@@ -375,7 +453,7 @@ export async function downloadTikTokMedia(params: {
         const limitMb = Math.floor(params.maxBytes / (1024 * 1024));
         return { files: [], errors: [`Ukuran media TikTok (${err.message}) melebihi batas ${limitMb} MB.`] };
       }
-      lastError = `Gagal mengunduh TikTok: ${err instanceof Error ? err.message : String(err)}`;
+      lastError = "Gagal mengunduh TikTok. Coba lagi atau periksa apakah tautannya publik.";
     }
   }
   return { files: [], errors: [lastError] };

@@ -4,11 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { JereXdKeyPool } from "../../src/services/downloader/jerexd-client.js";
-import { probeMediaFile } from "../../src/services/downloader/media-normalizer.js";
+import * as normalizer from "../../src/services/downloader/media-normalizer.js";
 import { downloadInstagramMedia } from "../../src/services/downloader/providers/ig.js";
 import { downloadExtendedPlatformMedia } from "../../src/services/downloader/providers/jerexd-platforms.js";
 import { downloadRedditMedia } from "../../src/services/downloader/providers/reddit.js";
 import { downloadTikTokMedia } from "../../src/services/downloader/providers/tiktok.js";
+import { downloadTwitterMedia } from "../../src/services/downloader/providers/x.js";
 import { createLogger } from "../../src/utils/logger.js";
 import { downloadYoutubeMedia } from "../../src/services/downloader/providers/youtube.js";
 import * as urlGuard from "../../src/services/downloader/url-guard.js";
@@ -95,7 +96,7 @@ it.each(["savefromins", "RapidAPI"])("combines the first Instagram photo with au
     expect(outcome.files.map((file) => file.kind)).toEqual(["image", "video"]);
     const mp4 = outcome.files[1]!;
     expect(mp4.filePath).toMatch(/\.mp4$/);
-    const probe = await probeMediaFile(mp4.filePath);
+    const probe = await normalizer.probeMediaFile(mp4.filePath);
     expect(probe?.streams).toEqual(expect.arrayContaining([
       expect.objectContaining({ codec_type: "video", codec_name: "h264" }),
       expect.objectContaining({ codec_type: "audio", codec_name: "aac" }),
@@ -135,10 +136,89 @@ it("uses YouTube cookies only after public yt-dlp and JereXD fail", async () => 
   }
 });
 
+it.each([true, false])("checks a compatible TikTok alternative before replacing the original (audio retained: %s)", async (hasAudio) => {
+  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-tiktok-format-"));
+  try {
+    vi.spyOn(urlGuard, "assertSafePublicUrl").mockResolvedValue(new URL("https://www.tikwm.com/api/"));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ code: 0, data: { hdplay: "/video/hd.mp4" } })));
+    vi.spyOn(urlGuard, "streamHttpDownload").mockImplementation(async ({ destPath }) => {
+      fs.writeFileSync(destPath, "HD fixture");
+      return true;
+    });
+    const audio = { codec_type: "audio", codec_name: "aac" };
+    vi.spyOn(normalizer, "probeMediaFile")
+      .mockResolvedValueOnce({
+        format: { duration: "300" },
+        streams: [{ codec_type: "video", codec_name: "hevc", width: 720, height: 1280 }, audio],
+      })
+      .mockResolvedValueOnce({
+        format: { duration: "300" },
+        streams: [
+          { codec_type: "video", codec_name: "h264", pix_fmt: "yuv420p", width: 576, height: 1024 },
+          ...(hasAudio ? [audio] : []),
+        ],
+      });
+    const lookup = vi.spyOn(ytDlp, "runYtDlp").mockImplementation(async () => {
+      fs.writeFileSync(path.join(jobDir, "yt-compatible", "tt_ytdlp_01.mp4"), "alternate fixture");
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    });
+    const result = await downloadTikTokMedia({
+      url: "https://www.tiktok.com/@test/video/1", logger: createLogger("silent"),
+      jobDir, maxBytes: 1024 * 1024, cookiesDir: jobDir,
+    });
+    const [args, timeout] = lookup.mock.calls[0]!;
+    expect(args).not.toContain("--cookies");
+    expect(timeout).toBe(15_000);
+    expect(result.files[0]?.filePath.includes("yt-compatible")).toBe(hasAudio);
+  } finally {
+    fs.rmSync(jobDir, { recursive: true, force: true });
+  }
+});
+
+it("tries VxTwitter when FxTwitter returns no usable media", async () => {
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(Response.json({ tweet: { media: { all: [] } } }))
+    .mockResolvedValueOnce(Response.json({ media_extended: [null, { type: "video", url: "https://media.example/video.mp4" }] })));
+  const download = vi.spyOn(urlGuard, "streamHttpDownload").mockResolvedValue(true);
+  const result = await downloadTwitterMedia({
+    url: "https://x.com/test/status/123", jobDir: os.tmpdir(), maxBytes: 1024 * 1024,
+  });
+  expect(download).toHaveBeenCalledOnce();
+  expect(result.files).toHaveLength(1);
+});
+
+it("tries the standard TikWM video when downloading the HD version times out", async () => {
+  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-tiktok-cdn-"));
+  try {
+    vi.spyOn(urlGuard, "assertSafePublicUrl").mockResolvedValue(new URL("https://www.tikwm.com/api/"));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      code: 0, data: { hdplay: "/hd.mp4", play: "/standard.mp4" },
+    })));
+    const media = vi.spyOn(urlGuard, "streamHttpDownload")
+      .mockRejectedValueOnce(new DOMException("fixture", "TimeoutError"))
+      .mockImplementationOnce(async ({ destPath }) => {
+        fs.writeFileSync(destPath, "standard fixture");
+        return true;
+      });
+    vi.spyOn(normalizer, "probeMediaFile").mockResolvedValue(null);
+    const result = await downloadTikTokMedia({
+      url: "https://www.tiktok.com/@test/video/1", logger: createLogger("silent"),
+      jobDir, maxBytes: 1024 * 1024, cookiesDir: jobDir,
+    });
+    expect(media.mock.calls.map(([request]) => [request.url, request.timeoutMs])).toEqual([
+      ["https://www.tikwm.com/hd.mp4", 15_000], ["https://www.tikwm.com/standard.mp4", 15_000],
+    ]);
+    expect(result.files).toHaveLength(1);
+  } finally {
+    fs.rmSync(jobDir, { recursive: true, force: true });
+  }
+});
+
 it.each(["tiktok", "reddit"])("tries configured %s cookies after public downloads fail", async (platform) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-cookie-order-"));
   try {
     const events: string[] = [];
+    vi.spyOn(urlGuard, "assertSafePublicUrl").mockImplementation(async (url) => new URL(url));
     vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
     vi.spyOn(ytDlp, "runYtDlp").mockImplementation(async (args) => {
       events.push(args.includes("--cookies") ? "yt-cookies" : "yt-public");

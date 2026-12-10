@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
-import { DEFAULT_HTTP_HEADERS, streamHttpDownload } from "./url-guard.js";
+import { DEFAULT_HTTP_HEADERS, readProviderJson, streamHttpDownload } from "./url-guard.js";
 
 const JEREXD_BASE_URL = "https://api.jerexd.my.id";
 const RATE_LIMIT_COOLDOWN_MS = 60_000; // 1 menit saat kena HTTP 429
@@ -270,6 +270,7 @@ export class JereXdKeyPool {
     readonly query?: Readonly<Record<string, string>>;
     readonly body?: Readonly<Record<string, unknown>>;
     readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
   }): Promise<{ readonly json: unknown; readonly meta: JereXdResponseMeta }> {
     const candidates = this.getOrderedCandidateIndices();
     if (candidates.length === 0) {
@@ -281,6 +282,7 @@ export class JereXdKeyPool {
     let lastError: Error | null = null;
 
     for (const idx of candidates) {
+      params.signal?.throwIfAborted();
       const apiKey = this.keys[idx]!;
       const qs = new URLSearchParams({
         ...(params.query ?? {}),
@@ -289,6 +291,7 @@ export class JereXdKeyPool {
       const fullUrl = `${this.baseUrl}${params.path}?${qs.toString()}`;
 
       try {
+        const timeout = AbortSignal.timeout(timeoutMs);
         const res = await fetch(fullUrl, {
           method,
           headers: {
@@ -297,7 +300,8 @@ export class JereXdKeyPool {
             ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
           },
           ...(method === "POST" && params.body ? { body: JSON.stringify(params.body) } : {}),
-          signal: AbortSignal.timeout(timeoutMs),
+          redirect: "error",
+          signal: params.signal ? AbortSignal.any([timeout, params.signal]) : timeout,
         });
 
         const meta = this.parseRateLimitHeaders(res, idx);
@@ -330,7 +334,7 @@ export class JereXdKeyPool {
           break;
         }
 
-        const json: unknown = await res.json();
+        const json = await readProviderJson(res);
         return { json, meta };
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
@@ -388,6 +392,7 @@ export class JereXdKeyPool {
             "User-Agent": DEFAULT_HTTP_HEADERS["User-Agent"] ?? "Mozilla/5.0",
           },
           body: form,
+          redirect: "error",
           signal: AbortSignal.timeout(timeoutMs),
         });
 
@@ -546,6 +551,7 @@ export class JereXdKeyPool {
   public async fetchTikTokMedia(
     url: string,
     mode: "auto" | "audio" = "auto",
+    signal?: AbortSignal,
   ): Promise<{
     readonly items: JereXdTikTokItem[];
     readonly truncatedCount: number;
@@ -559,6 +565,8 @@ export class JereXdKeyPool {
       path: "/api/downloader/tiktok",
       method: "GET",
       query: { url },
+      timeoutMs: 3_500,
+      signal,
     });
     const parsed = parseJereXdTikTokPayload(json, mode);
     return { ...parsed, meta };

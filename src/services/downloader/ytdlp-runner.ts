@@ -48,14 +48,13 @@ export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000): 
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let forceKill: NodeJS.Timeout | undefined;
 
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGTERM");
-      setTimeout(() => {
-        if (!child.killed) {
-          child.kill("SIGKILL");
-        }
+      forceKill = setTimeout(() => {
+        child.kill("SIGKILL");
       }, 3_000).unref();
     }, timeoutMs);
 
@@ -76,11 +75,13 @@ export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000): 
 
     child.on("error", (err) => {
       clearTimeout(timer);
+      clearTimeout(forceKill);
       reject(err);
     });
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(forceKill);
       resolve({ code, stdout, stderr, timedOut });
     });
   });

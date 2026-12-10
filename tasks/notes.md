@@ -127,6 +127,11 @@
 - `yt-dlp` menjadi pilihan pertama setelah menghasilkan video valid pada 3 dari 3 sampel CapCut dan 2 dari 3 sampel Facebook. JereXD gagal di semua sampel kedua platform dan tetap tersedia sebagai cadangan.
 - Fallback `yt-dlp` memakai opsi CLI yang didukung. Transfer HTTP yang terputus atau melewati batas ukuran membersihkan file parsial dan mengembalikan error ke pemanggil.
 
+### 25. Latensi TikTok dan pengamanan downloader
+- Batasi lookup dan transfer TikTok, coba versi standar jika HD gagal, dan utamakan format H.264 yang sesuai untuk menghindari konversi video panjang.
+- Jika FxTwitter tidak memberi media, teruskan ke VxTwitter. Batasi ukuran JSON provider dan format yang boleh diproses FFmpeg secara lokal. Hentikan redirect API berkredensial dan hapus header sensitif saat redirect media berganti origin.
+- Perbarui Zod agar mencakup patch CVE-2023-54404 untuk konsumsi memori saat validasi koleksi.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)

@@ -104,9 +104,21 @@ function isPrivateIpv4(ip: string): boolean {
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  const c = parts[2];
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
   if (a >= 224) return true; // Multicast / reserved
   return false;
 }
+
+const globalUnicastIpv6 = new net.BlockList();
+globalUnicastIpv6.addSubnet("2000::", 3, "ipv6");
+const reservedUnicastIpv6 = new net.BlockList();
+reservedUnicastIpv6.addSubnet("2001::", 23, "ipv6");
+reservedUnicastIpv6.addSubnet("2001:db8::", 32, "ipv6");
+reservedUnicastIpv6.addSubnet("2002::", 16, "ipv6");
+reservedUnicastIpv6.addSubnet("3fff::", 20, "ipv6");
 
 export function isPrivateOrReservedIp(ip: string): boolean {
   const normalized = ip.trim().toLowerCase();
@@ -115,18 +127,7 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     return isPrivateIpv4(normalized);
   }
   if (version === 6) {
-    if (normalized === "::" || normalized === "::1") return true;
-    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true; // ULA fc00::/7
-    if (/^fe[89ab]/.test(normalized)) return true; // Link-local fe80::/10
-    if (normalized.startsWith("::ffff:")) {
-      const v4Suffix = normalized.slice("::ffff:".length);
-      if (net.isIP(v4Suffix) === 4) {
-        return isPrivateIpv4(v4Suffix);
-      }
-      // Hex form e.g. ::ffff:7f00:1
-      return true;
-    }
-    return false;
+    return !globalUnicastIpv6.check(normalized, "ipv6") || reservedUnicastIpv6.check(normalized, "ipv6");
   }
   return true;
 }
@@ -178,13 +179,18 @@ export async function safeFetchFollowingRedirects(
     readonly timeoutMs?: number;
     readonly maxRedirects?: number;
     readonly allowedRedirectDomains?: readonly string[];
+    readonly signal?: AbortSignal;
   } = {},
 ): Promise<{ response: Response; finalUrl: string }> {
   const maxRedirects = options.maxRedirects ?? 5;
   const timeoutMs = options.timeoutMs ?? 25_000;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+  const headers = new Headers(options.headers ?? DEFAULT_HTTP_HEADERS);
   let currentUrl = rawUrl;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    signal.throwIfAborted();
     await assertSafePublicUrl(currentUrl);
     if (
       options.allowedRedirectDomains &&
@@ -195,9 +201,9 @@ export async function safeFetchFollowingRedirects(
 
     const response = await fetch(currentUrl, {
       method: "GET",
-      headers: options.headers ?? DEFAULT_HTTP_HEADERS,
+      headers,
       redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     });
 
     if (response.status >= 300 && response.status < 400) {
@@ -206,7 +212,13 @@ export async function safeFetchFollowingRedirects(
       if (!location) {
         throw new Error(`HTTP ${response.status} tanpa header Location.`);
       }
-      currentUrl = new URL(location, currentUrl).toString();
+      const next = new URL(location, currentUrl);
+      if (next.origin !== new URL(currentUrl).origin) {
+        headers.delete("authorization");
+        headers.delete("cookie");
+        headers.delete("x-csrftoken");
+      }
+      currentUrl = next.toString();
       continue;
     }
 
@@ -216,17 +228,41 @@ export async function safeFetchFollowingRedirects(
   throw new Error("Terlalu banyak redirect HTTP.");
 }
 
+export async function readProviderJson(response: Response, maxBytes = 2 * 1024 * 1024): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Provider tidak memberikan respons JSON.");
+
+  let total = 0;
+  const chunks: Uint8Array[] = [];
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(Buffer.concat(chunks, total).toString("utf8"));
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("Respons JSON provider melebihi batas ukuran.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function streamHttpDownload(params: {
   readonly url: string;
   readonly destPath: string;
   readonly maxBytes: number;
   readonly headers?: Record<string, string>;
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
 }): Promise<boolean> {
   fs.mkdirSync(path.dirname(params.destPath), { recursive: true });
   const { response } = await safeFetchFollowingRedirects(params.url, {
     headers: params.headers ?? DEFAULT_HTTP_HEADERS,
     timeoutMs: params.timeoutMs ?? 45_000,
+    signal: params.signal,
   });
 
   if (!response.ok || !response.body) {

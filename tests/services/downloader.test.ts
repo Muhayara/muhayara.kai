@@ -45,11 +45,37 @@ import {
   FileTooLargeError,
   isAllowedPlatformUrl,
   isPrivateOrReservedIp,
+  readProviderJson,
+  safeFetchFollowingRedirects,
   streamHttpDownload,
 } from "../../src/services/downloader/url-guard.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 
 describe("Multi-Platform Downloader Guards & Parsers", () => {
+  it("does not forward credentials across origins during a media redirect", async () => {
+    const cookies: Array<string | null> = [];
+    const mockFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+      cookies.push(new Headers(options?.headers).get("cookie"));
+      return String(url).startsWith("https://1.1.1.1/")
+        ? new Response(null, { status: 302, headers: { location: "https://8.8.8.8/media" } })
+        : new Response("ok");
+    });
+    try {
+      const { response } = await safeFetchFollowingRedirects("https://1.1.1.1/media", {
+        headers: { Cookie: "session=fixture" },
+      });
+      expect(await response.text()).toBe("ok");
+      expect(cookies).toEqual(["session=fixture", null]);
+    } finally {
+      mockFetch.mockRestore();
+    }
+  });
+
+  it("rejects provider JSON above its byte budget even without a Content-Length header", async () => {
+    await expect(readProviderJson(new Response('{"data":"oversized"}'), 10)).rejects.toThrow("melebihi batas");
+    await expect(readProviderJson(new Response('{"ok":true}'), 24)).resolves.toEqual({ ok: true });
+  });
+
   it.each(["interrupted", "too-large"])("cleans up a partial %s transfer", async (mode) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-download-"));
     const destPath = path.join(dir, "media.mp4");
@@ -115,6 +141,10 @@ describe("Multi-Platform Downloader Guards & Parsers", () => {
     expect(isPrivateOrReservedIp("169.254.169.254")).toBe(true);
     expect(isPrivateOrReservedIp("::1")).toBe(true);
     expect(isPrivateOrReservedIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("2001:db8::1")).toBe(true);
+    expect(isPrivateOrReservedIp("ff02::1")).toBe(true);
+    expect(isPrivateOrReservedIp("198.18.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("2606:4700:4700::1111")).toBe(false);
     expect(isPrivateOrReservedIp("1.1.1.1")).toBe(false);
   });
 

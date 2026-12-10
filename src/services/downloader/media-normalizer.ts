@@ -7,6 +7,11 @@ import { hasSystemBinary } from "./ytdlp-runner.js";
 
 const INLINE_VIDEO_TRANSCODE_MAX_BYTES = 100 * 1024 * 1024; // >100 MB dikirim sebagai Dokumen WA
 const MIN_VALID_MEDIA_BYTES = 128;
+export const LOCAL_MEDIA_INPUT_ARGS = [
+  "-protocol_whitelist", "file,pipe",
+  "-format_whitelist",
+  "mov,matroska,webm,mpegts,mpeg,avi,flv,asf,mp3,aac,ogg,flac,wav,aiff,gif,apng,image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,tiff_pipe",
+] as const;
 
 interface FfprobeStreamInfo {
   readonly index?: number;
@@ -91,10 +96,11 @@ function runProcessCapture(
 
     let stdout = "";
     let stderr = "";
+    let forceKill: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       child.kill("SIGTERM");
-      setTimeout(() => {
-        if (!child.killed) child.kill("SIGKILL");
+      forceKill = setTimeout(() => {
+        child.kill("SIGKILL");
       }, 2_000).unref();
     }, timeoutMs);
 
@@ -109,10 +115,12 @@ function runProcessCapture(
 
     child.on("error", (err) => {
       clearTimeout(timer);
+      clearTimeout(forceKill);
       resolve({ code: -1, stdout, stderr: String(err) });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(forceKill);
       resolve({ code, stdout, stderr });
     });
   });
@@ -122,7 +130,7 @@ export async function probeMediaFile(filePath: string): Promise<FfprobeOutput | 
   if (!hasSystemBinary("ffprobe")) return null;
   const res = await runProcessCapture(
     "ffprobe",
-    ["-v", "error", "-show_streams", "-show_format", "-of", "json", filePath],
+    ["-v", "error", ...LOCAL_MEDIA_INPUT_ARGS, "-show_streams", "-show_format", "-of", "json", filePath],
     15_000,
   );
   if (res.code !== 0 || !res.stdout.trim().startsWith("{")) {
@@ -173,6 +181,11 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
       if (quickCheck.reason) droppedReasons.push(quickCheck.reason);
       continue;
     }
+    if (fs.statSync(item.filePath).size > params.maxBytes) {
+      fs.rmSync(item.filePath, { force: true });
+      droppedReasons.push("Berkas media unduhan melewati batas ukuran.");
+      continue;
+    }
 
     if (!canProbe) {
       normalized.push({
@@ -218,7 +231,7 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
         const outJpg = path.join(params.jobDir, `norm_img_${idx + 1}.jpg`);
         const conv = await runProcessCapture(
           "ffmpeg",
-          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", finalImgPath, "-frames:v", "1", "-q:v", "2", outJpg],
+          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...LOCAL_MEDIA_INPUT_ARGS, "-i", finalImgPath, "-frames:v", "1", "-q:v", "2", outJpg],
           20_000,
         );
         if (conv.code === 0 && fs.existsSync(outJpg) && fs.statSync(outJpg).size > 0) {
@@ -257,7 +270,7 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
         const outMp3 = path.join(params.jobDir, `norm_aud_${idx + 1}.mp3`);
         const conv = await runProcessCapture(
           "ffmpeg",
-          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", finalAudioPath, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", outMp3],
+          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...LOCAL_MEDIA_INPUT_ARGS, "-i", finalAudioPath, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", outMp3],
           45_000,
         );
         if (conv.code === 0 && fs.existsSync(outMp3) && fs.statSync(outMp3).size > 0) {
@@ -319,6 +332,7 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
           "-loglevel",
           "error",
           "-y",
+          ...LOCAL_MEDIA_INPUT_ARGS,
           "-i",
           finalVideoPath,
           "-map",

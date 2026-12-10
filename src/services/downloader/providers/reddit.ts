@@ -3,9 +3,11 @@ import path from "node:path";
 import type { Logger } from "pino";
 import type { DownloadedMediaFile } from "../types.js";
 import {
+  assertSafePublicUrl,
   DEFAULT_HTTP_HEADERS,
   FileTooLargeError,
   hostnameMatches,
+  readProviderJson,
   safeFetchFollowingRedirects,
   streamHttpDownload,
 } from "../url-guard.js";
@@ -143,11 +145,12 @@ async function fetchRedditListingJson(params: {
     : { "User-Agent": "linux:muhayara.kai.wabot:v1.0", Accept: "application/json" };
 
   try {
-    const { finalUrl } = await safeFetchFollowingRedirects(params.cleanUrl, {
+    const { response: page, finalUrl } = await safeFetchFollowingRedirects(params.cleanUrl, {
       headers,
       timeoutMs: 15_000,
       allowedRedirectDomains: REDDIT_HOSTS,
     });
+    await page.body?.cancel().catch(() => {});
     const resolvedClean = finalUrl.split("?")[0]?.replace(/\/+$/, "") ?? finalUrl;
     const targetBase = cookieHeader
       ? resolvedClean
@@ -160,7 +163,7 @@ async function fetchRedditListingJson(params: {
       allowedRedirectDomains: REDDIT_HOSTS,
     });
     if (response.ok) {
-      return await response.json();
+      return await readProviderJson(response, 4 * 1024 * 1024);
     }
   } catch {
     // Try next strategy
@@ -175,13 +178,16 @@ async function fetchRedditListingJson(params: {
   ) {
     try {
       const proxyTarget = new URL(params.proxyUrl);
+      if (proxyTarget.protocol !== "https:") return null;
       proxyTarget.searchParams.set("url", params.cleanUrl);
+      await assertSafePublicUrl(proxyTarget.toString());
       const resp = await fetch(proxyTarget.toString(), {
         headers: params.proxySecret ? { "X-Proxy-Secret": params.proxySecret } : {},
+        redirect: "error",
         signal: AbortSignal.timeout(20_000),
       });
       if (resp.ok) {
-        return await resp.json();
+        return await readProviderJson(resp, 4 * 1024 * 1024);
       }
     } catch {
       // Ignore proxy failure

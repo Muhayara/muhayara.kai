@@ -4,9 +4,9 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 import { isMetaDashOnlyTrackUrl, type JereXdKeyPool } from "../jerexd-client.js";
-import { probeMediaFile } from "../media-normalizer.js";
+import { LOCAL_MEDIA_INPUT_ARGS, probeMediaFile } from "../media-normalizer.js";
 import type { DownloadedMediaFile } from "../types.js";
-import { DEFAULT_HTTP_HEADERS, FileTooLargeError, streamHttpDownload } from "../url-guard.js";
+import { DEFAULT_HTTP_HEADERS, FileTooLargeError, readProviderJson, streamHttpDownload } from "../url-guard.js";
 import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
 
 const ANYCAST_CDN_HOST = "scontent.cdninstagram.com";
@@ -404,10 +404,11 @@ async function fetchInstagramV1MediaInfoWithCookies(
       ...(parsedCookies.csrfToken ? { "X-CSRFToken": parsedCookies.csrfToken } : {}),
       Referer: "https://www.instagram.com/",
     },
+    redirect: "error",
     signal: AbortSignal.timeout(14_000),
   });
   if (!resp.ok) return null;
-  return resp.json();
+  return readProviderJson(resp);
 }
 
 function runFfmpegArgs(args: readonly string[], timeoutMs: number = 45_000): Promise<boolean> {
@@ -415,21 +416,24 @@ function runFfmpegArgs(args: readonly string[], timeoutMs: number = 45_000): Pro
 
   return new Promise((resolve) => {
     const child = spawn("ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...args], {
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: "ignore",
     });
+    let forceKill: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       child.kill("SIGTERM");
-      setTimeout(() => {
-        if (!child.killed) child.kill("SIGKILL");
+      forceKill = setTimeout(() => {
+        child.kill("SIGKILL");
       }, 2_000).unref();
     }, timeoutMs);
 
     child.on("error", () => {
       clearTimeout(timer);
+      clearTimeout(forceKill);
       resolve(false);
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(forceKill);
       resolve(code === 0);
     });
   });
@@ -450,12 +454,14 @@ async function muxStillImageAndMusicToMp4(params: {
     "1",
     "-framerate",
     "2",
+    ...LOCAL_MEDIA_INPUT_ARGS,
     "-i",
     params.imagePath,
     "-ss",
     startSec,
     "-t",
     durSec,
+    ...LOCAL_MEDIA_INPUT_ARGS,
     "-i",
     params.rawAudioPath,
     "-t",
@@ -502,6 +508,7 @@ async function trimMusicToMp3(params: {
     startSec,
     "-t",
     durSec,
+    ...LOCAL_MEDIA_INPUT_ARGS,
     "-i",
     params.rawAudioPath,
     "-vn",
@@ -588,10 +595,11 @@ async function fetchRapidApiJson(
       "x-rapidapi-key": rapidApiKey,
       "x-rapidapi-host": host,
     },
+    redirect: "error",
     signal: AbortSignal.timeout(18_000),
   });
   if (!resp.ok) return null;
-  return resp.json();
+  return readProviderJson(resp);
 }
 
 async function attachMusicToDownloadedImages(params: {
