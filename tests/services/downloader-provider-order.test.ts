@@ -175,6 +175,48 @@ it.each([true, false])("checks a compatible TikTok alternative before replacing 
   }
 });
 
+it.each(["compatible", "missing audio", "wrong duration", "timeout"])(
+  "tries H.264 before the TikWM CDN for long videos and falls back once (%s)",
+  async (outcome) => {
+    const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-tiktok-early-format-"));
+    try {
+      const events: string[] = [];
+      vi.spyOn(urlGuard, "assertSafePublicUrl").mockResolvedValue(new URL("https://www.tikwm.com/api/"));
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+        code: 0, data: { duration: 304, hdplay: "/video/hd.mp4" },
+      })));
+      vi.spyOn(urlGuard, "streamHttpDownload").mockImplementation(async ({ destPath }) => {
+        events.push("TikWM CDN");
+        fs.writeFileSync(destPath, "HD fixture");
+        return true;
+      });
+      vi.spyOn(normalizer, "probeMediaFile").mockResolvedValue({
+        format: { duration: outcome === "wrong duration" ? "40" : "304.3" },
+        streams: [
+          { codec_type: "video", codec_name: "h264", pix_fmt: "yuv420p", width: 576, height: 1116 },
+          ...(outcome === "missing audio" ? [] : [{ codec_type: "audio", codec_name: "aac" }]),
+        ],
+      });
+      const ytDownload = vi.spyOn(ytDlp, "runYtDlp").mockImplementation(async () => {
+        events.push("H.264");
+        if (outcome === "timeout") return { code: null, stdout: "", stderr: "", timedOut: true };
+        fs.writeFileSync(path.join(jobDir, "yt-compatible", "tt_ytdlp_01.mp4"), "alternate fixture");
+        return { code: 0, stdout: "", stderr: "", timedOut: false };
+      });
+      const result = await downloadTikTokMedia({
+        url: "https://www.tiktok.com/@test/video/1", logger: createLogger("silent"),
+        jobDir, maxBytes: 1024 * 1024, cookiesDir: jobDir,
+      });
+      const compatible = outcome === "compatible";
+      expect(events).toEqual(compatible ? ["H.264"] : ["H.264", "TikWM CDN"]);
+      expect(ytDownload).toHaveBeenCalledOnce();
+      expect(result.files[0]?.filePath.includes("yt-compatible")).toBe(compatible);
+    } finally {
+      fs.rmSync(jobDir, { recursive: true, force: true });
+    }
+  },
+);
+
 it("tries VxTwitter when FxTwitter returns no usable media", async () => {
   vi.stubGlobal("fetch", vi.fn()
     .mockResolvedValueOnce(Response.json({ tweet: { media: { all: [] } } }))

@@ -61,7 +61,7 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
 | `.soundcloud` | yt-dlp (ekstrak audio) |
 | `.play`, `.spotify <judul>` | JereXD `play` → yt-dlp `ytsearch1` |
 
-Untuk TikTok, lookup TikWM dibatasi 4,5 detik dan lookup JereXD 7 detik untuk seluruh key. Jika unduhan HD TikWM gagal, bot mencoba versi standar. Untuk video panjang yang memerlukan konversi, bot dapat memilih versi H.264 publik yang sedikit lebih kecil jika kualitas, durasi, dan audionya lolos pengecekan.
+Untuk TikTok, lookup TikWM dibatasi 4,5 detik dan lookup JereXD 7 detik untuk seluruh key. Jika metadata TikWM menunjukkan durasi minimal 2 menit, bot mencoba versi H.264 publik hingga 15 detik sebelum mengunduh versi HD. Versi H.264 harus lolos pemeriksaan dimensi, durasi, dan audio. Jika percobaan itu gagal, bot kembali ke urutan unduhan biasa, termasuk versi standar jika HD gagal.
 
 Untuk foto Instagram, bot menyimpan foto pertama yang berhasil diunduh sambil mencari URL musik dari provider berikutnya. Jika audionya berhasil diambil, satu foto dikirim bersama MP4 bersuara, sedangkan carousel foto dikirim bersama audio.
 

@@ -20,6 +20,8 @@ const TIKWM_API_TIMEOUT_MS = 4_500;
 const JEREXD_API_BUDGET_MS = 7_000;
 const CDN_TIMEOUT_MS = 15_000;
 const CDN_BATCH_BUDGET_MS = 35_000;
+const LONG_VIDEO_SECONDS = 120;
+const EARLY_H264_MIN_DIMENSION = 540;
 
 const TikWmDataSchema = z.object({
   id: z.string().optional(),
@@ -28,6 +30,7 @@ const TikWmDataSchema = z.object({
   play: z.string().optional(),
   music: z.string().optional(),
   images: z.array(z.string()).optional(),
+  duration: z.number().positive().optional().catch(undefined),
 });
 
 const TikWmResponseSchema = z.object({
@@ -61,6 +64,8 @@ export function extractTikWmMediaItems(
   readonly title: string;
   readonly items: TikTokExtractedCandidate[];
   readonly truncatedCount: number;
+  readonly durationSeconds?: number;
+  readonly standardVideoUrl?: string;
 } {
   const parsed = TikWmResponseSchema.safeParse(payload);
   if (!parsed.success || parsed.data.code !== 0 || !parsed.data.data) {
@@ -105,25 +110,17 @@ export function extractTikWmMediaItems(
       title,
       items: [{ url: videoUrl, kind: "video", ext: ".mp4" }],
       truncatedCount: 0,
+      durationSeconds: d.duration,
+      standardVideoUrl: d.play ? normalizeTikWmMediaUrl(d.play) ?? undefined : undefined,
     };
   }
 
   return { title, items: [], truncatedCount: 0 };
 }
 
-async function tryTikWmDownload(params: {
-  readonly url: string;
-  readonly mode: "auto" | "audio";
-  readonly jobDir: string;
-  readonly maxBytes: number;
-  readonly logger: Logger;
-}): Promise<{ files: DownloadedMediaFile[]; notes: string[] }> {
+async function fetchTikWmMedia(url: string, mode: "auto" | "audio"): Promise<ReturnType<typeof extractTikWmMediaItems>> {
   await assertSafePublicUrl(TIKWM_API_URL);
-
-  const body = new URLSearchParams({
-    url: params.url,
-    hd: "1",
-  });
+  const body = new URLSearchParams({ url, hd: "1" });
 
   const resp = await fetch(TIKWM_API_URL, {
     method: "POST",
@@ -137,28 +134,27 @@ async function tryTikWmDownload(params: {
     signal: AbortSignal.timeout(TIKWM_API_TIMEOUT_MS),
   });
 
-  if (!resp.ok) {
-    throw new Error(`TikWM HTTP ${resp.status}`);
-  }
+  if (!resp.ok) throw new Error(`TikWM HTTP ${resp.status}`);
+  return extractTikWmMediaItems(await readProviderJson(resp), mode);
+}
 
-  const rawJson = await readProviderJson(resp);
-  const extracted = extractTikWmMediaItems(rawJson, params.mode);
-  if (extracted.items.length === 0) {
-    return { files: [], notes: [] };
-  }
-
+async function downloadTikWmMedia(params: {
+  readonly media: ReturnType<typeof extractTikWmMediaItems>;
+  readonly jobDir: string;
+  readonly maxBytes: number;
+  readonly logger: Logger;
+}): Promise<{ files: DownloadedMediaFile[]; notes: string[] }> {
+  const { media } = params;
   const files: DownloadedMediaFile[] = [];
   const notes: string[] = [];
   const transferBudget = AbortSignal.timeout(CDN_BATCH_BUDGET_MS);
 
-  if (extracted.truncatedCount > 0) {
-    notes.push(`Slideshow dibatasi ${MAX_SLIDESHOW_IMAGES} foto pertama (${extracted.truncatedCount} foto sisanya dilewati).`);
+  if (media.truncatedCount > 0) {
+    notes.push(`Slideshow dibatasi ${MAX_SLIDESHOW_IMAGES} foto pertama (${media.truncatedCount} foto sisanya dilewati).`);
   }
 
-  const candidates = [...extracted.items];
-  const parsed = TikWmResponseSchema.safeParse(rawJson);
-  const standard = parsed.success ? parsed.data.data?.play : undefined;
-  const standardUrl = standard ? normalizeTikWmMediaUrl(standard) : null;
+  const candidates = [...media.items];
+  const standardUrl = media.standardVideoUrl;
   if (candidates[0]?.kind === "video" && standardUrl && standardUrl !== candidates[0].url) {
     candidates.push({ ...candidates[0], url: standardUrl });
   }
@@ -189,7 +185,7 @@ async function tryTikWmDownload(params: {
           filePath: destPath,
           kind: candidate.kind,
           sizeBytes: st.size,
-          title: extracted.title,
+          title: media.title,
         });
         if (candidate.kind === "video") break;
       }
@@ -293,45 +289,40 @@ async function fallbackYtDlpTikTok(params: {
   return results;
 }
 
-async function preferCompatibleTikTokVideo(
-  files: DownloadedMediaFile[],
-  params: { readonly url: string; readonly jobDir: string; readonly maxBytes: number; readonly logger: Logger },
-): Promise<DownloadedMediaFile[]> {
-  const original = files[0];
-  if (files.length !== 1 || original?.kind !== "video") return files;
-
-  const probe = await probeMediaFile(original.filePath);
-  const video = probe?.streams?.find((stream) => stream.codec_type === "video");
-  const hasAudio = probe?.streams?.some((stream) => stream.codec_type === "audio");
-  const duration = Number(probe?.format?.duration);
-  if (!video || video.codec_name === "h264" || !Number.isFinite(duration) || duration < 120) return files;
-
-  const minCompatibleDimension = Math.max(360, Math.floor(Math.min(video.width ?? 0, video.height ?? 0) * 0.75));
+async function downloadCompatibleTikTokVideo(params: {
+  readonly url: string;
+  readonly jobDir: string;
+  readonly maxBytes: number;
+  readonly logger: Logger;
+  readonly duration: number;
+  readonly minDimension: number;
+  readonly requireAudio: boolean;
+  readonly title?: string;
+}): Promise<DownloadedMediaFile | undefined> {
   try {
     const alternatives = await fallbackYtDlpTikTok({
       url: params.url,
       mode: "auto",
       jobDir: path.join(params.jobDir, "yt-compatible"),
       maxBytes: params.maxBytes,
-      minCompatibleDimension,
+      minCompatibleDimension: params.minDimension,
     });
     const alternative = alternatives[0];
     if (alternatives.length === 1 && alternative?.kind === "video") {
       const result = await probeMediaFile(alternative.filePath);
       const compatibleVideo = result?.streams?.some((stream) =>
         stream.codec_name === "h264" && stream.pix_fmt === "yuv420p" &&
-        Math.min(stream.width ?? 0, stream.height ?? 0) >= minCompatibleDimension,
+        Math.min(stream.width ?? 0, stream.height ?? 0) >= params.minDimension,
       );
-      const durationMatches = Math.abs(Number(result?.format?.duration) - duration) <= Math.max(2, duration * 0.02);
-      if (compatibleVideo && durationMatches && (!hasAudio || result?.streams?.some((stream) => stream.codec_type === "audio"))) {
+      const durationMatches = Math.abs(Number(result?.format?.duration) - params.duration) <= Math.max(2, params.duration * 0.02);
+      if (compatibleVideo && durationMatches && (!params.requireAudio || result?.streams?.some((stream) => stream.codec_type === "audio"))) {
         params.logger.debug("TikTok memakai format H.264 siap kirim");
-        return [{ ...alternative, title: original.title }];
+        return { ...alternative, title: params.title };
       }
     }
   } catch {
     params.logger.debug("Format H.264 TikTok tidak tersedia dalam batas waktu");
   }
-  return files;
 }
 
 export async function downloadTikTokMedia(params: {
@@ -348,17 +339,45 @@ export async function downloadTikTokMedia(params: {
       ? "audio"
       : "auto";
 
-  // 1. Jalur utama: TikWM HD No-Watermark + Photo Slideshow
-  try {
-    const primary = await tryTikWmDownload({
-      url: params.url,
-      mode,
-      jobDir: params.jobDir,
-      maxBytes: params.maxBytes,
-      logger: params.logger,
+  let triedCompatibleVideo = false;
+
+  async function prepareProviderFiles(files: DownloadedMediaFile[]): Promise<DownloadedMediaFile[]> {
+    const original = files[0];
+    if (triedCompatibleVideo || files.length !== 1 || original?.kind !== "video") return files;
+
+    const probe = await probeMediaFile(original.filePath);
+    const video = probe?.streams?.find((stream) => stream.codec_type === "video");
+    const duration = Number(probe?.format?.duration);
+    if (!video || video.codec_name === "h264" || !Number.isFinite(duration) || duration < LONG_VIDEO_SECONDS) return files;
+
+    triedCompatibleVideo = true;
+    const alternative = await downloadCompatibleTikTokVideo({
+      ...params,
+      duration,
+      minDimension: Math.max(360, Math.floor(Math.min(video.width ?? 0, video.height ?? 0) * 0.75)),
+      requireAudio: probe?.streams?.some((stream) => stream.codec_type === "audio") ?? false,
+      title: original.title,
     });
+    return alternative ? [alternative] : files;
+  }
+
+  try {
+    const media = await fetchTikWmMedia(params.url, mode);
+    if (media.durationSeconds !== undefined && media.durationSeconds >= LONG_VIDEO_SECONDS) {
+      triedCompatibleVideo = true;
+      const compatible = await downloadCompatibleTikTokVideo({
+        ...params,
+        duration: media.durationSeconds,
+        minDimension: EARLY_H264_MIN_DIMENSION,
+        requireAudio: true,
+        title: media.title,
+      });
+      if (compatible) return { files: [compatible], errors: [] };
+    }
+
+    const primary = await downloadTikWmMedia({ ...params, media });
     if (primary.files.length > 0) {
-      return { files: await preferCompatibleTikTokVideo(primary.files, params), errors: primary.notes };
+      return { files: await prepareProviderFiles(primary.files), errors: primary.notes };
     }
   } catch (err) {
     if (err instanceof FileTooLargeError) {
@@ -418,7 +437,7 @@ export async function downloadTikTokMedia(params: {
       }
 
       if (jereFiles.length > 0) {
-        return { files: await preferCompatibleTikTokVideo(jereFiles, params), errors: jereNotes };
+        return { files: await prepareProviderFiles(jereFiles), errors: jereNotes };
       }
     } catch (err) {
       if (err instanceof FileTooLargeError) {

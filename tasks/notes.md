@@ -132,6 +132,9 @@
 - Jika FxTwitter tidak memberi media, teruskan ke VxTwitter. Batasi ukuran JSON provider dan format yang boleh diproses FFmpeg secara lokal. Hentikan redirect API berkredensial dan hapus header sensitif saat redirect media berganti origin.
 - Perbarui Zod agar mencakup patch CVE-2023-54404 untuk konsumsi memori saat validasi koleksi.
 
+### 26. Prioritas H.264 untuk video TikTok panjang
+- Gunakan durasi dari lookup TikWM untuk mencoba versi H.264 publik sebelum transfer HD pada video berdurasi minimal 2 menit. Jika alternatif tidak tersedia atau gagal validasi, lanjutkan ke provider semula tanpa mengulangi percobaan format H.264.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)
