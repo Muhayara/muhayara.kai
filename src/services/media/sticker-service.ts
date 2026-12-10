@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import PQueue from "p-queue";
 import type { Logger } from "pino";
+import sharp from "sharp";
 import type { AppEnv } from "../../config/env.js";
 import type { AuditService } from "../audit/audit-service.js";
 import { hasSystemBinary } from "../downloader/ytdlp-runner.js";
@@ -384,6 +385,10 @@ export interface GeneratedStickerResult {
   cleanup(): void;
 }
 
+export interface RewrittenStickerResult extends GeneratedStickerResult {
+  readonly hasSoundSha256: boolean;
+}
+
 export interface GeneratedSoundStickerResult {
   readonly stickerFilePath: string;
   readonly audioFilePath: string;
@@ -451,6 +456,182 @@ function findAnimationContentBounds(animation: ExtractedWebpAnimation, rgbaPaths
 
   if (right <= left || bottom <= top) return null;
   return { left, top, width: right - left, height: bottom - top };
+}
+
+const SYSTEM_BOLD_FONTS = [
+  "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+  "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+  "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+  "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+  "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+  "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+  "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+  "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+] as const;
+
+const SYSTEM_REGULAR_FONTS = [
+  "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+  "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+  "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+  "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+  "/usr/share/fonts/TTF/DejaVuSans.ttf",
+  "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+  "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+  "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+] as const;
+
+function resolveSystemFontFile(style: "bold" | "regular"): string | null {
+  const candidates = style === "bold" ? SYSTEM_BOLD_FONTS : SYSTEM_REGULAR_FONTS;
+  for (const fontPath of candidates) {
+    if (fs.existsSync(fontPath)) {
+      return fontPath;
+    }
+  }
+  return null;
+}
+
+function escapeDrawtextPath(filePath: string): string {
+  return filePath.replace(/\\/g, "\\\\").replace(/:/g, "\\:").replace(/'/g, "\\'");
+}
+
+function wrapStickerText(rawText: string, maxCharsPerLine: number, maxLines: number): string[] {
+  const paragraphs = rawText
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const lines: string[] = [];
+  for (const paragraph of paragraphs) {
+    const words = paragraph.split(/\s+/).filter(Boolean);
+    let current = "";
+
+    for (const word of words) {
+      if (word.length > maxCharsPerLine) {
+        if (current) {
+          lines.push(current);
+          current = "";
+        }
+        for (let i = 0; i < word.length; i += maxCharsPerLine) {
+          lines.push(word.slice(i, i + maxCharsPerLine));
+        }
+        continue;
+      }
+
+      const candidate = current ? `${current} ${word}` : word;
+      if (candidate.length <= maxCharsPerLine) {
+        current = candidate;
+      } else {
+        if (current) lines.push(current);
+        current = word;
+      }
+    }
+    if (current) lines.push(current);
+  }
+
+  return lines.slice(0, maxLines);
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function pickWhatsAppNameColor(seed: string, lightMode: boolean): string {
+  const darkPalette = [
+    "#53BDEB",
+    "#FF9E80",
+    "#A5D6A7",
+    "#CE93D8",
+    "#FFD54F",
+    "#4DD0E1",
+    "#F48FB1",
+    "#80CBC4",
+  ] as const;
+  const lightPalette = [
+    "#027EB5",
+    "#D84315",
+    "#2E7D32",
+    "#7B1FA2",
+    "#C77700",
+    "#00838F",
+    "#C2185B",
+    "#00695C",
+  ] as const;
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  const palette = lightMode ? lightPalette : darkPalette;
+  return palette[hash % palette.length]!;
+}
+
+function extractAvatarInitials(name: string): string {
+  const parts = name
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
+}
+
+function estimateSvgTextWidth(text: string, fontSize: number, bold: boolean = false): number {
+  let units = 0;
+  for (const ch of text) {
+    if ("ilI1.,:;!'| ".includes(ch)) {
+      units += 0.34;
+    } else if ("fjrt()[]".includes(ch)) {
+      units += 0.42;
+    } else if ("mwMW@#%&".includes(ch)) {
+      units += 0.86;
+    } else if (ch >= "A" && ch <= "Z") {
+      units += 0.66;
+    } else if (ch.charCodeAt(0) > 0x2000) {
+      // Emoji / wide CJK glyphs
+      units += 1.05;
+    } else {
+      units += 0.56;
+    }
+  }
+  return Math.ceil(units * fontSize * (bold ? 1.06 : 1.0));
+}
+
+function buildWhatsAppBubblePath(params: {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly radius: number;
+  readonly tailWidth: number;
+  readonly tailHeight: number;
+}): string {
+  const { x, y, width, height, radius, tailWidth, tailHeight } = params;
+  const r = Math.min(radius, height / 2, width / 2);
+  const right = x + width;
+  const bottom = y + height;
+  const th = Math.min(tailHeight, height - r);
+
+  // Authentic WhatsApp incoming bubble: flat top extending left into a sharp-curved tail,
+  // square top-left join, and smooth rounded corners on top-right, bottom-right, bottom-left.
+  return [
+    `M ${x - tailWidth + 2} ${y}`,
+    `L ${right - r} ${y}`,
+    `A ${r} ${r} 0 0 1 ${right} ${y + r}`,
+    `L ${right} ${bottom - r}`,
+    `A ${r} ${r} 0 0 1 ${right - r} ${bottom}`,
+    `L ${x + r} ${bottom}`,
+    `A ${r} ${r} 0 0 1 ${x} ${bottom - r}`,
+    `L ${x} ${y + th}`,
+    `L ${x - tailWidth} ${y + 4}`,
+    `Q ${x - tailWidth - 2} ${y} ${x - tailWidth + 2} ${y}`,
+    "Z",
+  ].join(" ");
 }
 
 export class StickerService {
@@ -1635,6 +1816,523 @@ export class StickerService {
         actorId: params.actorId,
         action: "SOUND_STICKER",
         target: "from_pair",
+        status: "failed",
+        severity: "error",
+        detail: { err: msg, durationMs: Date.now() - startedAt },
+      });
+      throw err;
+    }
+  }
+
+  /**
+   * Mengganti metadata EXIF (Pack Name & Author) pada stiker WebP (statis, animasi, maupun Sound Sticker)
+   * TANPA melakukan re-encoding visual maupun audio (0% penurunan kualitas).
+   */
+  public async rewriteStickerMetadata(params: {
+    readonly actorId: string;
+    readonly stickerPath: string;
+    readonly packMeta: StickerExifMetadata;
+  }): Promise<RewrittenStickerResult> {
+    const token = crypto.randomBytes(6).toString("hex");
+    const outPath = path.join(this.tmpRoot, `wm_${token}.webp`);
+    const startedAt = Date.now();
+
+    try {
+      const rawWebp = fs.readFileSync(params.stickerPath);
+      const existingExif = extractWhatsappExifJson(rawWebp);
+      const existingSoundSha =
+        typeof existingExif?.["sound-sha256"] === "string" &&
+        existingExif["sound-sha256"].trim().length > 0
+          ? existingExif["sound-sha256"].trim()
+          : null;
+      const existingEmojis = Array.isArray(existingExif?.["emojis"])
+        ? existingExif["emojis"].filter((e): e is string => typeof e === "string" && e.length > 0)
+        : undefined;
+
+      const mergedMeta: StickerExifMetadata = {
+        packName: params.packMeta.packName,
+        publisher: params.packMeta.publisher,
+        ...(existingEmojis && existingEmojis.length > 0 ? { emojis: existingEmojis } : {}),
+        ...(existingSoundSha ? { soundSha256: existingSoundSha } : {}),
+      };
+
+      const updatedWebp = injectWebpExif(rawWebp, mergedMeta);
+      fs.writeFileSync(outPath, updatedWebp);
+      const isAnimated = isAnimatedWebp(updatedWebp);
+
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "STICKER",
+        target: existingSoundSha ? "wm_sound_sticker" : isAnimated ? "wm_animated" : "wm_static",
+        status: "ok",
+        severity: "info",
+        detail: {
+          sizeBytes: updatedWebp.length,
+          hasSoundSha256: Boolean(existingSoundSha),
+          durationMs: Date.now() - startedAt,
+        },
+      });
+
+      return {
+        filePath: outPath,
+        isAnimated,
+        sizeBytes: updatedWebp.length,
+        hasSoundSha256: Boolean(existingSoundSha),
+        cleanup: () => fs.rmSync(outPath, { force: true }),
+      };
+    } catch (err) {
+      fs.rmSync(outPath, { force: true });
+      const msg = err instanceof Error ? err.message : String(err);
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "STICKER",
+        target: "wm_failed",
+        status: "failed",
+        severity: "error",
+        detail: { err: msg, durationMs: Date.now() - startedAt },
+      });
+      throw err;
+    }
+  }
+
+  /**
+   * Menempelkan teks meme putih ber-outline hitam (atas dan/atau bawah) ke stiker/foto 512x512.
+   */
+  public async createMemeSticker(params: {
+    readonly actorId: string;
+    readonly inputPath: string;
+    readonly topText?: string;
+    readonly bottomText?: string;
+    readonly packMeta?: StickerExifMetadata;
+  }): Promise<GeneratedStickerResult> {
+    const topRaw = (params.topText ?? "").trim();
+    const bottomRaw = (params.bottomText ?? "").trim();
+    if (!topRaw && !bottomRaw) {
+      throw new Error("Masukkan minimal satu teks untuk meme (mis. `.smeme teks atas | teks bawah`).");
+    }
+
+    const meta = params.packMeta ?? this.defaultPackMeta;
+    const token = crypto.randomBytes(6).toString("hex");
+    const outPath = path.join(this.tmpRoot, `smeme_${token}.webp`);
+    const renderedPngPath = path.join(this.tmpRoot, `smeme_${token}.png`);
+    const staticSourcePath = path.join(this.tmpRoot, `smeme_src_${token}.webp`);
+    const topFile = path.join(this.tmpRoot, `smeme_top_${token}.txt`);
+    const bottomFile = path.join(this.tmpRoot, `smeme_bot_${token}.txt`);
+    const startedAt = Date.now();
+
+    try {
+      const result = await this.queue.add(async (): Promise<GeneratedStickerResult> => {
+        let effectiveInput = params.inputPath;
+        const headerBytes = fs.readFileSync(params.inputPath);
+        if (
+          headerBytes.length >= 12 &&
+          headerBytes.toString("ascii", 0, 4) === "RIFF" &&
+          headerBytes.toString("ascii", 8, 12) === "WEBP" &&
+          isAnimatedWebp(headerBytes)
+        ) {
+          fs.writeFileSync(staticSourcePath, extractFirstStaticWebpFrame(headerBytes));
+          effectiveInput = staticSourcePath;
+        }
+
+        const fontFile = resolveSystemFontFile("bold");
+        const fontOpt = fontFile ? `fontfile='${escapeDrawtextPath(fontFile)}':` : "";
+        const filters: string[] = [
+          "scale=512:512:force_original_aspect_ratio=decrease:flags=lanczos",
+          "pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000",
+          "format=rgba",
+        ];
+
+        const addMemeBand = (raw: string, textFilePath: string, position: "top" | "bottom"): void => {
+          const upper = raw.toUpperCase();
+          const maxChars = upper.length <= 14 ? 14 : upper.length <= 32 ? 18 : 22;
+          const wrapped = wrapStickerText(upper, maxChars, 3);
+          const longestLine = Math.max(...wrapped.map((l) => l.length), 1);
+          const fontSize =
+            longestLine <= 10 && wrapped.length === 1
+              ? 56
+              : longestLine <= 15 && wrapped.length <= 2
+                ? 44
+                : 34;
+
+          fs.writeFileSync(textFilePath, wrapped.join("\n"), "utf8");
+          const yExpr = position === "top" ? "18" : "h-text_h-18";
+          filters.push(
+            `drawtext=${fontOpt}expansion=none:textfile='${escapeDrawtextPath(textFilePath)}':fontcolor=white:fontsize=${fontSize}:borderw=4:bordercolor=black:line_spacing=6:text_align=center:x=(w-text_w)/2:y=${yExpr}`,
+          );
+        };
+
+        if (topRaw) addMemeBand(topRaw, topFile, "top");
+        if (bottomRaw) addMemeBand(bottomRaw, bottomFile, "bottom");
+
+        const res = await runMediaProcess("ffmpeg", [
+          "-nostdin",
+          "-loglevel",
+          "error",
+          "-threads",
+          "2",
+          "-y",
+          "-i",
+          effectiveInput,
+          "-frames:v",
+          "1",
+          "-vf",
+          filters.join(","),
+          renderedPngPath,
+        ]);
+
+        if (res.code !== 0 || !fs.existsSync(renderedPngPath)) {
+          throw new Error(res.stderr.trim() || "Gagal merender teks meme ke stiker.");
+        }
+
+        const sizeBytes = await this.renderStaticWebpWithExif(renderedPngPath, outPath, meta, "full");
+        return {
+          filePath: outPath,
+          isAnimated: false,
+          sizeBytes,
+          cleanup: () => fs.rmSync(outPath, { force: true }),
+        };
+      });
+
+      if (!result) throw new Error("Antrean stiker meme dibatalkan.");
+
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "STICKER",
+        target: "smeme",
+        status: "ok",
+        severity: "info",
+        detail: { sizeBytes: result.sizeBytes, durationMs: Date.now() - startedAt },
+      });
+
+      return result;
+    } catch (err) {
+      fs.rmSync(outPath, { force: true });
+      const msg = err instanceof Error ? err.message : String(err);
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "STICKER",
+        target: "smeme",
+        status: "failed",
+        severity: "error",
+        detail: { err: msg, durationMs: Date.now() - startedAt },
+      });
+      throw err;
+    } finally {
+      fs.rmSync(renderedPngPath, { force: true });
+      fs.rmSync(staticSourcePath, { force: true });
+      fs.rmSync(topFile, { force: true });
+      fs.rmSync(bottomFile, { force: true });
+    }
+  }
+
+  /**
+   * Membuat stiker teks transparan (.ttp) 512x512 (putih tebal ber-outline hitam di tengah).
+   */
+  public async createTextSticker(params: {
+    readonly actorId: string;
+    readonly text: string;
+    readonly packMeta?: StickerExifMetadata;
+  }): Promise<GeneratedStickerResult> {
+    const cleanText = params.text.trim().slice(0, 180);
+    if (!cleanText) {
+      throw new Error("Masukkan teks untuk dijadikan stiker (mis. `.ttp halo dunia`).");
+    }
+
+    const meta = params.packMeta ?? this.defaultPackMeta;
+    const token = crypto.randomBytes(6).toString("hex");
+    const outPath = path.join(this.tmpRoot, `ttp_${token}.webp`);
+    const renderedPngPath = path.join(this.tmpRoot, `ttp_${token}.png`);
+    const textFilePath = path.join(this.tmpRoot, `ttp_${token}.txt`);
+    const startedAt = Date.now();
+
+    try {
+      const result = await this.queue.add(async (): Promise<GeneratedStickerResult> => {
+        const maxChars = cleanText.length <= 16 ? 10 : cleanText.length <= 48 ? 14 : 18;
+        const wrapped = wrapStickerText(cleanText, maxChars, 7);
+        const longestLine = Math.max(...wrapped.map((l) => l.length), 1);
+        const lineCount = Math.max(wrapped.length, 1);
+
+        const widthBoundSize = Math.floor(430 / Math.max(longestLine * 0.62, 1));
+        const heightBoundSize = Math.floor(420 / Math.max(lineCount * 1.25, 1));
+        const fontSize = Math.max(28, Math.min(96, widthBoundSize, heightBoundSize));
+
+        fs.writeFileSync(textFilePath, wrapped.join("\n"), "utf8");
+        const fontFile = resolveSystemFontFile("bold");
+        const fontOpt = fontFile ? `fontfile='${escapeDrawtextPath(fontFile)}':` : "";
+        const filter = [
+          "format=rgba",
+          `drawtext=${fontOpt}expansion=none:textfile='${escapeDrawtextPath(textFilePath)}':fontcolor=white:fontsize=${fontSize}:borderw=5:bordercolor=black:line_spacing=10:text_align=center:x=(w-text_w)/2:y=(h-text_h)/2`,
+        ].join(",");
+
+        const res = await runMediaProcess("ffmpeg", [
+          "-nostdin",
+          "-loglevel",
+          "error",
+          "-threads",
+          "2",
+          "-y",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=black@0.0:s=512x512:d=1",
+          "-frames:v",
+          "1",
+          "-vf",
+          filter,
+          renderedPngPath,
+        ]);
+
+        if (res.code !== 0 || !fs.existsSync(renderedPngPath)) {
+          throw new Error(res.stderr.trim() || "Gagal merender stiker teks (.ttp).");
+        }
+
+        const sizeBytes = await this.renderStaticWebpWithExif(renderedPngPath, outPath, meta, "full");
+        return {
+          filePath: outPath,
+          isAnimated: false,
+          sizeBytes,
+          cleanup: () => fs.rmSync(outPath, { force: true }),
+        };
+      });
+
+      if (!result) throw new Error("Antrean stiker teks dibatalkan.");
+
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "STICKER",
+        target: "ttp",
+        status: "ok",
+        severity: "info",
+        detail: { sizeBytes: result.sizeBytes, durationMs: Date.now() - startedAt },
+      });
+
+      return result;
+    } catch (err) {
+      fs.rmSync(outPath, { force: true });
+      const msg = err instanceof Error ? err.message : String(err);
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "STICKER",
+        target: "ttp",
+        status: "failed",
+        severity: "error",
+        detail: { err: msg, durationMs: Date.now() - startedAt },
+      });
+      throw err;
+    } finally {
+      fs.rmSync(renderedPngPath, { force: true });
+      fs.rmSync(textFilePath, { force: true });
+    }
+  }
+
+  /**
+   * Membuat stiker Quote Chat (.qc) bergaya bubble chat WhatsApp lengkap dengan avatar bulat,
+   * nama pengirim berwarna, ekor bubble, teks pesan, dan jam WIB.
+   */
+  public async createQuoteChatSticker(params: {
+    readonly actorId: string;
+    readonly senderName: string;
+    readonly text: string;
+    readonly avatarUrl?: string | null;
+    readonly theme?: "dark" | "light";
+    readonly timeLabel?: string;
+    readonly packMeta?: StickerExifMetadata;
+  }): Promise<GeneratedStickerResult> {
+    const cleanText = params.text.trim().slice(0, 280);
+    if (!cleanText) {
+      throw new Error("Masukkan atau reply pesan teks untuk dijadikan stiker Quote Chat (`.qc`).");
+    }
+
+    const cleanName = (params.senderName.trim() || "User").slice(0, 32);
+    const isLight = params.theme === "light";
+    const meta = params.packMeta ?? this.defaultPackMeta;
+    const token = crypto.randomBytes(6).toString("hex");
+    const outPath = path.join(this.tmpRoot, `qc_${token}.webp`);
+    const startedAt = Date.now();
+
+    const timeLabel =
+      params.timeLabel ??
+      new Intl.DateTimeFormat("id-ID", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+        timeZone: "Asia/Jakarta",
+      }).format(new Date());
+
+    try {
+      const result = await this.queue.add(async (): Promise<GeneratedStickerResult> => {
+        let avatarDataUri: string | null = null;
+        if (params.avatarUrl) {
+          try {
+            const resp = await fetch(params.avatarUrl, { signal: AbortSignal.timeout(5_000) });
+            if (resp.ok) {
+              const rawBuf = Buffer.from(await resp.arrayBuffer());
+              if (rawBuf.length > 0 && rawBuf.length <= 5 * 1024 * 1024) {
+                const thumb = await sharp(rawBuf)
+                  .resize(144, 144, { fit: "cover" })
+                  .jpeg({ quality: 82 })
+                  .toBuffer();
+                avatarDataUri = `data:image/jpeg;base64,${thumb.toString("base64")}`;
+              }
+            }
+          } catch {
+            // Fallback ke avatar inisial jika foto profil gagal diambil
+          }
+        }
+
+        const fontSize = cleanText.length <= 45 ? 34 : cleanText.length <= 130 ? 28 : 23;
+        const nameFontSize = 27;
+        const timeFontSize = 20;
+        const lineHeight = Math.round(fontSize * 1.28);
+
+        const avatarSize = 90;
+        const tailWidth = 18;
+        const avatarToTailGap = 8;
+        const padLeft = 22;
+        const padRight = 20;
+        const padTop = 18;
+        const padBottom = 18;
+        const nameBlockHeight = 36;
+        const maxBubbleWidth = 374;
+        const maxContentWidth = maxBubbleWidth - padLeft - padRight;
+
+        const maxChars = Math.max(12, Math.floor(maxContentWidth / (fontSize * 0.56)));
+        const wrappedLines = wrapStickerText(cleanText, maxChars, 9);
+        const lines = wrappedLines.length > 0 ? wrappedLines : [cleanText];
+
+        const timeWidth = estimateSvgTextWidth(timeLabel, timeFontSize, false);
+        const timeGap = 16;
+        const nameWidth = estimateSvgTextWidth(cleanName, nameFontSize, true);
+
+        const lineWidths = lines.map((l) => estimateSvgTextWidth(l, fontSize, false));
+        const maxLineWidth = Math.max(...lineWidths, 1);
+        const lastLineWidth = lineWidths[lineWidths.length - 1] ?? 0;
+
+        // Seperti WhatsApp asli: taruh jam sebaris di kanan teks terakhir bila masih muat!
+        const inlineTimeFits = lastLineWidth + timeGap + timeWidth <= maxContentWidth;
+        const requiredContentWidth = Math.max(
+          nameWidth + 6,
+          maxLineWidth,
+          inlineTimeFits ? lastLineWidth + timeGap + timeWidth : timeWidth,
+          120,
+        );
+
+        const bubbleWidth = Math.min(
+          maxBubbleWidth,
+          Math.max(168, requiredContentWidth + padLeft + padRight),
+        );
+        const extraTimeRow = inlineTimeFits ? 0 : 26;
+        const bubbleHeight = Math.min(
+          476,
+          Math.max(106, padTop + nameBlockHeight + lines.length * lineHeight + extraTimeRow + padBottom),
+        );
+
+        const totalGroupWidth = avatarSize + avatarToTailGap + tailWidth + bubbleWidth;
+        const groupStartX = Math.max(8, Math.round((512 - totalGroupWidth) / 2));
+        const avatarX = groupStartX;
+        const bubbleX = avatarX + avatarSize + avatarToTailGap + tailWidth;
+        const bubbleY = Math.round((512 - bubbleHeight) / 2);
+        const avatarY = bubbleY + 2;
+        const avatarCx = avatarX + avatarSize / 2;
+        const avatarCy = avatarY + avatarSize / 2;
+
+        const bubbleFill = isLight ? "#FFFFFF" : "#202C33";
+        const textColor = isLight ? "#111B21" : "#E9EDEF";
+        const timeColor = isLight ? "#667781" : "#8696A0";
+        const nameColor = pickWhatsAppNameColor(cleanName, isLight);
+        const avatarBgColor = pickWhatsAppNameColor(`${cleanName}:bg`, false);
+        const initials = extractAvatarInitials(cleanName);
+
+        const textStartX = bubbleX + padLeft;
+        const nameY = bubbleY + padTop + 22;
+        const firstLineY = bubbleY + padTop + nameBlockHeight + Math.round(fontSize * 0.82);
+        const timeX = bubbleX + bubbleWidth - padRight + 4;
+        const timeY = inlineTimeFits
+          ? firstLineY + (lines.length - 1) * lineHeight + 5
+          : bubbleY + bubbleHeight - padBottom + 2;
+
+        const tspans = lines
+          .map(
+            (line, idx) =>
+              `<tspan x="${textStartX}" dy="${idx === 0 ? 0 : lineHeight}">${escapeXml(line)}</tspan>`,
+          )
+          .join("");
+
+        const bubblePath = buildWhatsAppBubblePath({
+          x: bubbleX,
+          y: bubbleY,
+          width: bubbleWidth,
+          height: bubbleHeight,
+          radius: 22,
+          tailWidth,
+          tailHeight: 26,
+        });
+
+        const avatarMarkup = avatarDataUri
+          ? `<image href="${avatarDataUri}" x="${avatarX}" y="${avatarY}" width="${avatarSize}" height="${avatarSize}" clip-path="url(#avatarClip)" preserveAspectRatio="xMidYMid slice"/>`
+          : `<circle cx="${avatarCx}" cy="${avatarCy}" r="${avatarSize / 2}" fill="${avatarBgColor}"/>
+             <text x="${avatarCx}" y="${avatarCy + 11}" text-anchor="middle" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-size="34" font-weight="700" fill="#FFFFFF">${escapeXml(initials)}</text>`;
+
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="avatarClip">
+      <circle cx="${avatarCx}" cy="${avatarCy}" r="${avatarSize / 2}"/>
+    </clipPath>
+    <filter id="bubbleShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  ${avatarMarkup}
+  <path d="${bubblePath}" fill="${bubbleFill}" filter="url(#bubbleShadow)"/>
+  <text x="${textStartX}" y="${nameY}" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-size="${nameFontSize}" font-weight="700" fill="${nameColor}">${escapeXml(cleanName)}</text>
+  <text x="${textStartX}" y="${firstLineY}" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-size="${fontSize}" font-weight="400" fill="${textColor}">${tspans}</text>
+  <text x="${timeX}" y="${timeY}" text-anchor="end" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-size="${timeFontSize}" font-weight="400" fill="${timeColor}">${escapeXml(timeLabel)}</text>
+</svg>`;
+
+        let webpBytes = await sharp(Buffer.from(svg, "utf8"))
+          .webp({ quality: 88, effort: 4 })
+          .toBuffer();
+
+        if (webpBytes.length > MAX_STATIC_STICKER_BYTES) {
+          webpBytes = await sharp(Buffer.from(svg, "utf8"))
+            .webp({ quality: 68, effort: 4 })
+            .toBuffer();
+        }
+
+        const withExif = injectWebpExif(webpBytes, meta);
+        fs.writeFileSync(outPath, withExif);
+
+        return {
+          filePath: outPath,
+          isAnimated: false,
+          sizeBytes: withExif.length,
+          cleanup: () => fs.rmSync(outPath, { force: true }),
+        };
+      });
+
+      if (!result) throw new Error("Antrean stiker Quote Chat dibatalkan.");
+
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "STICKER",
+        target: "qc",
+        status: "ok",
+        severity: "info",
+        detail: {
+          theme: params.theme ?? "dark",
+          sizeBytes: result.sizeBytes,
+          durationMs: Date.now() - startedAt,
+        },
+      });
+
+      return result;
+    } catch (err) {
+      fs.rmSync(outPath, { force: true });
+      const msg = err instanceof Error ? err.message : String(err);
+      this.audit?.record({
+        actorId: params.actorId,
+        action: "STICKER",
+        target: "qc",
         status: "failed",
         severity: "error",
         detail: { err: msg, durationMs: Date.now() - startedAt },

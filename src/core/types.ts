@@ -164,6 +164,7 @@ export interface MessageResponder {
     payload: SoundStickerOutboundPayload,
     quotedRaw?: RawInboundMessage,
   ): Promise<string | undefined>;
+  getProfilePictureUrl?(jid: string): Promise<string | null>;
   getCachedSentMessage?(id: string | undefined | null): unknown;
 }
 
@@ -204,6 +205,7 @@ export interface BotContext {
     maxBytes?: number,
   ): Promise<DownloadedInboundMedia>;
   sendSoundSticker?(payload: SoundStickerOutboundPayload): Promise<string | undefined>;
+  getProfilePictureUrl?(jid: string): Promise<string | null>;
 }
 
 export interface Command {

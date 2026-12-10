@@ -414,6 +414,17 @@ export class Sender implements MessageResponder {
     return typeof sentId === "string" ? sentId : undefined;
   }
 
+  public async getProfilePictureUrl(jid: string): Promise<string | null> {
+    const sock = this.getSocket();
+    if (!sock || !jid.trim()) return null;
+    try {
+      const url = await sock.profilePictureUrl(jid, "image");
+      return typeof url === "string" && url.trim().length > 0 ? url : null;
+    } catch {
+      return null;
+    }
+  }
+
   public async react(chatId: string, key: RawMessageKey, emoji: string): Promise<void> {
     await this.textQueue.add(async () => {
       const sock = this.getSocket();

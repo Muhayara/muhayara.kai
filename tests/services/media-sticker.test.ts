@@ -1508,4 +1508,111 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it("rewrites .wm pack/author losslessly (preserving image chunks & sound-sha256) and renders .smeme, .ttp, .qc", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-creative-stk-"));
+    try {
+      const env = parseEnv({
+        OWNER_NUMBERS: "6281234567890",
+        DB_PATH: path.join(tmpDir, "bot.db"),
+      });
+      const service = new StickerService(env, createLogger("silent"));
+      const actorId = "6281234567890@s.whatsapp.net";
+
+      // 1. Create a base sticker with sound-sha256 in EXIF, then test lossless .wm rewrite
+      const basePng = path.join(tmpDir, "base.png");
+      execFileSync(
+        "ffmpeg",
+        ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=crimson:s=256x256:d=1", "-frames:v", "1", basePng],
+        { timeout: 10_000 },
+      );
+      const baseSticker = await service.createSticker({ actorId, inputPath: basePng, cropMode: "full" });
+      const withSoundSha = injectWebpExif(fs.readFileSync(baseSticker.filePath), {
+        packName: "Old Pack",
+        publisher: "Old Author",
+        emojis: ["🔊"],
+        soundSha256: "FAKE_SOUND_SHA256_BASE64==",
+      });
+      const soundStickerPath = path.join(tmpDir, "sound_orig.webp");
+      fs.writeFileSync(soundStickerPath, withSoundSha);
+      const origNonExifChunks = parseWebpChunks(withSoundSha).filter((c) => c.fourCC !== "EXIF");
+
+      const rewritten = await service.rewriteStickerMetadata({
+        actorId,
+        stickerPath: soundStickerPath,
+        packMeta: { packName: "New Pack", publisher: "New Author" },
+      });
+      try {
+        const updatedBytes = fs.readFileSync(rewritten.filePath);
+        const updatedExif = extractWhatsappExifJson(updatedBytes);
+        const updatedNonExifChunks = parseWebpChunks(updatedBytes).filter((c) => c.fourCC !== "EXIF");
+
+        expect(rewritten.hasSoundSha256).toBe(true);
+        expect(updatedExif?.["sticker-pack-name"]).toBe("New Pack");
+        expect(updatedExif?.["sticker-pack-publisher"]).toBe("New Author");
+        expect(updatedExif?.["sound-sha256"]).toBe("FAKE_SOUND_SHA256_BASE64==");
+        expect(updatedExif?.["emojis"]).toEqual(["🔊"]);
+        // Zero quality loss: all non-EXIF chunks (VP8X/VP8/VP8L/ALPH) remain byte-identical!
+        expect(updatedNonExifChunks.length).toBe(origNonExifChunks.length);
+        for (let i = 0; i < origNonExifChunks.length; i++) {
+          expect(updatedNonExifChunks[i]?.fourCC).toBe(origNonExifChunks[i]?.fourCC);
+          expect(updatedNonExifChunks[i]?.data.equals(origNonExifChunks[i]!.data)).toBe(true);
+        }
+      } finally {
+        rewritten.cleanup();
+        baseSticker.cleanup();
+      }
+
+      // 2. .smeme on an existing sticker (.webp)
+      const meme = await service.createMemeSticker({
+        actorId,
+        inputPath: soundStickerPath,
+        topText: "PAS DEADLINE",
+        bottomText: "BARU NGERJAIN",
+      });
+      try {
+        const memeBytes = fs.readFileSync(meme.filePath);
+        expect(meme.isAnimated).toBe(false);
+        expect(memeBytes.length).toBeGreaterThan(100);
+        expect(memeBytes.length).toBeLessThan(100_000);
+        expect(extractWhatsappExifJson(memeBytes)?.["sticker-pack-name"]).toBe(env.stickerPackName);
+      } finally {
+        meme.cleanup();
+      }
+
+      // 3. .ttp transparent text sticker
+      const ttp = await service.createTextSticker({
+        actorId,
+        text: "Halo Dunia: 100% Keren!",
+      });
+      try {
+        const ttpBytes = fs.readFileSync(ttp.filePath);
+        expect(ttp.isAnimated).toBe(false);
+        expect(ttpBytes.length).toBeGreaterThan(100);
+        expect(ttpBytes.length).toBeLessThan(100_000);
+        expect(extractWhatsappExifJson(ttpBytes)?.["sticker-pack-name"]).toBe(env.stickerPackName);
+      } finally {
+        ttp.cleanup();
+      }
+
+      // 4. .qc Quote Chat bubble sticker (dark & light mode)
+      const qcDark = await service.createQuoteChatSticker({
+        actorId,
+        senderName: "Muhayara Kai",
+        text: "Ini contoh bubble chat WhatsApp <100%> & keren!",
+        theme: "dark",
+      });
+      try {
+        const qcBytes = fs.readFileSync(qcDark.filePath);
+        expect(qcDark.isAnimated).toBe(false);
+        expect(qcBytes.length).toBeGreaterThan(100);
+        expect(qcBytes.length).toBeLessThan(100_000);
+        expect(extractWhatsappExifJson(qcBytes)?.["sticker-pack-name"]).toBe(env.stickerPackName);
+      } finally {
+        qcDark.cleanup();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

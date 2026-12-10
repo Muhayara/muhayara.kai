@@ -44,8 +44,10 @@ import { createRevokeLinkCommand } from "./commands/group/revokelink.js";
 import { createTagallCommand } from "./commands/group/tagall.js";
 import { createWelcomeCommand } from "./commands/group/welcome.js";
 import { createHdCommand } from "./commands/media/hd.js";
+import { createQcCommand } from "./commands/media/qc.js";
 import { createRemoveBgCommand } from "./commands/media/removebg.js";
 import { createViewOnceCommand } from "./commands/media/rvo.js";
+import { createSmemeCommand } from "./commands/media/smeme.js";
 import {
   createSoundStickerCommand,
   createSoundStickerDraftStore,
@@ -53,6 +55,8 @@ import {
 import { createSoundStickerCropCommand } from "./commands/media/soundstickerc.js";
 import { createStickerCommand } from "./commands/media/sticker.js";
 import { createToImgCommand } from "./commands/media/toimg.js";
+import { createTtpCommand } from "./commands/media/ttp.js";
+import { createWmCommand } from "./commands/media/wm.js";
 import { createAddCommand } from "./commands/owner/add.js";
 import { createHealthCommand } from "./commands/owner/health.js";
 import { createLogExportCommand } from "./commands/owner/logexport.js";
@@ -243,6 +247,10 @@ async function main(): Promise<void> {
   // 3. Sticker Maker, WhatsApp Beta Sound Sticker, AI Image Tools & View-Once Commands
   const soundStickerDrafts = createSoundStickerDraftStore();
   registry.register(createStickerCommand(stickerService, defaultPrefix));
+  registry.register(createWmCommand(stickerService, defaultPrefix));
+  registry.register(createSmemeCommand(stickerService, defaultPrefix));
+  registry.register(createTtpCommand(stickerService, defaultPrefix));
+  registry.register(createQcCommand(stickerService, defaultPrefix));
   registry.register(createToImgCommand(stickerService, defaultPrefix));
   registry.register(createHdCommand(downloader, stickerService, defaultPrefix));
   registry.register(createRemoveBgCommand(downloader, stickerService, defaultPrefix));

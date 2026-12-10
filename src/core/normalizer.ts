@@ -362,5 +362,9 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
       }
       return params.responder.sendSoundSticker(chatId, payload, params.msg);
     },
+    getProfilePictureUrl: (jid) =>
+      params.responder.getProfilePictureUrl
+        ? params.responder.getProfilePictureUrl(jid)
+        : Promise.resolve(null),
   };
 }
