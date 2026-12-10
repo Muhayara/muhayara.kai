@@ -44,6 +44,9 @@ export interface AppEnv {
   readonly stickerPackName: string;
   readonly stickerAuthor: string;
   readonly enableSoundSticker: boolean;
+  readonly soundStickerMaxSec: number;
+  readonly soundStickerMaxKb: number;
+  readonly soundStickerMaxFps: number;
 }
 
 const parseBoolFlag = (defaultVal: "true" | "false") =>
@@ -102,6 +105,9 @@ const RawEnvSchema = z.object({
   STICKER_PACK_NAME: z.string().trim().min(1).default("Muhayara"),
   STICKER_AUTHOR: z.string().trim().min(1).default("IG: muhayara.kai"),
   ENABLE_SOUND_STICKER: parseBoolFlag("true"),
+  SOUND_STICKER_MAX_SEC: z.coerce.number().int().min(1).max(30).default(30),
+  SOUND_STICKER_MAX_KB: z.coerce.number().int().min(100).max(1000).default(950),
+  SOUND_STICKER_MAX_FPS: z.coerce.number().int().min(1).max(120).default(24),
 });
 
 function parsePhoneList(raw: string): string[] {
@@ -212,5 +218,8 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     stickerPackName: data.STICKER_PACK_NAME,
     stickerAuthor: data.STICKER_AUTHOR,
     enableSoundSticker: data.ENABLE_SOUND_STICKER,
+    soundStickerMaxSec: data.SOUND_STICKER_MAX_SEC,
+    soundStickerMaxKb: data.SOUND_STICKER_MAX_KB,
+    soundStickerMaxFps: data.SOUND_STICKER_MAX_FPS,
   };
 }

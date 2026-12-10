@@ -23,10 +23,12 @@ import {
 } from "./webp-exif.js";
 
 const MAX_STATIC_STICKER_BYTES = 95 * 1024; // Strictly < 100,000 decimal bytes WA validator limit
-const MAX_ANIMATED_STICKER_BYTES = 460 * 1024; // 471,040 bytes — strictly < 500,000 decimal bytes WA validator limit!
+const MAX_ANIMATED_STICKER_BYTES = 950 * 1024; // 972,800 bytes — strictly < 1,000,000 decimal bytes (1 MB) WA limit
 const MAX_PIXEL_DIMENSION = 4_096;
-const MAX_STICKER_DURATION_SEC = 8;
-export const MAX_SOUND_DURATION_SEC = 10;
+export const MAX_STICKER_DURATION_SEC = 180;
+export const MAX_SOUND_DURATION_SEC = 30;
+export const HARD_MAX_EXPLICIT_STICKER_SEC = 180;
+export const HARD_MAX_EXPLICIT_FPS = 120;
 /**
  * Kompensasi pre-lead audio (85 ms) khusus saat mengekstrak Sound Sticker dari video bersuara.
  * Di WhatsApp, kanvas WebP mulai bergerak instan di UI thread (0 ms) sedangkan OpusPlayer + Android
@@ -204,6 +206,76 @@ const CROP_MODE_KEYWORDS: Readonly<Record<string, StickerCropMode>> = {
   utuh: "full",
   nobg: "full",
 };
+
+export interface StickerMediaOverrides {
+  readonly maxDurationSec?: number;
+  readonly maxBytes?: number;
+  readonly maxFps?: number;
+  readonly cleanedRawArgs: string;
+}
+
+export function extractStickerMediaOverrides(
+  rawArgs: string,
+  limits: {
+    readonly maxAllowedBytes: number;
+    readonly maxAllowedFps: number;
+    readonly hardMaxSec?: number;
+  },
+): StickerMediaOverrides {
+  const hardMaxSec = limits.hardMaxSec ?? HARD_MAX_EXPLICIT_STICKER_SEC;
+  const tokens = rawArgs.trim().split(/\s+/).filter(Boolean);
+  let maxDurationSec: number | undefined;
+  let maxBytes: number | undefined;
+  let maxFps: number | undefined;
+  const kept: string[] = [];
+
+  for (const token of tokens) {
+    const secMatch = /^(\d{1,3})s$/i.exec(token);
+    if (secMatch && maxDurationSec === undefined) {
+      const sec = Number(secMatch[1]);
+      if (Number.isFinite(sec) && sec >= 1) {
+        maxDurationSec = Math.min(hardMaxSec, sec);
+        continue;
+      }
+    }
+
+    const kbMatch = /^(\d{3,4})kb$/i.exec(token);
+    if (kbMatch && maxBytes === undefined) {
+      const kb = Number(kbMatch[1]);
+      if (Number.isFinite(kb) && kb >= 100) {
+        maxBytes = Math.min(limits.maxAllowedBytes, kb * 1024);
+        continue;
+      }
+    }
+
+    const mbMatch = /^(\d+(?:\.\d+)?)mb$/i.exec(token);
+    if (mbMatch && maxBytes === undefined) {
+      const mb = Number(mbMatch[1]);
+      if (Number.isFinite(mb) && mb >= 0.1) {
+        maxBytes = Math.min(limits.maxAllowedBytes, Math.round(mb * 1024 * 1024));
+        continue;
+      }
+    }
+
+    const fpsMatch = /^(\d{1,3})fps$/i.exec(token);
+    if (fpsMatch && maxFps === undefined) {
+      const fps = Number(fpsMatch[1]);
+      if (Number.isFinite(fps) && fps >= 1) {
+        maxFps = Math.min(limits.maxAllowedFps, fps);
+        continue;
+      }
+    }
+
+    kept.push(token);
+  }
+
+  return {
+    ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+    ...(maxFps !== undefined ? { maxFps } : {}),
+    cleanedRawArgs: kept.join(" "),
+  };
+}
 
 export function parseStickerCommandOptions(
   rawArgs: string,
@@ -409,6 +481,30 @@ export class StickerService {
     };
   }
 
+  public get maxSoundDurationSec(): number {
+    const configured = this.env.soundStickerMaxSec;
+    if (typeof configured === "number" && Number.isFinite(configured) && configured >= 1) {
+      return Math.min(MAX_SOUND_DURATION_SEC, Math.floor(configured));
+    }
+    return MAX_SOUND_DURATION_SEC;
+  }
+
+  public get maxSoundStickerBytes(): number {
+    const configuredKb = this.env.soundStickerMaxKb;
+    if (typeof configuredKb === "number" && Number.isFinite(configuredKb) && configuredKb >= 100) {
+      return Math.min(1000, Math.floor(configuredKb)) * 1024;
+    }
+    return MAX_ANIMATED_STICKER_BYTES;
+  }
+
+  public get maxSoundFps(): number {
+    const configuredFps = this.env.soundStickerMaxFps;
+    if (typeof configuredFps === "number" && Number.isFinite(configuredFps) && configuredFps >= 1) {
+      return Math.min(HARD_MAX_EXPLICIT_FPS, Math.floor(configuredFps));
+    }
+    return 24;
+  }
+
   public async hasAudioStream(filePath: string): Promise<boolean> {
     try {
       const probe = await probeMediaFile(filePath);
@@ -478,36 +574,73 @@ export class StickerService {
     maxSeconds: number = MAX_STICKER_DURATION_SEC,
     cropMode: StickerCropMode = "center",
     soundVideo?: MediaProbeSummary,
+    maxBytesOverride?: number,
+    maxFpsOverride?: number,
   ): Promise<number> {
-    // Kurangi detail sebelum FPS agar gerakan tetap halus tanpa memotong durasi audio.
-    const profiles = soundVideo
-      ? [
-          { fps: 24, q: 42, dur: maxSeconds, detail: 448 },
-          { fps: 24, q: 28, dur: maxSeconds, detail: 320 },
-          { fps: 24, q: 16, dur: maxSeconds, detail: 224 },
-          { fps: 20, q: 10, dur: maxSeconds, detail: 160 },
-          { fps: 15, q: 8, dur: maxSeconds, detail: 128 },
-          { fps: 12, q: 5, dur: maxSeconds, detail: 128 },
-          { fps: 8, q: 4, dur: maxSeconds, detail: 128 },
-        ]
-      : maxSeconds > 7
-        ? [
-            { fps: 15, q: 38, dur: maxSeconds, detail: 448 },
-            { fps: 12, q: 32, dur: maxSeconds, detail: 384 },
-            { fps: 12, q: 24, dur: maxSeconds, detail: 320 },
-            { fps: 10, q: 18, dur: maxSeconds, detail: 272 },
-            { fps: 8, q: 14, dur: maxSeconds, detail: 224 },
-            { fps: 6, q: 10, dur: maxSeconds, detail: 176 },
-            { fps: 5, q: 6, dur: maxSeconds, detail: 144 },
-          ]
-        : [
-            { fps: 15, q: 48, dur: maxSeconds, detail: 512 },
-            { fps: 15, q: 36, dur: maxSeconds, detail: 416 },
-            { fps: 12, q: 28, dur: maxSeconds, detail: 352 },
-            { fps: 10, q: 20, dur: maxSeconds, detail: 288 },
-            { fps: 8, q: 14, dur: maxSeconds, detail: 224 },
-            { fps: 6, q: 8, dur: maxSeconds, detail: 160 },
-          ];
+    const effectiveMaxBytes = Math.max(
+      100 * 1024,
+      maxBytesOverride ?? this.maxSoundStickerBytes,
+    );
+    const hasExplicitFps = maxFpsOverride !== undefined;
+    const rawTargetFps = Math.min(
+      HARD_MAX_EXPLICIT_FPS,
+      Math.max(1, maxFpsOverride ?? this.maxSoundFps),
+    );
+    // Untuk video sangat panjang tanpa FPS eksplisit, mulai dari FPS yang realistis agar tidak buang CPU di server 2 vCPU
+    const effectiveMaxFps = hasExplicitFps
+      ? rawTargetFps
+      : maxSeconds > 90
+        ? Math.min(rawTargetFps, 6)
+        : maxSeconds > 45
+          ? Math.min(rawTargetFps, 12)
+          : rawTargetFps;
+
+    // Kurangi detail & FPS secara bertahap agar ukuran selalu < batas (950 KB) TANPA memotong durasi video/audio.
+    const baseLadder: ReadonlyArray<{ readonly fps: number; readonly q: number; readonly detail: number }> = [
+      { fps: 60, q: 44, detail: 448 },
+      { fps: 60, q: 28, detail: 320 },
+      { fps: 30, q: 46, detail: 448 },
+      { fps: 30, q: 30, detail: 320 },
+      { fps: 30, q: 18, detail: 224 },
+      { fps: 24, q: 42, detail: 448 },
+      { fps: 24, q: 28, detail: 320 },
+      { fps: 24, q: 16, detail: 224 },
+      { fps: 20, q: 14, detail: 192 },
+      { fps: 15, q: 12, detail: 160 },
+      { fps: 12, q: 10, detail: 144 },
+      { fps: 10, q: 10, detail: 144 },
+      { fps: 8, q: 6, detail: 128 },
+      { fps: 6, q: 4, detail: 128 },
+      { fps: 4, q: 4, detail: 112 },
+      { fps: 3, q: 4, detail: 96 },
+      { fps: 2, q: 4, detail: 96 },
+      { fps: 1, q: 4, detail: 96 },
+    ];
+
+    const profiles: Array<{ readonly fps: number; readonly q: number; readonly dur: number; readonly detail: number }> = [];
+    const seen = new Set<string>();
+    const pushProfile = (fps: number, q: number, detail: number): void => {
+      const clampedFps = Math.max(1, Math.min(effectiveMaxFps, fps));
+      const key = `${clampedFps}:${detail}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      profiles.push({ fps: clampedFps, q, dur: maxSeconds, detail });
+    };
+
+    // Jika user meminta FPS spesifik (mis. 90fps, 60fps, atau 10fps), mulai langsung dari FPS tersebut dulu
+    if (hasExplicitFps && effectiveMaxFps > 60) {
+      pushProfile(effectiveMaxFps, 40, 384);
+      pushProfile(effectiveMaxFps, 24, 256);
+    } else if (effectiveMaxFps < 24) {
+      pushProfile(effectiveMaxFps, 40, 384);
+      pushProfile(effectiveMaxFps, 26, 256);
+      pushProfile(effectiveMaxFps, 14, 160);
+    }
+    for (const r of baseLadder) {
+      pushProfile(r.fps, r.q, r.detail);
+    }
+
+    const encodeTimeoutMs = maxSeconds > 20 ? 120_000 : 60_000;
     const rawWebpPath = `${outPath}.anim.webp`;
 
     try {
@@ -547,7 +680,7 @@ export class StickerService {
             "-an",
             rawWebpPath,
           ],
-          60_000,
+          encodeTimeoutMs,
         );
 
         if (res.code !== 0 || !fs.existsSync(rawWebpPath)) {
@@ -556,13 +689,24 @@ export class StickerService {
 
         const withExif = injectWebpExif(fs.readFileSync(rawWebpPath), meta);
         fs.writeFileSync(outPath, withExif);
-        if (withExif.length <= MAX_ANIMATED_STICKER_BYTES || i === profiles.length - 1) {
+        if (withExif.length <= effectiveMaxBytes || i === profiles.length - 1) {
+          this.logger.info(
+            {
+              webpKB: Number((withExif.length / 1024).toFixed(1)),
+              maxKB: Number((effectiveMaxBytes / 1024).toFixed(1)),
+              fps: Math.min(p.fps, sourceFps),
+              detail: p.detail,
+              q: p.q,
+              durSec: p.dur,
+            },
+            "Animated WebP sticker encoded",
+          );
           return withExif.length;
         }
 
         // Lompati hanya 1-2 tingkat bila ukuran masih sangat jauh (> 2.3x batas, mis. video noise ekstrem),
-        // sehingga video normal tetap mendapatkan 12-15 FPS yang mulus.
-        if (withExif.length > MAX_ANIMATED_STICKER_BYTES * 2.3 && i + 2 < profiles.length) {
+        // sehingga video normal tetap mendapatkan FPS yang mulus.
+        if (withExif.length > effectiveMaxBytes * 2.3 && i + 2 < profiles.length) {
           i += 1;
         }
       }
@@ -575,7 +719,7 @@ export class StickerService {
   private async transcodeAudioToOpus(
     inputPath: string,
     outPath: string,
-    maxSeconds: number = MAX_SOUND_DURATION_SEC,
+    maxSeconds: number = this.maxSoundDurationSec,
     audioLeadMs: number = 0,
   ): Promise<{
     readonly audioSeconds: number;
@@ -584,8 +728,9 @@ export class StickerService {
   }> {
     const maxAudioBytes = 950_000;
     const bitrates = ["32k", "24k", "16k"] as const;
+    const upperLimitSec = Math.max(HARD_MAX_EXPLICIT_STICKER_SEC, this.maxSoundDurationSec);
     const safeCapSec = Number(
-      Math.min(MAX_SOUND_DURATION_SEC, Math.max(0.5, maxSeconds)).toFixed(3),
+      Math.min(upperLimitSec, Math.max(0.5, maxSeconds)).toFixed(3),
     );
     // Aktifkan pre-lead hanya bila klip >= 1.2 detik agar klip super pendek tidak terpotong
     const effectiveLeadSec =
@@ -654,15 +799,14 @@ export class StickerService {
         const soundSha256 = crypto.createHash("sha256").update(oggBuffer).digest("base64");
         const probe = await probeMediaFile(outPath).catch(() => null);
         const measuredSec =
-          probe && probe.durationSec > 0 ? Math.min(MAX_SOUND_DURATION_SEC, probe.durationSec) : safeCapSec;
+          probe && probe.durationSec > 0 ? Math.min(upperLimitSec, probe.durationSec) : safeCapSec;
         const audioDurationMs = Math.max(
           500,
-          Math.min(MAX_SOUND_DURATION_SEC * 1000, Math.round(measuredSec * 1000)),
+          Math.min(upperLimitSec * 1000, Math.round(measuredSec * 1000)),
         );
-        // Batas maksimal durasi Sound Sticker: 1..10 detik (<= 10.000 ms)
         const audioSeconds = Math.max(
           1,
-          Math.min(MAX_SOUND_DURATION_SEC, Math.round(measuredSec)),
+          Math.min(upperLimitSec, Math.round(measuredSec)),
         );
         return { audioSeconds, audioDurationMs, soundSha256 };
       }
@@ -679,9 +823,24 @@ export class StickerService {
     readonly forceAnimated?: boolean;
     readonly packMeta?: StickerExifMetadata;
     readonly cropMode?: StickerCropMode;
+    readonly maxDurationSec?: number;
+    readonly maxBytes?: number;
+    readonly maxFps?: number;
   }): Promise<GeneratedStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
     const cropMode = params.cropMode ?? "full";
+    const effectiveMaxSec = Math.min(
+      MAX_STICKER_DURATION_SEC,
+      Math.max(1, params.maxDurationSec ?? MAX_STICKER_DURATION_SEC),
+    );
+    const effectiveMaxBytes = Math.min(
+      this.maxSoundStickerBytes,
+      Math.max(100 * 1024, params.maxBytes ?? this.maxSoundStickerBytes),
+    );
+    const effectiveMaxFps =
+      params.maxFps !== undefined
+        ? Math.min(HARD_MAX_EXPLICIT_FPS, Math.max(1, params.maxFps))
+        : undefined;
     const token = crypto.randomBytes(6).toString("hex");
     const outPath = path.join(this.tmpRoot, `stk_${token}.webp`);
     const startedAt = Date.now();
@@ -695,10 +854,19 @@ export class StickerService {
 
         const isAnimated = Boolean(params.forceAnimated) || probe.durationSec > 0.15;
         const clipSec = isAnimated
-          ? Number(Math.min(MAX_STICKER_DURATION_SEC, Math.max(0.5, probe.durationSec || 5)).toFixed(2))
-          : MAX_STICKER_DURATION_SEC;
+          ? Number(Math.min(effectiveMaxSec, Math.max(0.5, probe.durationSec || 5)).toFixed(2))
+          : effectiveMaxSec;
         const sizeBytes = isAnimated
-          ? await this.renderAnimatedWebpWithExif(params.inputPath, outPath, meta, clipSec, cropMode)
+          ? await this.renderAnimatedWebpWithExif(
+              params.inputPath,
+              outPath,
+              meta,
+              clipSec,
+              cropMode,
+              probe,
+              effectiveMaxBytes,
+              effectiveMaxFps,
+            )
           : await this.renderStaticWebpWithExif(params.inputPath, outPath, meta, cropMode);
 
         return {
@@ -1245,9 +1413,24 @@ export class StickerService {
     readonly videoPath: string;
     readonly packMeta?: StickerExifMetadata;
     readonly cropMode?: StickerCropMode;
+    readonly maxDurationSec?: number;
+    readonly maxBytes?: number;
+    readonly maxFps?: number;
   }): Promise<GeneratedSoundStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
     const cropMode = params.cropMode ?? "center";
+    const effectiveMaxSec = Math.min(
+      this.maxSoundDurationSec,
+      Math.max(1, params.maxDurationSec ?? this.maxSoundDurationSec),
+    );
+    const effectiveMaxBytes = Math.min(
+      this.maxSoundStickerBytes,
+      Math.max(100 * 1024, params.maxBytes ?? this.maxSoundStickerBytes),
+    );
+    const effectiveMaxFps =
+      params.maxFps !== undefined
+        ? Math.min(HARD_MAX_EXPLICIT_FPS, Math.max(1, params.maxFps))
+        : undefined;
     const token = crypto.randomBytes(6).toString("hex");
     const stickerPath = path.join(this.tmpRoot, `ss_vid_${token}.webp`);
     const audioPath = path.join(this.tmpRoot, `ss_aud_${token}.ogg`);
@@ -1270,9 +1453,18 @@ export class StickerService {
             ? Math.min(probe.videoDurationSec, probe.audioDurationSec)
             : probe.durationSec;
         const rawDur = overlapDur > 0 ? overlapDur : 5;
-        const clipSec = Number(Math.min(MAX_SOUND_DURATION_SEC, Math.max(0.8, rawDur)).toFixed(3));
+        const clipSec = Number(Math.min(effectiveMaxSec, Math.max(0.8, rawDur)).toFixed(3));
         const [, opus] = await Promise.all([
-          this.renderAnimatedWebpWithExif(params.videoPath, stickerPath, meta, clipSec, cropMode, probe),
+          this.renderAnimatedWebpWithExif(
+            params.videoPath,
+            stickerPath,
+            meta,
+            clipSec,
+            cropMode,
+            probe,
+            effectiveMaxBytes,
+            effectiveMaxFps,
+          ),
           this.transcodeAudioToOpus(
             params.videoPath,
             audioPath,
@@ -1344,9 +1536,24 @@ export class StickerService {
     readonly audioInputPath: string;
     readonly packMeta?: StickerExifMetadata;
     readonly cropMode?: StickerCropMode;
+    readonly maxDurationSec?: number;
+    readonly maxBytes?: number;
+    readonly maxFps?: number;
   }): Promise<GeneratedSoundStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
     const cropMode = params.cropMode ?? "center";
+    const effectiveMaxSec = Math.min(
+      this.maxSoundDurationSec,
+      Math.max(1, params.maxDurationSec ?? this.maxSoundDurationSec),
+    );
+    const effectiveMaxBytes = Math.min(
+      this.maxSoundStickerBytes,
+      Math.max(100 * 1024, params.maxBytes ?? this.maxSoundStickerBytes),
+    );
+    const effectiveMaxFps =
+      params.maxFps !== undefined
+        ? Math.min(HARD_MAX_EXPLICIT_FPS, Math.max(1, params.maxFps))
+        : undefined;
     const token = crypto.randomBytes(6).toString("hex");
     const stickerPath = path.join(this.tmpRoot, `ss_pair_${token}.webp`);
     const audioPath = path.join(this.tmpRoot, `ss_pair_${token}.ogg`);
@@ -1364,9 +1571,11 @@ export class StickerService {
               params.visualPath,
               stickerPath,
               meta,
-              MAX_SOUND_DURATION_SEC,
+              effectiveMaxSec,
               cropMode,
               probe,
+              effectiveMaxBytes,
+              effectiveMaxFps,
             );
           } else {
             await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta, cropMode);
@@ -1375,7 +1584,7 @@ export class StickerService {
 
         const [, opus] = await Promise.all([
           renderVisualTask(),
-          this.transcodeAudioToOpus(params.audioInputPath, audioPath),
+          this.transcodeAudioToOpus(params.audioInputPath, audioPath, effectiveMaxSec),
         ]);
 
         const soundMeta: StickerExifMetadata = {

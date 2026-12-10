@@ -1,5 +1,8 @@
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import {
+  extractStickerMediaOverrides,
+  HARD_MAX_EXPLICIT_FPS,
+  MAX_STICKER_DURATION_SEC,
   parseStickerCommandOptions,
   type StickerService,
 } from "../../services/media/sticker-service.js";
@@ -33,7 +36,7 @@ export function createStickerCommand(
     category: "media",
     description:
       "Ubah foto, GIF, atau video menjadi stiker WhatsApp utuh tanpa crop (tambahkan 'crop', 'atas', atau 'bawah' jika ingin di-crop 1:1).",
-    usage: "s [crop|atas|bawah|full] [Nama Pack | Author]",
+    usage: "s [crop|atas|bawah|full] [50s] [10fps] [Nama Pack | Author]",
     permission: "whitelist",
     cooldownMs: 2_500,
     async run(ctx, _args, rawArgs) {
@@ -60,8 +63,16 @@ export function createStickerCommand(
       const downloaded = await ctx.downloadMedia(target, 25 * 1024 * 1024);
 
       try {
-        const { cropMode, packMeta } = parseStickerCommandOptions(
+        const { maxDurationSec, maxBytes, maxFps, cleanedRawArgs } = extractStickerMediaOverrides(
           rawArgs,
+          {
+            maxAllowedBytes: stickerService.maxSoundStickerBytes,
+            maxAllowedFps: HARD_MAX_EXPLICIT_FPS,
+            hardMaxSec: MAX_STICKER_DURATION_SEC,
+          },
+        );
+        const { cropMode, packMeta } = parseStickerCommandOptions(
+          cleanedRawArgs,
           stickerService.defaultPackMeta,
           "full",
         );
@@ -76,6 +87,9 @@ export function createStickerCommand(
           forceAnimated,
           packMeta,
           cropMode,
+          ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
+          ...(maxBytes !== undefined ? { maxBytes } : {}),
+          ...(maxFps !== undefined ? { maxFps } : {}),
         });
 
         try {

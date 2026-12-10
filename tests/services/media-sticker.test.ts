@@ -458,7 +458,7 @@ describe("WhatsApp Beta Sound Sticker Protobuf Wire Format", () => {
   }, 30_000);
 
   it("routes .toimg on animated stickers to GIF, Sound Stickers to lightweight MP4 video, and .toimg mp3 to MP3", async () => {
-    expect(MAX_SOUND_DURATION_SEC).toBe(10);
+    expect(MAX_SOUND_DURATION_SEC).toBe(30);
     const sentMedia: OutboundMediaPayload[] = [];
     const fakeStickerService = {
       async convertStickerMedia(params: {
@@ -1049,15 +1049,15 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
           const opusMs = Math.round(opusProbe.durationSec * 1000);
 
           expect(isAnimatedWebp(webpBytes)).toBe(true);
-          // Strictly under WhatsApp Android's 500,000 decimal byte limit even on heavy particle noise!
-          expect(webpBytes.length).toBeLessThan(500_000);
+          // Strictly under WhatsApp's 1 MB (950 KiB safe cap) animated WebP limit even on heavy particle noise!
+          expect(webpBytes.length).toBeLessThan(950 * 1024);
           expect(anim.canvasWidth).toBe(512);
           expect(anim.canvasHeight).toBe(512);
-          // Must preserve full 10s clip duration (never cut to 6s!) and lock ANMF loop to <= 10,000 ms!
+          // Must preserve full 10s clip duration and lock ANMF loop to exact Ogg Opus duration!
           expect(anim.frames.length).toBeGreaterThanOrEqual(120);
           expect(totalAnmfMs).toBeGreaterThanOrEqual(9_800);
-          expect(totalAnmfMs).toBeLessThanOrEqual(10_000);
-          expect(Math.abs(totalAnmfMs - Math.min(10_000, opusMs))).toBeLessThanOrEqual(5);
+          expect(totalAnmfMs).toBeLessThanOrEqual(10_100);
+          expect(Math.abs(totalAnmfMs - opusMs)).toBeLessThanOrEqual(5);
           expect(built.audioSeconds).toBe(10);
           expect(SOUND_STICKER_VIDEO_AUDIO_LEAD_MS).toBe(85);
           expect(exifMeta?.["sound-sha256"]).toBe(expectedSha);
@@ -1358,4 +1358,154 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       db.close();
     }
   });
+
+  it("supports configurable SOUND_STICKER_MAX_SEC (>10s) for both static+audio (Stage 1) and video+audio (Stage 2)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-ss-long-"));
+    try {
+      const env = parseEnv({
+        OWNER_NUMBERS: "6281234567890",
+        DB_PATH: path.join(tmpDir, "bot.db"),
+        SOUND_STICKER_MAX_SEC: "30",
+      });
+      expect(env.soundStickerMaxSec).toBe(30);
+
+      const service = new StickerService(env, createLogger("silent"));
+      const actorId = "6281234567890@s.whatsapp.net";
+
+      // Stage 1 fixture: static PNG + 16s Ogg audio
+      const pngPath = path.join(tmpDir, "static.png");
+      const audioPath = path.join(tmpDir, "tone16s.ogg");
+      execFileSync(
+        "ffmpeg",
+        ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=royalblue:s=512x512:d=1", "-frames:v", "1", pngPath],
+        { timeout: 10_000 },
+      );
+      execFileSync(
+        "ffmpeg",
+        ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=16", "-c:a", "libopus", audioPath],
+        { timeout: 10_000 },
+      );
+
+      const stage1 = await service.createSoundStickerFromPair({
+        actorId,
+        visualPath: pngPath,
+        visualKind: "image",
+        audioInputPath: audioPath,
+        maxDurationSec: 15,
+      });
+      try {
+        expect(stage1.audioSeconds).toBe(15);
+        expect(fs.statSync(stage1.stickerFilePath).size).toBeLessThan(950 * 1024);
+      } finally {
+        stage1.cleanup();
+      }
+
+      // Stage 2 fixture: 16s video + audio
+      const videoPath = path.join(tmpDir, "clip16s.mp4");
+      execFileSync(
+        "ffmpeg",
+        [
+          "-loglevel",
+          "error",
+          "-y",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=darkseagreen:s=320x320:r=15:d=16",
+          "-f",
+          "lavfi",
+          "-i",
+          "sine=frequency=520:duration=16",
+          "-c:v",
+          "libx264",
+          "-pix_fmt",
+          "yuv420p",
+          "-c:a",
+          "aac",
+          "-shortest",
+          videoPath,
+        ],
+        { timeout: 20_000 },
+      );
+
+      const stage2 = await service.createSoundStickerFromVideo({
+        actorId,
+        videoPath,
+        cropMode: "full",
+        maxDurationSec: 15,
+      });
+      try {
+        expect(stage2.audioSeconds).toBe(15);
+        expect(fs.statSync(stage2.stickerFilePath).size).toBeLessThan(950 * 1024);
+      } finally {
+        stage2.cleanup();
+      }
+
+      // Stage 3: Sound Sticker hard-caps explicit >30s (e.g. 50s 60fps) to 30s,
+      // while silent .s allows >30s (e.g. 45s 90fps) and stays < 950 KiB!
+      const video48sPath = path.join(tmpDir, "clip48s.mp4");
+      execFileSync(
+        "ffmpeg",
+        [
+          "-loglevel",
+          "error",
+          "-y",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=steelblue:s=240x240:r=10:d=48",
+          "-f",
+          "lavfi",
+          "-i",
+          "sine=frequency=440:duration=48",
+          "-c:v",
+          "libx264",
+          "-preset",
+          "ultrafast",
+          "-pix_fmt",
+          "yuv420p",
+          "-c:a",
+          "aac",
+          "-shortest",
+          video48sPath,
+        ],
+        { timeout: 25_000 },
+      );
+
+      const soundCapped = await service.createSoundStickerFromVideo({
+        actorId,
+        videoPath: video48sPath,
+        cropMode: "full",
+        maxDurationSec: 50,
+        maxFps: 60,
+      });
+      try {
+        expect(soundCapped.audioSeconds).toBe(30);
+        expect(fs.statSync(soundCapped.stickerFilePath).size).toBeLessThan(950 * 1024);
+      } finally {
+        soundCapped.cleanup();
+      }
+
+      const silentLong = await service.createSticker({
+        actorId,
+        inputPath: video48sPath,
+        forceAnimated: true,
+        cropMode: "full",
+        maxDurationSec: 45,
+        maxFps: 90,
+      });
+      try {
+        expect(silentLong.isAnimated).toBe(true);
+        expect(silentLong.sizeBytes).toBeLessThan(950 * 1024);
+        const anim = extractAnimatedWebpFrames(fs.readFileSync(silentLong.filePath), 600);
+        const totalMs = anim.frames.reduce((acc, f) => acc + f.durationMs, 0);
+        expect(totalMs).toBeGreaterThanOrEqual(44_000);
+        expect(totalMs).toBeLessThanOrEqual(46_000);
+      } finally {
+        silentLong.cleanup();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

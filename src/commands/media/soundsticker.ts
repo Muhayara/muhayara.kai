@@ -2,6 +2,8 @@ import fs from "node:fs";
 import { LRUCache } from "lru-cache";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import {
+  extractStickerMediaOverrides,
+  HARD_MAX_EXPLICIT_FPS,
   parseStickerCommandOptions,
   type StickerCropMode,
   type StickerService,
@@ -11,6 +13,9 @@ export interface PendingSoundDraft {
   readonly storedKind: "visual" | "audio";
   readonly visualKind?: "sticker" | "image" | "video";
   readonly cropMode?: StickerCropMode;
+  readonly maxDurationSec?: number;
+  readonly maxBytes?: number;
+  readonly maxFps?: number;
   readonly filePath: string;
   consumed?: boolean;
 }
@@ -112,8 +117,16 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
       const direct = ctx.media ?? null;
       const quoted = ctx.quoted?.media ?? null;
-      const { cropMode, packMeta } = parseStickerCommandOptions(
+      const { maxDurationSec, maxBytes, maxFps, cleanedRawArgs } = extractStickerMediaOverrides(
         rawArgs,
+        {
+          maxAllowedBytes: stickerService.maxSoundStickerBytes,
+          maxAllowedFps: HARD_MAX_EXPLICIT_FPS,
+          hardMaxSec: stickerService.maxSoundDurationSec,
+        },
+      );
+      const { cropMode, packMeta } = parseStickerCommandOptions(
+        cleanedRawArgs,
         stickerService.defaultPackMeta,
         defaultCropMode,
       );
@@ -141,6 +154,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             audioInputPath: dlAud.filePath,
             packMeta,
             cropMode,
+            ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
+            ...(maxBytes !== undefined ? { maxBytes } : {}),
+            ...(maxFps !== undefined ? { maxFps } : {}),
           });
           try {
             await ctx.sendSoundSticker({
@@ -184,7 +200,10 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           try {
             dlAud = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
             const effectiveCrop =
-              rawArgs.trim().length > 0 ? cropMode : (existingDraft.cropMode ?? defaultCropMode);
+              cleanedRawArgs.trim().length > 0 ? cropMode : (existingDraft.cropMode ?? defaultCropMode);
+            const effectiveDuration = maxDurationSec ?? existingDraft.maxDurationSec;
+            const effectiveBytes = maxBytes ?? existingDraft.maxBytes;
+            const effectiveFps = maxFps ?? existingDraft.maxFps;
             const built = await stickerService.createSoundStickerFromPair({
               actorId: ctx.senderId,
               visualPath: existingDraft.filePath,
@@ -192,6 +211,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               audioInputPath: dlAud.filePath,
               packMeta,
               cropMode: effectiveCrop,
+              ...(effectiveDuration !== undefined ? { maxDurationSec: effectiveDuration } : {}),
+              ...(effectiveBytes !== undefined ? { maxBytes: effectiveBytes } : {}),
+              ...(effectiveFps !== undefined ? { maxFps: effectiveFps } : {}),
             });
             try {
               await ctx.sendSoundSticker({
@@ -230,6 +252,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
           try {
             dlVis = await ctx.downloadMedia(pickedMedia, 25 * 1024 * 1024);
+            const effectiveDuration = maxDurationSec ?? existingDraft.maxDurationSec;
+            const effectiveBytes = maxBytes ?? existingDraft.maxBytes;
+            const effectiveFps = maxFps ?? existingDraft.maxFps;
             const built = await stickerService.createSoundStickerFromPair({
               actorId: ctx.senderId,
               visualPath: dlVis.filePath,
@@ -237,6 +262,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               audioInputPath: existingDraft.filePath,
               packMeta,
               cropMode,
+              ...(effectiveDuration !== undefined ? { maxDurationSec: effectiveDuration } : {}),
+              ...(effectiveBytes !== undefined ? { maxBytes: effectiveBytes } : {}),
+              ...(effectiveFps !== undefined ? { maxFps: effectiveFps } : {}),
             });
             try {
               await ctx.sendSoundSticker({
@@ -285,6 +313,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             storedKind: "visual",
             visualKind: "video",
             cropMode,
+            ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
+            ...(maxBytes !== undefined ? { maxBytes } : {}),
+            ...(maxFps !== undefined ? { maxFps } : {}),
             filePath: dlVid.filePath,
           });
 
@@ -305,6 +336,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             videoPath: dlVid.filePath,
             packMeta,
             cropMode,
+            ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
+            ...(maxBytes !== undefined ? { maxBytes } : {}),
+            ...(maxFps !== undefined ? { maxFps } : {}),
           });
           try {
             await ctx.sendSoundSticker({
@@ -334,6 +368,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           storedKind: "visual",
           visualKind: toVisualKind(pickedMedia),
           cropMode,
+          ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
+          ...(maxBytes !== undefined ? { maxBytes } : {}),
+          ...(maxFps !== undefined ? { maxFps } : {}),
           filePath: dlVis.filePath,
         });
 
@@ -352,6 +389,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
         draftByUser.set(ctx.senderId, {
           storedKind: "audio",
+          ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
+          ...(maxBytes !== undefined ? { maxBytes } : {}),
+          ...(maxFps !== undefined ? { maxFps } : {}),
           filePath: dlAud.filePath,
         });
 
