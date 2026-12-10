@@ -84,23 +84,27 @@ export async function analyzeYoutubeVideo(params: {
   let rawJson = "";
   let lastErr = "";
 
-  for (const useFallback of [false, true]) {
-    const args = ["--no-playlist", "--dump-single-json", "--skip-download", ...cookieArgs];
-    if (useFallback) {
-      args.push("--extractor-args", FALLBACK_PLAYER_CLIENTS);
-    }
-    args.push("--", params.url);
+  for (const phaseCookies of cookieArgs.length ? [[], cookieArgs] : [[]]) {
+    for (const useFallback of [false, true]) {
+      const args = ["--ignore-config", "--no-playlist", "--dump-single-json", "--skip-download", ...phaseCookies];
+      if (useFallback) {
+        args.push("--extractor-args", FALLBACK_PLAYER_CLIENTS);
+      }
+      args.push("--", params.url);
 
-    const res = await runYtDlp(args, 45_000);
-    if (res.code === 0 && res.stdout.trim().startsWith("{")) {
-      rawJson = res.stdout;
+      const res = await runYtDlp(args, 45_000);
+      if (res.code === 0 && res.stdout.trim().startsWith("{")) {
+        rawJson = res.stdout;
+        break;
+      }
+      lastErr = res.stderr || "extract failed";
+      if (!useFallback && lastErr.includes("403")) {
+        continue;
+      }
       break;
     }
-    lastErr = res.stderr || "extract failed";
-    if (!useFallback && lastErr.includes("403")) {
-      continue;
-    }
-    break;
+
+    if (rawJson) break;
   }
 
   if (!rawJson) {
@@ -195,104 +199,111 @@ export async function downloadYoutubeMedia(params: {
   const isAudio = params.quality === "audio";
   let lastErr = "";
 
-  for (const useFallback of [false, true]) {
-    // Bersihkan sisa percobaan sebelumnya di jobDir
-    for (const existing of fs.readdirSync(params.jobDir)) {
-      fs.rmSync(path.join(params.jobDir, existing), { recursive: true, force: true });
-    }
-
-    const outTpl = path.join(params.jobDir, "%(title).60B_%(id)s.%(ext)s");
-    const args: string[] = [
-      "--no-playlist",
-      "--restrict-filenames",
-      "--max-filesize",
-      String(params.maxWhatsappBytes),
-      "--match-filter",
-      `!is_live & duration <= ${MAX_DURATION_SEC}`,
-      ...cookieArgs,
-      "-o",
-      outTpl,
-    ];
-
-    if (useFallback) {
-      args.push("--extractor-args", FALLBACK_PLAYER_CLIENTS);
-    }
-
-    if (isAudio) {
-      if (hasFfmpeg) {
-        args.push(
-          "-f",
-          "ba/b",
-          "-x",
-          "--audio-format",
-          "mp3",
-          "--audio-quality",
-          `${MP3_KBPS}K`,
-          "--embed-metadata",
-        );
-      } else {
-        args.push("-f", "ba[ext=m4a]/ba");
+  async function tryYtDlp(phaseCookies: readonly string[]): Promise<{ files: DownloadedMediaFile[]; errors: string[] } | null> {
+    for (const useFallback of [false, true]) {
+      // Bersihkan sisa percobaan sebelumnya di jobDir
+      for (const existing of fs.readdirSync(params.jobDir)) {
+        fs.rmSync(path.join(params.jobDir, existing), { recursive: true, force: true });
       }
-    } else {
-      args.push("-S", `res:${params.quality},vcodec:h264,acodec:aac,ext:mp4:m4a`);
-      if (useFallback || !hasFfmpeg) {
-        args.push("-f", "b");
-      } else {
-        args.push("-f", "bv*+ba/b", "--merge-output-format", "mp4");
+
+      const outTpl = path.join(params.jobDir, "%(title).60B_%(id)s.%(ext)s");
+      const args: string[] = [
+        "--ignore-config",
+        "--no-playlist",
+        "--restrict-filenames",
+        "--max-filesize",
+        String(params.maxWhatsappBytes),
+        "--match-filter",
+        `!is_live & duration <= ${MAX_DURATION_SEC}`,
+        ...phaseCookies,
+        "-o",
+        outTpl,
+      ];
+
+      if (useFallback) {
+        args.push("--extractor-args", FALLBACK_PLAYER_CLIENTS);
       }
-    }
 
-    args.push("--", params.url);
+      if (isAudio) {
+        if (hasFfmpeg) {
+          args.push(
+            "-f",
+            "ba/b",
+            "-x",
+            "--audio-format",
+            "mp3",
+            "--audio-quality",
+            `${MP3_KBPS}K`,
+            "--embed-metadata",
+          );
+        } else {
+          args.push("-f", "ba[ext=m4a]/ba");
+        }
+      } else {
+        args.push("-S", `res:${params.quality},vcodec:h264,acodec:aac,ext:mp4:m4a`);
+        if (useFallback || !hasFfmpeg) {
+          args.push("-f", "b");
+        } else {
+          args.push("-f", "bv*+ba/b", "--merge-output-format", "mp4");
+        }
+      }
 
-    try {
-      const res = await runYtDlp(args, 360_000);
-      const files = listDownloadedFiles(params.jobDir);
-      if (res.code === 0 && files.length > 0) {
-        // Ambil file hasil utama (terbesar jika ada file pendamping)
-        const sortedBySize = [...files].sort(
-          (a, b) => fs.statSync(b).size - fs.statSync(a).size,
-        );
-        const primary = sortedBySize[0];
-        if (!primary) break;
+      args.push("--", params.url);
 
-        const sizeBytes = fs.statSync(primary).size;
-        if (sizeBytes > params.maxWhatsappBytes) {
-          fs.rmSync(primary, { force: true });
-          const limitMb = Math.round(params.maxWhatsappBytes / (1024 * 1024));
+      try {
+        const res = await runYtDlp(args, 360_000);
+        const files = listDownloadedFiles(params.jobDir);
+        if (res.code === 0 && files.length > 0) {
+          // Ambil file hasil utama (terbesar jika ada file pendamping)
+          const sortedBySize = [...files].sort(
+            (a, b) => fs.statSync(b).size - fs.statSync(a).size,
+          );
+          const primary = sortedBySize[0];
+          if (!primary) break;
+
+          const sizeBytes = fs.statSync(primary).size;
+          if (sizeBytes > params.maxWhatsappBytes) {
+            fs.rmSync(primary, { force: true });
+            const limitMb = Math.round(params.maxWhatsappBytes / (1024 * 1024));
+            return {
+              files: [],
+              errors: [
+                `Ukuran file (${(sizeBytes / (1024 * 1024)).toFixed(1)} MB) melebihi batas MAX_MEDIA_MB (${limitMb} MB). Naikkan MAX_MEDIA_MB di .env atau pilih resolusi lebih rendah.`,
+              ],
+            };
+          }
+
+          const cleanDisplayName = path
+            .basename(primary)
+            .replace(/_[A-Za-z0-9_-]{11}(\.\w+)$/, "$1");
           return {
-            files: [],
-            errors: [
-              `Ukuran file (${(sizeBytes / (1024 * 1024)).toFixed(1)} MB) melebihi batas MAX_MEDIA_MB (${limitMb} MB). Naikkan MAX_MEDIA_MB di .env atau pilih resolusi lebih rendah.`,
+            files: [
+              {
+                filePath: primary,
+                kind: isAudio ? "audio" : "video",
+                sizeBytes,
+                fileName: cleanDisplayName,
+              },
             ],
+            errors: [],
           };
         }
 
-        const cleanDisplayName = path
-          .basename(primary)
-          .replace(/_[A-Za-z0-9_-]{11}(\.\w+)$/, "$1");
-        return {
-          files: [
-            {
-              filePath: primary,
-              kind: isAudio ? "audio" : "video",
-              sizeBytes,
-              fileName: cleanDisplayName,
-            },
-          ],
-          errors: [],
-        };
+        lastErr = res.stderr || "yt-dlp gagal";
+        if (!useFallback && (lastErr.includes("403") || lastErr.toLowerCase().includes("unavailable"))) {
+          continue;
+        }
+        break;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+        break;
       }
-
-      lastErr = res.stderr || "yt-dlp gagal";
-      if (!useFallback && (lastErr.includes("403") || lastErr.toLowerCase().includes("unavailable"))) {
-        continue;
-      }
-      break;
-    } catch (err) {
-      lastErr = err instanceof Error ? err.message : String(err);
-      break;
     }
+    return null;
   }
+
+  const publicResult = await tryYtDlp([]);
+  if (publicResult) return publicResult;
 
   // Fallback JereXD Multi-Key Pool bila yt-dlp lokal diblokir 403 / bot-check oleh YouTube
   if (params.jerexdPool?.hasKeys) {
@@ -350,6 +361,11 @@ export async function downloadYoutubeMedia(params: {
     } catch (err) {
       params.logger?.debug({ err: String(err) }, "Fallback JereXD YouTube gagal");
     }
+  }
+
+  if (cookieArgs.length) {
+    const authenticatedResult = await tryYtDlp(cookieArgs);
+    if (authenticatedResult) return authenticatedResult;
   }
 
   return {

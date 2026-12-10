@@ -192,9 +192,10 @@ async function fallbackYtDlpTikTok(params: {
   readonly mode: "auto" | "audio";
   readonly jobDir: string;
   readonly maxBytes: number;
-  readonly cookiesDir: string;
+  readonly cookiePath?: string;
 }): Promise<DownloadedMediaFile[]> {
   const maxMb = Math.max(5, Math.floor(params.maxBytes / (1024 * 1024)));
+  fs.mkdirSync(params.jobDir, { recursive: true });
   const outTemplate = path.join(params.jobDir, "tt_ytdlp_%(autonumber)02d.%(ext)s");
   const args: string[] = [
     "--ignore-config",
@@ -207,9 +208,8 @@ async function fallbackYtDlpTikTok(params: {
     outTemplate,
   ];
 
-  const cookiePath = path.resolve(params.cookiesDir, "tiktok_cookies.txt");
-  if (fs.existsSync(cookiePath) && fs.statSync(cookiePath).size > 0) {
-    args.push("--cookies", cookiePath);
+  if (params.cookiePath) {
+    args.push("--cookies", params.cookiePath);
   }
 
   if (params.mode === "audio") {
@@ -359,28 +359,26 @@ export async function downloadTikTokMedia(params: {
     }
   }
 
-  // 2. Jalur fallback: yt-dlp native extractor (tanpa watermark)
-  try {
-    const fallbackFiles = await fallbackYtDlpTikTok({
-      url: params.url,
-      mode,
-      jobDir: params.jobDir,
-      maxBytes: params.maxBytes,
-      cookiesDir: params.cookiesDir,
-    });
-    if (fallbackFiles.length > 0) {
-      return { files: fallbackFiles, errors: [] };
+  const cookiePath = path.resolve(params.cookiesDir, "tiktok_cookies.txt");
+  const cookieAvailable = fs.existsSync(cookiePath) && fs.statSync(cookiePath).size > 0;
+  let lastError = "Konten TikTok tidak ditemukan atau bersifat privat.";
+  for (const useCookies of cookieAvailable ? [false, true] : [false]) {
+    try {
+      const files = await fallbackYtDlpTikTok({
+        url: params.url,
+        mode,
+        jobDir: path.join(params.jobDir, useCookies ? "yt-cookies" : "yt-public"),
+        maxBytes: params.maxBytes,
+        cookiePath: useCookies ? cookiePath : undefined,
+      });
+      if (files.length > 0) return { files, errors: [] };
+    } catch (err) {
+      if (err instanceof FileTooLargeError) {
+        const limitMb = Math.floor(params.maxBytes / (1024 * 1024));
+        return { files: [], errors: [`Ukuran media TikTok (${err.message}) melebihi batas ${limitMb} MB.`] };
+      }
+      lastError = `Gagal mengunduh TikTok: ${err instanceof Error ? err.message : String(err)}`;
     }
-    return { files: [], errors: ["Konten TikTok tidak ditemukan atau bersifat privat."] };
-  } catch (err) {
-    if (err instanceof FileTooLargeError) {
-      const limitMb = Math.floor(params.maxBytes / (1024 * 1024));
-      return {
-        files: [],
-        errors: [`Ukuran media TikTok (${err.message}) melebihi batas ${limitMb} MB.`],
-      };
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    return { files: [], errors: [`Gagal mengunduh TikTok: ${msg}`] };
   }
+  return { files: [], errors: [lastError] };
 }

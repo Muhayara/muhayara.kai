@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 import { isMetaDashOnlyTrackUrl, type JereXdKeyPool } from "../jerexd-client.js";
+import { probeMediaFile } from "../media-normalizer.js";
 import type { DownloadedMediaFile } from "../types.js";
 import { DEFAULT_HTTP_HEADERS, FileTooLargeError, streamHttpDownload } from "../url-guard.js";
 import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
@@ -121,6 +122,11 @@ export function shortcodeToInstagramMediaId(shortcode: string): string | null {
  * Mengekstrak metadata musik latar (`music_metadata` / `clips_metadata` / `original_sound_info`)
  * dari respons API Mobile V1 Instagram maupun provider RapidAPI yang mendukung audio postingan foto.
  */
+function isIgAudioItem(item: { url?: string; type?: string }): boolean {
+  return /audio|mp3|m4a|opus|ogg/i.test(item.type ?? "") ||
+    /\.(mp3|m4a|opus|ogg)(?:[?#]|$)/i.test(item.url ?? "");
+}
+
 export function extractIgMusicTrack(raw: unknown): ExtractedIgMusicTrack | null {
   const root = asRecord(raw);
   if (!root) return null;
@@ -185,10 +191,18 @@ export function extractIgMusicTrack(raw: unknown): ExtractedIgMusicTrack | null 
     }
   }
 
+  const mediaItems = Array.isArray(target.media) ? target.media : Array.isArray(target.result) ? target.result : [];
+  const listedAudio = mediaItems
+    .map(asRecord)
+    .find((item) => item && typeof item.url === "string" && isIgAudioItem({
+      url: item.url,
+      type: typeof item.type === "string" ? item.type : undefined,
+    }));
   const directAudio =
     asHttpUrl(target.audio_url) ??
     asHttpUrl(target.music_url) ??
-    asHttpUrl(asRecord(target.music)?.url);
+    asHttpUrl(asRecord(target.music)?.url) ??
+    asHttpUrl(listedAudio?.url);
   if (directAudio) {
     return {
       audioUrl: directAudio,
@@ -446,6 +460,10 @@ async function muxStillImageAndMusicToMp4(params: {
     params.rawAudioPath,
     "-t",
     durSec,
+    "-map",
+    "0:v:0",
+    "-map",
+    "1:a:0",
     "-vf",
     "scale='min(1080,trunc(iw/2)*2)':'min(1920,trunc(ih/2)*2)'",
     "-c:v",
@@ -592,6 +610,10 @@ async function attachMusicToDownloadedImages(params: {
       maxBytes: Math.min(params.maxBytes, 30 * 1024 * 1024),
     });
     if (!audioOk) return;
+    if (hasSystemBinary("ffprobe")) {
+      const probe = await probeMediaFile(rawAudioPath);
+      if (!probe?.streams?.some((stream) => stream.codec_type === "audio")) return;
+    }
 
     // 1 Foto + Musik -> Kirim Foto HD asli + Video MP4 ringan bersuara (siap diputar langsung di WA)
     if (params.downloaded.length === 1 && params.downloaded[0]?.kind === "image") {
@@ -675,15 +697,13 @@ export async function downloadInstagramMedia(params: {
 
   const shortcode = match[1];
   const cookiePath = path.resolve(params.cookiesDir, "ig_cookies.txt");
-  const derivedMediaId = shortcodeToInstagramMediaId(shortcode);
+  let mediaId = shortcodeToInstagramMediaId(shortcode);
   const errors: string[] = [];
   let sawTooLarge = false;
 
   const downloadItemsBatch = async (
     items: readonly ExtractedIgMedia[],
-    music: ExtractedIgMusicTrack | null,
   ): Promise<DownloadedMediaFile[]> => {
-    const classification = classifyInstagramPost(items, music);
     const downloaded: DownloadedMediaFile[] = [];
 
     for (const [idx, item] of items.entries()) {
@@ -705,89 +725,56 @@ export async function downloadInstagramMedia(params: {
       }
     }
 
-    if (downloaded.length > 0 && classification === "image_with_audio" && music) {
+    return downloaded;
+  };
+
+  type ProviderResult = { items: ExtractedIgMedia[]; music: ExtractedIgMusicTrack | null; mediaId?: string };
+  let files: DownloadedMediaFile[] = [];
+  let foundMusic = false;
+  let savedMusic: ExtractedIgMusicTrack | null = null;
+  const triedAudio = new Set<string>();
+
+  async function useProviderResult(result: ProviderResult): Promise<boolean> {
+    mediaId = result.mediaId ?? mediaId;
+    if (result.music) {
+      foundMusic = true;
+      savedMusic = result.music;
+    }
+    // Keep the first successful photo download. Later responses only need to supply audio.
+    if (!files.length && result.items.length) files = await downloadItemsBatch(result.items);
+    if (!files.length) return false;
+    if (files.some((file) => file.kind === "video")) return true;
+
+    if (savedMusic && !triedAudio.has(savedMusic.audioUrl)) {
+      triedAudio.add(savedMusic.audioUrl);
       await attachMusicToDownloadedImages({
         shortcode,
         jobDir: params.jobDir,
         maxBytes: params.maxBytes,
-        downloaded,
-        music,
+        downloaded: files,
+        music: savedMusic,
         logger: params.logger,
       });
     }
-
-    return downloaded;
-  };
-
-  // 1. Jalur V1 Media Info via `ig_cookies.txt` (mampu mendeteksi lengkap Gambar Biasa vs Gambar+Musik vs Video+Suara)
-  if (derivedMediaId && fs.existsSync(cookiePath)) {
-    try {
-      const v1Json = await fetchInstagramV1MediaInfoWithCookies(derivedMediaId, cookiePath);
-      const parsedV1 = parseInstagramV1MediaInfo(v1Json);
-      if (parsedV1.items.length > 0) {
-        const downloaded = await downloadItemsBatch(parsedV1.items, parsedV1.music);
-        if (downloaded.length > 0) {
-          return { files: downloaded, errors };
-        }
-      }
-    } catch (err) {
-      params.logger?.debug({ err: String(err), shortcode }, "Lookup IG V1 via cookies dilewati");
-    }
+    return files.some((file) => file.kind !== "image");
   }
 
-  // 2. Jalur JereXD Dual-Key API Pool (rotasi round-robin & failover otomatis antar akun)
   if (params.jerexdPool?.hasKeys) {
-    try {
-      const jereRes = await params.jerexdPool.fetchInstagramMedia(params.url);
-      if (jereRes.items.length > 0) {
-        let music: ExtractedIgMusicTrack | null = jereRes.audioUrl
-          ? {
-              audioUrl: jereRes.audioUrl,
-              startMs: 0,
-              durationMs: 30_000,
-            }
-          : null;
-
-        if (
-          !music &&
-          derivedMediaId &&
-          !jereRes.items.some((m) => m.kind === "video") &&
-          fs.existsSync(cookiePath)
-        ) {
-          const v1Json = await fetchInstagramV1MediaInfoWithCookies(
-            derivedMediaId,
-            cookiePath,
-          ).catch(() => null);
-          music = extractIgMusicTrack(v1Json);
-        }
-
-        const downloaded = await downloadItemsBatch(jereRes.items, music);
-        if (downloaded.length > 0) {
-          params.logger?.debug(
-            {
-              shortcode,
-              keySlot: jereRes.meta?.keyIndex,
-              rateLimitRemaining: jereRes.meta?.rateLimitRemaining,
-            },
-            "Berhasil mengunduh media IG melalui JereXD API Pool",
-          );
-          return { files: downloaded, errors };
-        }
+    for (const endpoint of ["instagram", "savefromins"] as const) {
+      try {
+        const result = await params.jerexdPool.fetchInstagramMedia(params.url, endpoint);
+        const music = result.audioUrl ? { audioUrl: result.audioUrl, startMs: 0, durationMs: 30_000 } : null;
+        if (await useProviderResult({ items: result.items, music })) return { files, errors };
+      } catch (err) {
+        params.logger?.debug({ err: String(err), shortcode, endpoint }, "Provider JereXD IG gagal");
       }
-    } catch (err) {
-      params.logger?.debug(
-        { err: String(err), shortcode },
-        "Provider JereXD IG gagal, mencoba jalur cadangan berikutnya...",
-      );
     }
   }
 
   // 3. Jalur RapidAPI Cascade (+ pengayaan music_metadata bila tersedia)
   if (params.rapidApiKey) {
     const encoded = encodeURIComponent(params.url);
-    const providers: Array<
-      () => Promise<{ items: ExtractedIgMedia[]; music: ExtractedIgMusicTrack | null; mediaId?: string }>
-    > = [
+    const providers: Array<() => Promise<ProviderResult>> = [
       async () => {
         const json = await fetchRapidApiJson(
           `https://${RAPIDAPI_HOST_PRIMARY}/post?url=${encoded}`,
@@ -814,9 +801,9 @@ export async function downloadInstagramMedia(params: {
           params.rapidApiKey,
         );
         const parsed = IgFallbackResponseSchema.safeParse(json);
-        if (!parsed.success) return { items: [], music: null };
+        if (!parsed.success) return { items: [], music: extractIgMusicTrack(json) };
         const items = (parsed.data.media ?? [])
-          .filter((m): m is { url: string; type?: string } => typeof m.url === "string")
+          .filter((m): m is { url: string; type?: string } => typeof m.url === "string" && !isIgAudioItem(m))
           .map((m) => ({
             url: m.url,
             ext: m.type === "video" ? (".mp4" as const) : (".jpg" as const),
@@ -831,9 +818,9 @@ export async function downloadInstagramMedia(params: {
           params.rapidApiKey,
         );
         const parsed = IgTertiaryResponseSchema.safeParse(json);
-        if (!parsed.success || !parsed.data.status) return { items: [], music: null };
+        if (!parsed.success || !parsed.data.status) return { items: [], music: extractIgMusicTrack(json) };
         const items = (parsed.data.result ?? [])
-          .filter((m): m is { url: string; type?: string } => typeof m.url === "string")
+          .filter((m): m is { url: string; type?: string } => typeof m.url === "string" && !isIgAudioItem(m))
           .map((m) => ({
             url: m.url,
             ext: (m.type ?? "").includes("video") ? (".mp4" as const) : (".jpg" as const),
@@ -845,38 +832,21 @@ export async function downloadInstagramMedia(params: {
 
     for (const fetchMedia of providers) {
       try {
-        const res = await fetchMedia();
-        if (res.items.length === 0) continue;
-
-        let music = res.music;
-        const targetId = res.mediaId ?? derivedMediaId;
-        if (
-          !music &&
-          targetId &&
-          !res.items.some((m) => m.kind === "video") &&
-          fs.existsSync(cookiePath)
-        ) {
-          const v1Json = await fetchInstagramV1MediaInfoWithCookies(targetId, cookiePath).catch(
-            () => null,
-          );
-          music = extractIgMusicTrack(v1Json);
-        }
-
-        const downloaded = await downloadItemsBatch(res.items, music);
-        if (downloaded.length > 0) {
-          return { files: downloaded, errors };
-        }
+        if (await useProviderResult(await fetchMedia())) return { files, errors };
       } catch (err) {
         params.logger?.debug({ err: String(err), shortcode }, "Provider RapidAPI IG gagal");
       }
     }
   }
 
-  // 3. Fallback langsung via yt-dlp (bekerja tanpa RAPIDAPI_KEY untuk Reels/Video publik atau cookie lokal)
-  if (!sawTooLarge && hasSystemBinary("yt-dlp")) {
+  async function downloadViaYtDlp(withCookies: boolean): Promise<DownloadedMediaFile[]> {
+    if (sawTooLarge || !hasSystemBinary("yt-dlp")) return [];
     try {
-      const outTpl = path.join(params.jobDir, `ig_${shortcode}_%(autonumber)s.%(ext)s`);
+      const outputDir = path.join(params.jobDir, withCookies ? "yt-cookies" : "yt-public");
+      fs.mkdirSync(outputDir, { recursive: true });
+      const outTpl = path.join(outputDir, `ig_${shortcode}_%(autonumber)s.%(ext)s`);
       const args = [
+        "--ignore-config",
         "--no-playlist",
         "--max-filesize",
         String(params.maxBytes),
@@ -889,29 +859,52 @@ export async function downloadInstagramMedia(params: {
         "-o",
         outTpl,
       ];
-      if (fs.existsSync(cookiePath)) {
+      if (withCookies) {
         args.push("--cookies", cookiePath);
       }
       args.push("--", params.url);
 
       await runYtDlp(args, 90_000);
-      const files = listDownloadedFiles(params.jobDir);
-      if (files.length > 0) {
-        return {
-          files: files.map((fp) => ({
-            filePath: fp,
-            kind: /\.(mp4|mkv|webm|mov)$/i.test(fp)
-              ? "video"
-              : /\.(mp3|m4a|ogg|opus)$/i.test(fp)
-                ? "audio"
-                : "image",
-          })),
-          errors,
-        };
+      const downloadedPaths = listDownloadedFiles(outputDir);
+      if (downloadedPaths.length > 0) {
+        return downloadedPaths.map((fp) => ({
+          filePath: fp,
+          kind: /\.(mp4|mkv|webm|mov)$/i.test(fp)
+            ? "video"
+            : /\.(mp3|m4a|ogg|opus)$/i.test(fp)
+              ? "audio"
+              : "image",
+        }));
       }
     } catch (err) {
       params.logger?.warn({ err: String(err), shortcode }, "Fallback yt-dlp IG gagal");
     }
+    return [];
+  }
+
+  if (!files.length) {
+    files = await downloadViaYtDlp(false);
+    if (files.length && await useProviderResult({ items: [], music: null })) return { files, errors };
+  }
+
+  // Cookies are optional and are only used after the public providers.
+  if (fs.existsSync(cookiePath)) {
+    if (mediaId) {
+      try {
+        const result = parseInstagramV1MediaInfo(await fetchInstagramV1MediaInfoWithCookies(mediaId, cookiePath));
+        if (await useProviderResult(result)) return { files, errors };
+      } catch (err) {
+        params.logger?.debug({ err: String(err), shortcode }, "Lookup IG V1 via cookies dilewati");
+      }
+    }
+    if (!files.length) files = await downloadViaYtDlp(true);
+  }
+
+  if (files.length > 0) {
+    if (foundMusic && files.every((file) => file.kind === "image")) {
+      errors.push("Musik latar Instagram terdeteksi, tetapi audionya tidak berhasil diunduh.");
+    }
+    return { files, errors };
   }
 
   if (errors.length === 0) {

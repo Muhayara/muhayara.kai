@@ -525,39 +525,22 @@ export class JereXdKeyPool {
     throw lastErr ?? new Error("Gagal menghapus background gambar.");
   }
 
-  public async fetchInstagramMedia(url: string): Promise<{
+  public async fetchInstagramMedia(
+    url: string,
+    endpoint: "instagram" | "savefromins" = "instagram",
+  ): Promise<{
     readonly items: JereXdIgItem[];
     readonly audioUrl: string | null;
     readonly meta: JereXdResponseMeta | null;
   }> {
-    if (!this.hasKeys) {
-      return { items: [], audioUrl: null, meta: null };
-    }
+    if (!this.hasKeys) return { items: [], audioUrl: null, meta: null };
 
-    // 1. Utamakan `/api/downloader/instagram` karena mengembalikan stream `xpv_progressive` (H.264 + AAC utuh bersuara)
-    //    untuk Reels/Video maupun URL gambar untuk postingan Foto.
-    try {
-      const { json, meta } = await this.requestJson({
-        path: "/api/downloader/instagram",
-        method: "POST",
-        body: { url },
-      });
-      const parsed = parseJereXdInstagramPayload(json);
-      if (parsed.items.length > 0) {
-        return { ...parsed, meta };
-      }
-    } catch (err) {
-      this.logger?.debug({ err: String(err) }, "JereXD /api/downloader/instagram gagal, mencoba savefromins");
-    }
-
-    // 2. Fallback ke `/api/downloader/savefromins` (URL segmen DASH VP9 bisu otomatis disaring oleh isMetaDashOnlyTrackUrl)
     const { json, meta } = await this.requestJson({
-      path: "/api/downloader/savefromins",
+      path: `/api/downloader/${endpoint}`,
       method: "POST",
       body: { url },
     });
-    const parsed = parseJereXdInstagramPayload(json);
-    return { ...parsed, meta };
+    return { ...parseJereXdInstagramPayload(json), meta };
   }
 
   public async fetchTikTokMedia(

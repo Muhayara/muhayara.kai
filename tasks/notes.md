@@ -119,6 +119,10 @@
 - `node scripts/verify-backup.mjs <arsip>` memeriksa integritas gzip dan SQLite, lalu merangkum whitelist, pengaturan grup, dan pengingat dari salinan sementara yang dibuka dalam mode baca saja.
 - Backup otomatis menjalankan verifikasi sebelum publikasi lokal, rotasi, dan unggah Drive. Jika verifikasi gagal, arsip lama tetap tersedia dan maintenance berhenti.
 
+### 23. Fallback audio foto Instagram dan urutan provider
+- `.ig` menyimpan foto yang berhasil diunduh dan lanjut mencari audio lewat endpoint atau provider cadangan. Satu foto dengan audio menghasilkan MP4 bersuara.
+- Cookie Instagram, TikTok, YouTube, dan Reddit hanya dicoba setelah jalur publik dan provider yang tersedia. README mencatat urutan tiap command downloader.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)

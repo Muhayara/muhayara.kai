@@ -42,6 +42,27 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
     - `./scripts/heartbeat.sh` — ping ke healthchecks.io tiap 5 menit (`HEALTHCHECK_PING_URL`), dengan status koneksi WhatsApp dari `wa-health.json` di direktori `DB_PATH`. Gunakan `WA_HEALTH_FILE` di konfigurasi cron jika service memakai jalur database khusus yang tidak ada di `.env`.
     - `deploy/journald/wa-bot-journal.conf` — batas log `journald` 200 MB agar disk tidak penuh.
 
+### Urutan provider downloader
+
+`.dl` memilih jalur berdasarkan domain. Provider berkonfigurasi hanya dicoba jika API key, URL proxy, atau file cookie yang diperlukan tersedia.
+
+| Command | Urutan utama → cadangan |
+|---|---|
+| `.ig` | JereXD `instagram` → JereXD `savefromins` → RapidAPI (Instagram Looter → Instagram Downloader → Post/Reels/Stories Downloader) → yt-dlp publik bila media belum didapat → Instagram V1 dengan cookie → yt-dlp dengan cookie bila media belum didapat |
+| `.tt` | TikWM → JereXD → yt-dlp publik → yt-dlp dengan cookie |
+| `.yt`, `.yta` | yt-dlp publik → JereXD (`ytmp4` untuk video, `play` untuk audio) → yt-dlp dengan cookie. Analisis pilihan resolusi menggunakan yt-dlp publik lalu yt-dlp dengan cookie. |
+| `.x` | FxTwitter → VxTwitter → yt-dlp |
+| `.reddit` | JSON Reddit publik → proxy Cloudflare Worker bila dikonfigurasi → yt-dlp → JSON Reddit dengan cookie |
+| `.fb` | JereXD `facebook` → yt-dlp |
+| `.threads` | JereXD `threadsv2` → `sssthreads` → `threads` → yt-dlp |
+| `.pin` | JereXD `pin` → `pinterest-downloader` → yt-dlp |
+| `.capcut` | JereXD `capcut` → yt-dlp |
+| `.spotify <link>` | JereXD `spotify` |
+| `.soundcloud` | yt-dlp (ekstrak audio) |
+| `.play`, `.spotify <judul>` | JereXD `play` → yt-dlp `ytsearch1` |
+
+Untuk foto Instagram, bot menyimpan foto pertama yang berhasil diunduh sambil mencari URL musik dari provider berikutnya. Jika audionya berhasil diambil, satu foto dikirim bersama MP4 bersuara, sedangkan carousel foto dikirim bersama audio.
+
 ### Memeriksa arsip backup
 
 ```bash

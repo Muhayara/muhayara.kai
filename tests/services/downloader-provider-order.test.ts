@@ -1,0 +1,139 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { JereXdKeyPool } from "../../src/services/downloader/jerexd-client.js";
+import { probeMediaFile } from "../../src/services/downloader/media-normalizer.js";
+import { downloadInstagramMedia } from "../../src/services/downloader/providers/ig.js";
+import { downloadRedditMedia } from "../../src/services/downloader/providers/reddit.js";
+import { downloadTikTokMedia } from "../../src/services/downloader/providers/tiktok.js";
+import { createLogger } from "../../src/utils/logger.js";
+import { downloadYoutubeMedia } from "../../src/services/downloader/providers/youtube.js";
+import * as urlGuard from "../../src/services/downloader/url-guard.js";
+import * as ytDlp from "../../src/services/downloader/ytdlp-runner.js";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it.each(["savefromins", "RapidAPI"])("combines the first Instagram photo with audio found via %s", async (fallback) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-ig-audio-"));
+  try {
+    const photo = path.join(dir, "source.jpg");
+    const audio = path.join(dir, "source.m4a");
+    execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "color=s=64x64:c=blue", "-frames:v", "1", photo]);
+    execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac", audio]);
+    const pool = new JereXdKeyPool(["test-key"]);
+    const photoUrl = "https://media.example/photo.jpg";
+    const audioUrl = "https://media.example/sound.m4a";
+    const lookup = vi.spyOn(pool, "fetchInstagramMedia")
+      .mockResolvedValueOnce({ items: [{ url: photoUrl, ext: ".jpg", kind: "image" }], audioUrl: null, meta: null })
+      .mockResolvedValueOnce({ items: [], audioUrl: fallback === "savefromins" ? audioUrl : null, meta: null });
+    const requests = vi.fn(async () => Response.json({ audio_url: audioUrl }));
+    vi.stubGlobal("fetch", requests);
+    const downloads = vi.spyOn(urlGuard, "streamHttpDownload").mockImplementation(async ({ url, destPath }) => {
+      fs.copyFileSync(url === photoUrl ? photo : audio, destPath);
+      return true;
+    });
+
+    const outcome = await downloadInstagramMedia({
+      url: "https://www.instagram.com/p/Test123/",
+      jobDir: dir,
+      maxBytes: 1024 * 1024,
+      rapidApiKey: "test-key",
+      jerexdPool: pool,
+      cookiesDir: path.join(dir, "missing-cookies"),
+    });
+
+    expect(lookup.mock.calls.map((args) => args[1])).toEqual(["instagram", "savefromins"]);
+    expect(requests).toHaveBeenCalledTimes(fallback === "RapidAPI" ? 1 : 0);
+    expect(downloads.mock.calls.map(([request]) => request.url)).toEqual([photoUrl, audioUrl]);
+    expect(outcome.errors).toEqual([]);
+    expect(outcome.files.map((file) => file.kind)).toEqual(["image", "video"]);
+    const mp4 = outcome.files[1]!;
+    expect(mp4.filePath).toMatch(/\.mp4$/);
+    const probe = await probeMediaFile(mp4.filePath);
+    expect(probe?.streams).toEqual(expect.arrayContaining([
+      expect.objectContaining({ codec_type: "video", codec_name: "h264" }),
+      expect.objectContaining({ codec_type: "audio", codec_name: "aac" }),
+    ]));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it("uses YouTube cookies only after public yt-dlp and JereXD fail", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-yt-order-"));
+  try {
+    const cookiesDir = path.join(dir, "cookies");
+    const jobDir = path.join(dir, "job");
+    fs.mkdirSync(cookiesDir);
+    fs.mkdirSync(jobDir);
+    fs.writeFileSync(path.join(cookiesDir, "youtube_cookies.txt"), "# cookie fixture");
+    const events: string[] = [];
+    const pool = new JereXdKeyPool(["test-key"]);
+    vi.spyOn(pool, "fetchYoutubeMp4").mockImplementation(async () => {
+      events.push("JereXD");
+      return { items: [], meta: null };
+    });
+    vi.spyOn(ytDlp, "runYtDlp").mockImplementation(async (args) => {
+      const authenticated = args.includes("--cookies");
+      events.push(authenticated ? "cookie" : "public");
+      return { code: 1, stdout: "", stderr: "Sign in", timedOut: false };
+    });
+
+    await downloadYoutubeMedia({
+      url: "https://youtu.be/example123", quality: "720",
+      jobDir, cookiesDir, jerexdPool: pool, maxWhatsappBytes: 1024 * 1024,
+    });
+    expect(events).toEqual(["public", "JereXD", "cookie"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(["tiktok", "reddit"])("tries configured %s cookies after public downloads fail", async (platform) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-cookie-order-"));
+  try {
+    const events: string[] = [];
+    vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
+    vi.spyOn(ytDlp, "runYtDlp").mockImplementation(async (args) => {
+      events.push(args.includes("--cookies") ? "yt-cookies" : "yt-public");
+      return { code: 1, stdout: "", stderr: "Sign in", timedOut: false };
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      events.push(platform === "tiktok" ? "TikWM" : "proxy");
+      return new Response("", { status: 502 });
+    }));
+    const common = { jobDir: dir, cookiesDir: dir, maxBytes: 1024 * 1024 };
+
+    if (platform === "tiktok") {
+      fs.writeFileSync(path.join(dir, "tiktok_cookies.txt"), "# cookie fixture");
+      const pool = new JereXdKeyPool(["test-key"]);
+      vi.spyOn(pool, "fetchTikTokMedia").mockImplementation(async () => {
+        events.push("JereXD");
+        return { items: [], truncatedCount: 0, meta: null };
+      });
+      await downloadTikTokMedia({
+        ...common, url: "https://www.tiktok.com/@test/video/1",
+        jerexdPool: pool, logger: createLogger("silent"),
+      });
+      expect(events).toEqual(["TikWM", "JereXD", "yt-public", "yt-cookies"]);
+    } else {
+      fs.writeFileSync(path.join(dir, "reddit_cookies.json"), JSON.stringify([{ name: "test", value: "fixture" }]));
+      vi.spyOn(urlGuard, "safeFetchFollowingRedirects").mockImplementation(async (_url, options) => {
+        events.push(new Headers(options?.headers).has("cookie") ? "reddit-cookies" : "reddit-public");
+        throw new Error("Instabilitas sintetis");
+      });
+      await downloadRedditMedia({
+        ...common, url: "https://www.reddit.com/r/test/comments/abc/example",
+        proxyUrl: "https://worker.example/lookup", proxySecret: "",
+      });
+      expect(events).toEqual(["reddit-public", "proxy", "yt-public", "reddit-cookies"]);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

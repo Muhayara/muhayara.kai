@@ -133,54 +133,42 @@ function loadRedditCookieHeader(cookiesDir: string): string | null {
 
 async function fetchRedditListingJson(params: {
   readonly cleanUrl: string;
-  readonly cookiesDir: string;
+  readonly cookieHeader?: string;
   readonly proxyUrl: string;
   readonly proxySecret: string;
 }): Promise<unknown> {
-  const cookieHeader = loadRedditCookieHeader(params.cookiesDir);
+  const cookieHeader = params.cookieHeader;
+  const headers: Record<string, string> = cookieHeader
+    ? { ...DEFAULT_HTTP_HEADERS, Accept: "application/json", Cookie: cookieHeader }
+    : { "User-Agent": "linux:muhayara.kai.wabot:v1.0", Accept: "application/json" };
 
-  // 1. Direct (cookie -> anonymous old.reddit.com)
-  const headerSets: Array<Record<string, string>> = [];
-  if (cookieHeader) {
-    headerSets.push({
-      ...DEFAULT_HTTP_HEADERS,
-      Accept: "application/json",
-      Cookie: cookieHeader,
+  try {
+    const { finalUrl } = await safeFetchFollowingRedirects(params.cleanUrl, {
+      headers,
+      timeoutMs: 15_000,
+      allowedRedirectDomains: REDDIT_HOSTS,
     });
-  }
-  headerSets.push({
-    "User-Agent": "linux:muhayara.kai.wabot:v1.0",
-    Accept: "application/json",
-  });
+    const resolvedClean = finalUrl.split("?")[0]?.replace(/\/+$/, "") ?? finalUrl;
+    const targetBase = cookieHeader
+      ? resolvedClean
+      : resolvedClean.replace(/^https?:\/\/[^/]+/i, "https://old.reddit.com");
+    const jsonUrl = `${targetBase}/.json?raw_json=1`;
 
-  for (const headers of headerSets) {
-    try {
-      const { finalUrl } = await safeFetchFollowingRedirects(params.cleanUrl, {
-        headers,
-        timeoutMs: 15_000,
-        allowedRedirectDomains: REDDIT_HOSTS,
-      });
-      const resolvedClean = finalUrl.split("?")[0]?.replace(/\/+$/, "") ?? finalUrl;
-      const targetBase = cookieHeader
-        ? resolvedClean
-        : resolvedClean.replace(/^https?:\/\/[^/]+/i, "https://old.reddit.com");
-      const jsonUrl = `${targetBase}/.json?raw_json=1`;
-
-      const { response } = await safeFetchFollowingRedirects(jsonUrl, {
-        headers,
-        timeoutMs: 15_000,
-        allowedRedirectDomains: REDDIT_HOSTS,
-      });
-      if (response.ok) {
-        return await response.json();
-      }
-    } catch {
-      // Try next strategy
+    const { response } = await safeFetchFollowingRedirects(jsonUrl, {
+      headers,
+      timeoutMs: 15_000,
+      allowedRedirectDomains: REDDIT_HOSTS,
+    });
+    if (response.ok) {
+      return await response.json();
     }
+  } catch {
+    // Try next strategy
   }
 
   // 2. Optional Cloudflare Worker Proxy (compatible with worker_secure.js)
   if (
+    !cookieHeader &&
     params.proxyUrl &&
     !params.proxyUrl.includes("<") &&
     !params.proxyUrl.includes("subdomain")
@@ -227,123 +215,126 @@ export async function downloadRedditMedia(params: {
   const cleanUrl = params.url.split("?")[0]?.replace(/\/+$/, "") ?? params.url;
   const errors: string[] = [];
 
-  const listing = await fetchRedditListingJson({
-    cleanUrl,
-    cookiesDir: params.cookiesDir,
-    proxyUrl: params.proxyUrl,
-    proxySecret: params.proxySecret,
-  });
+  async function downloadListing(listing: unknown): Promise<{ files: DownloadedMediaFile[]; errors: string[] } | null> {
+    if (Array.isArray(listing)) {
+      const firstListing = asObj(listing[0]);
+      const listingData = asObj(firstListing?.data);
+      const children = Array.isArray(listingData?.children) ? listingData.children : [];
 
-  if (Array.isArray(listing)) {
-    const firstListing = asObj(listing[0]);
-    const listingData = asObj(firstListing?.data);
-    const children = Array.isArray(listingData?.children) ? listingData.children : [];
+      for (const child of children) {
+        const postObj = asObj(child);
+        const extracted = extractRedditPostItems(postObj?.data);
 
-    for (const child of children) {
-      const postObj = asObj(child);
-      const extracted = extractRedditPostItems(postObj?.data);
-
-      if (extracted.externalUrl && hasSystemBinary("yt-dlp")) {
-        const extTpl = path.join(params.jobDir, "reddit_ext_%(autonumber)s.%(ext)s");
-        await runYtDlp(
-          [
+        if (extracted.externalUrl && hasSystemBinary("yt-dlp")) {
+          const extTpl = path.join(params.jobDir, "reddit_ext_%(autonumber)s.%(ext)s");
+          await runYtDlp(
+            [
+              "--ignore-config",
             "--max-filesize",
-            String(params.maxBytes),
-            "-S",
-            "vcodec:h264,acodec:aac,ext:mp4:m4a",
-            "--merge-output-format",
-            "mp4",
-            "-o",
-            extTpl,
-            "--",
-            extracted.externalUrl,
-          ],
-          90_000,
-        ).catch(() => {});
-        const extFiles = listDownloadedFiles(params.jobDir);
-        if (extFiles.length > 0) {
-          return {
-            files: extFiles.map((fp) => ({
-              filePath: fp,
-              kind: /\.(mp4|mkv|webm|mov)$/i.test(fp) ? "video" : "image",
-            })),
-            errors,
-          };
-        }
-      }
-
-      if (extracted.items.length > 0) {
-        const downloaded: DownloadedMediaFile[] = [];
-        for (const [idx, item] of extracted.items.entries()) {
-          // Merge v.redd.it DASH video + audio when yt-dlp + ffmpeg exist
-          if (
-            item.dashUrl &&
-            hostnameMatches(item.dashUrl, ["v.redd.it"]) &&
-            hasSystemBinary("yt-dlp") &&
-            hasSystemBinary("ffmpeg")
-          ) {
-            const dashDir = path.join(params.jobDir, `dash_${idx + 1}`);
-            fs.mkdirSync(dashDir, { recursive: true });
-            await runYtDlp(
-              [
-                "-S",
-                "vcodec:h264,acodec:aac,ext:mp4:m4a",
-                "-f",
-                "bv*[height<=1080]+ba/b",
-                "--merge-output-format",
-                "mp4",
-                "--max-filesize",
-                String(params.maxBytes),
-                "-o",
-                path.join(dashDir, `reddit_${idx + 1}.%(ext)s`),
-                "--",
-                item.dashUrl,
-              ],
-              90_000,
-            ).catch(() => {});
-            const merged = listDownloadedFiles(dashDir)[0];
-            if (merged) {
-              downloaded.push({ filePath: merged, kind: "video" });
-              continue;
-            }
-          }
-
-          let dest = path.join(params.jobDir, `reddit_${idx + 1}${item.ext}`);
-          try {
-            const ok = await streamHttpDownload({
-              url: item.url,
-              destPath: dest,
-              maxBytes: params.maxBytes,
-            });
-            if (!ok) continue;
-
-            let kind = item.kind;
-            if (hasMp4MagicBytes(dest) && !dest.endsWith(".mp4")) {
-              const mp4Dest = `${dest}.mp4`;
-              fs.renameSync(dest, mp4Dest);
-              dest = mp4Dest;
-              kind = "video";
-            }
-            downloaded.push({ filePath: dest, kind, isGif: item.isGif });
-          } catch (err) {
-            if (err instanceof FileTooLargeError) {
-              errors.push(`Media Reddit #${idx + 1} terlalu besar (${err.message}).`);
-            }
+              String(params.maxBytes),
+              "-S",
+              "vcodec:h264,acodec:aac,ext:mp4:m4a",
+              "--merge-output-format",
+              "mp4",
+              "-o",
+              extTpl,
+              "--",
+              extracted.externalUrl,
+            ],
+            90_000,
+          ).catch(() => {});
+          const extFiles = listDownloadedFiles(params.jobDir).filter((fp) => path.basename(fp).startsWith("reddit_ext_"));
+          if (extFiles.length > 0) {
+            return {
+              files: extFiles.map((fp) => ({
+                filePath: fp,
+                kind: /\.(mp4|mkv|webm|mov)$/i.test(fp) ? "video" : "image",
+              })),
+              errors,
+            };
           }
         }
 
-        if (downloaded.length > 0) {
-          return { files: downloaded, errors };
+        if (extracted.items.length > 0) {
+          const downloaded: DownloadedMediaFile[] = [];
+          for (const [idx, item] of extracted.items.entries()) {
+            // Merge v.redd.it DASH video + audio when yt-dlp + ffmpeg exist
+            if (
+              item.dashUrl &&
+              hostnameMatches(item.dashUrl, ["v.redd.it"]) &&
+              hasSystemBinary("yt-dlp") &&
+              hasSystemBinary("ffmpeg")
+            ) {
+              const dashDir = path.join(params.jobDir, `dash_${idx + 1}`);
+              fs.mkdirSync(dashDir, { recursive: true });
+              await runYtDlp(
+                [
+                  "-S",
+                  "vcodec:h264,acodec:aac,ext:mp4:m4a",
+                  "-f",
+                  "bv*[height<=1080]+ba/b",
+                  "--merge-output-format",
+                  "mp4",
+                  "--ignore-config",
+            "--max-filesize",
+                  String(params.maxBytes),
+                  "-o",
+                  path.join(dashDir, `reddit_${idx + 1}.%(ext)s`),
+                  "--",
+                  item.dashUrl,
+                ],
+                90_000,
+              ).catch(() => {});
+              const merged = listDownloadedFiles(dashDir)[0];
+              if (merged) {
+                downloaded.push({ filePath: merged, kind: "video" });
+                continue;
+              }
+            }
+
+            let dest = path.join(params.jobDir, `reddit_${idx + 1}${item.ext}`);
+            try {
+              const ok = await streamHttpDownload({
+                url: item.url,
+                destPath: dest,
+                maxBytes: params.maxBytes,
+              });
+              if (!ok) continue;
+
+              let kind = item.kind;
+              if (hasMp4MagicBytes(dest) && !dest.endsWith(".mp4")) {
+                const mp4Dest = `${dest}.mp4`;
+                fs.renameSync(dest, mp4Dest);
+                dest = mp4Dest;
+                kind = "video";
+              }
+              downloaded.push({ filePath: dest, kind, isGif: item.isGif });
+            } catch (err) {
+              if (err instanceof FileTooLargeError) {
+                errors.push(`Media Reddit #${idx + 1} terlalu besar (${err.message}).`);
+              }
+            }
+          }
+
+          if (downloaded.length > 0) {
+            return { files: downloaded, errors };
+          }
         }
       }
     }
+    return null;
   }
+
+  const lookup = { cleanUrl, proxyUrl: params.proxyUrl, proxySecret: params.proxySecret };
+  const publicResult = await downloadListing(await fetchRedditListingJson(lookup));
+  if (publicResult) return publicResult;
 
   // Fallback yt-dlp langsung
   if (hasSystemBinary("yt-dlp")) {
     const outTpl = path.join(params.jobDir, "reddit_fb_%(autonumber)s.%(ext)s");
     await runYtDlp(
       [
+        "--ignore-config",
         "--max-filesize",
         String(params.maxBytes),
         "-S",
@@ -357,7 +348,7 @@ export async function downloadRedditMedia(params: {
       ],
       90_000,
     ).catch(() => {});
-    const fbFiles = listDownloadedFiles(params.jobDir);
+    const fbFiles = listDownloadedFiles(params.jobDir).filter((fp) => path.basename(fp).startsWith("reddit_fb_"));
     if (fbFiles.length > 0) {
       return {
         files: fbFiles.map((fp) => ({
@@ -367,6 +358,12 @@ export async function downloadRedditMedia(params: {
         errors,
       };
     }
+  }
+
+  const cookieHeader = loadRedditCookieHeader(params.cookiesDir);
+  if (cookieHeader) {
+    const authenticatedResult = await downloadListing(await fetchRedditListingJson({ ...lookup, cookieHeader }));
+    if (authenticatedResult) return authenticatedResult;
   }
 
   if (errors.length === 0) {
