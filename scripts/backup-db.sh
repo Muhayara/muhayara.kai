@@ -51,4 +51,25 @@ if [ "${#ALL_BACKUPS[@]}" -gt "${KEEP_COUNT}" ]; then
 fi
 
 SIZE_KB="$(du -k "${GZ_OUT}" | awk '{print $1}')"
-echo "✅ [backup] Selesai: ${GZ_OUT} (${SIZE_KB} KB, total tersimpan: $(ls -1 "${BACKUP_DIR}"/bot-*.db.gz | wc -l)/${KEEP_COUNT})"
+echo "✅ [backup] Lokal selesai: ${GZ_OUT} (${SIZE_KB} KB, total tersimpan: $(ls -1 "${BACKUP_DIR}"/bot-*.db.gz | wc -l)/${KEEP_COUNT})"
+
+# Upload otomatis ke Google Drive (atau remote rclone lain) bila sudah dikonfigurasi
+RCLONE_DEST="${BACKUP_RCLONE_REMOTE:-gdrive:wa-bot-backups}"
+RCLONE_REMOTE_NAME="${RCLONE_DEST%%:*}"
+RCLONE_CFG_ARGS=()
+if [ -n "${RCLONE_CONFIG:-}" ] && [ -f "${RCLONE_CONFIG}" ]; then
+  RCLONE_CFG_ARGS=(--config "${RCLONE_CONFIG}")
+elif [ -f "/home/muhayara/.config/rclone/rclone.conf" ]; then
+  RCLONE_CFG_ARGS=(--config "/home/muhayara/.config/rclone/rclone.conf")
+fi
+
+if command -v rclone >/dev/null 2>&1 && rclone "${RCLONE_CFG_ARGS[@]}" listremotes 2>/dev/null | grep -qx "${RCLONE_REMOTE_NAME}:"; then
+  echo "☁️  [backup] Mengunggah ke ${RCLONE_DEST} via rclone..."
+  if rclone "${RCLONE_CFG_ARGS[@]}" copy "${GZ_OUT}" "${RCLONE_DEST}"; then
+    # Bersihkan arsip Google Drive yang lebih lama dari 35 hari agar tetap rapi
+    rclone "${RCLONE_CFG_ARGS[@]}" delete "${RCLONE_DEST}" --include "bot-*.db.gz" --min-age 35d >/dev/null 2>&1 || true
+    echo "✅ [backup] Berhasil diunggah ke ${RCLONE_DEST}!"
+  else
+    echo "⚠️  [backup] Gagal unggah ke ${RCLONE_DEST} (backup lokal tetap aman)." >&2
+  fi
+fi
