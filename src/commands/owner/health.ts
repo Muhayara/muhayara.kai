@@ -101,7 +101,7 @@ export function createHealthCommand(
         `• JereXD API: ${r.integrations.jerexdKeysCount > 0 ? `✅ Aktif (*${r.integrations.jerexdKeysCount} Akun* — Rotasi & Failover)` : "Kosong"}`,
         `• RapidAPI IG: ${r.integrations.rapidApiConfigured ? "✅ Aktif (+ fallback yt-dlp)" : "Kosong (mode langsung yt-dlp)"}`,
         `• Proxy Reddit: ${r.integrations.redditProxyConfigured ? "✅ Worker Aktif" : "Direct JSON"}`,
-        `• Sound Sticker WA Beta: ${r.integrations.soundStickerEnabled ? "✅ Aktif" : "⏸️ Nonaktif"}`,
+        `• Sound Sticker WA Beta: ${r.integrations.soundStickerEnabled ? "✅ Aktif" : "Nonaktif"}`,
       );
 
       // 5. Cookies
