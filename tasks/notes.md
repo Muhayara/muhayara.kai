@@ -112,6 +112,9 @@
 - `.sac`, `.toimg`, dan `.dl` memberi tahu jumlah pekerjaan yang sedang berjalan dan menunggu di depan permintaan baru, ketika permintaan harus menunggu.
 - Antrean pemrosesan stiker dan unduhan masing-masing menerima maksimal lima pekerjaan menunggu. Permintaan di luar kapasitas ditolak tanpa menambah pekerjaan.
 
+### 21. Log penautan WhatsApp
+- Tampilkan kode pairing hanya di terminal interaktif selama penautan. Log aplikasi dan audit koneksi menyimpan nomor yang sudah disamarkan.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)

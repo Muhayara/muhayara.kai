@@ -28,6 +28,7 @@ import {
 } from "../utils/jid.js";
 import type { AuthProvider, LoadedAuthState } from "./auth/auth-provider.js";
 import { hasEstablishedWaSession } from "./auth/multifile-auth-provider.js";
+import { maskPairingNumber, showPairingCode } from "./auth/pairing-code.js";
 import {
   formatWelcomeMessage,
   runPassiveGroupHooks,
@@ -949,6 +950,7 @@ export class ConnectionManager {
 
       this.activeSocket = sock;
       let pairingRequestedForSocket = false;
+      let pairingFinishedForSocket = false;
 
       const onCredsUpdate = () => {
         void auth.saveCreds().catch((err: unknown) => {
@@ -1090,6 +1092,7 @@ export class ConnectionManager {
           if (generation !== this.socketGeneration || this.stopping) return;
 
           const { connection, lastDisconnect, qr } = update;
+          if (connection === "open" || connection === "close") pairingFinishedForSocket = true;
 
           if (qr) {
             if (
@@ -1097,18 +1100,18 @@ export class ConnectionManager {
               this.deps.env.pairingNumber &&
               !hasEstablishedWaSession(auth.state.creds)
             ) {
-              if (!pairingRequestedForSocket) {
+              if (!pairingRequestedForSocket && !pairingFinishedForSocket) {
                 pairingRequestedForSocket = true;
-                try {
-                  const code = await sock.requestPairingCode(this.deps.env.pairingNumber);
-                  const formatted = code.match(/.{1,4}/g)?.join("-") ?? code;
-                  this.deps.logger.info(
-                    { pairingNumber: this.deps.env.pairingNumber, pairingCode: formatted },
-                    `🔑 Kode Pairing WhatsApp Anda: ${formatted}`,
-                  );
-                } catch (err) {
-                  this.deps.logger.error({ err: String(err) }, "Gagal meminta Pairing Code");
-                }
+                await showPairingCode({
+                  number: this.deps.env.pairingNumber,
+                  logger: this.deps.logger,
+                  requestCode: (number) => sock.requestPairingCode(number),
+                  isLinking: () => !pairingFinishedForSocket &&
+                    !this.stopping &&
+                    generation === this.socketGeneration &&
+                    !auth.state.creds.account &&
+                    !auth.state.creds.registered,
+                });
               }
             } else {
               try {
@@ -1133,9 +1136,10 @@ export class ConnectionManager {
               this.deps.store.upsertJidMapping(meLid, meJid);
             }
 
+            const botUser = maskPairingNumber(jidToDigits(meJid));
             this.deps.logger.info(
               {
-                botUser: meJid,
+                botUser,
                 authMethod: this.deps.env.waAuthMethod,
                 browserProfile: effectiveBrowserProfile,
                 dmOnly: this.deps.env.dmOnly,
@@ -1151,7 +1155,7 @@ export class ConnectionManager {
               target: "wa.connection.open",
               status: "ok",
               severity: "info",
-              detail: { botUser: meJid, reconnects: this.totalReconnects },
+              detail: { botUser, reconnects: this.totalReconnects },
             });
 
             void this.warmupOwnerAndWhitelistLids();

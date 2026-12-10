@@ -66,6 +66,8 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
    pnpm dev
    ```
 
+Untuk login dengan `WA_AUTH_METHOD=pairing`, jalankan bot di terminal interaktif saat pertama kali menautkan akun. Masukkan kode dari terminal di menu **Perangkat tertaut** pada HP bot. Setelah sesi tersimpan, bot bisa dijalankan kembali lewat layanan seperti `systemd`.
+
 ## Scripts
 - `pnpm dev` — Menjalankan bot dalam mode development (`tsx watch`)
 - `pnpm build` — Kompilasi TypeScript ke `dist/`
