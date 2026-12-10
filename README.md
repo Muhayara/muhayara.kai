@@ -39,6 +39,8 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
     - `./scripts/update-bot.sh` — sinkronisasi 1 perintah (`git pull`, `pnpm install`, `pnpm build`, restart `systemd`).
     - `./scripts/backup-db.sh` — snapshot atomik `bot.db` (`VACUUM INTO`, aman saat bot hidup), rotasi 4 arsip lokal, + upload otomatis ke Google Drive via `rclone` (`gdrive:Backup-wabot`).
     - `./scripts/maintain-server.sh` — pemeliharaan mingguan otomatis tanpa reboot VPS (backup `bot.db` + `yt-dlp -U` + upgrade `ffmpeg`/`nodejs`/`fonts` saja).
+    - `./scripts/heartbeat.sh` — ping ke healthchecks.io tiap 5 menit (`HEALTHCHECK_PING_URL`), sehingga Owner mendapat email bila bot mati atau VPS down.
+    - `deploy/journald/wa-bot-journal.conf` — batas log `journald` 200 MB agar disk tidak penuh.
 
 ## Persyaratan Sistem
 - **Node.js** `>= 22.13.0`
