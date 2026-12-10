@@ -63,7 +63,7 @@ export function createQcCommand(
         const targetJid = useQuotedSender ? (quoted!.senderId ?? ctx.senderId) : ctx.senderId;
 
         let senderName = useQuotedSender
-          ? formatFallbackSenderName(quoted!.senderId)
+          ? (quoted!.senderName?.trim() || formatFallbackSenderName(quoted!.senderId))
           : ctx.pushName;
 
         // Jika pengirim reply adalah user yang sama dengan pengirim perintah, pakai pushName langsung

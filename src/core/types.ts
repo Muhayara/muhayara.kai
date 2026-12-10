@@ -44,6 +44,7 @@ export interface QuotedContext {
   readonly rawMessage: Record<string, unknown>;
   readonly media?: InboundMediaDescriptor | null;
   readonly viewOnceMedia?: ViewOnceMediaDescriptor | null;
+  readonly senderName?: string | null;
 }
 
 export type OutboundMediaPayload =

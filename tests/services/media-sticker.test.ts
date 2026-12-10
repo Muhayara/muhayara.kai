@@ -1595,7 +1595,17 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
         ttp.cleanup();
       }
 
-      // 4. .qc Quote Chat bubble sticker (dark & light mode)
+      // 4. .qc Quote Chat bubble sticker (dark mode) + profile_names LID<->PN resolution
+      const db = new BotDatabase(":memory:");
+      try {
+        db.upsertJidMapping("158841077510394@lid", "628111222333@s.whatsapp.net");
+        db.upsertProfileName("628111222333@s.whatsapp.net", "$nurhafizh");
+        expect(db.getProfileName("158841077510394@lid")).toBe("$nurhafizh");
+        expect(db.getProfileName("628111222333@s.whatsapp.net")).toBe("$nurhafizh");
+      } finally {
+        db.close();
+      }
+
       const qcDark = await service.createQuoteChatSticker({
         actorId,
         senderName: "Muhayara Kai",

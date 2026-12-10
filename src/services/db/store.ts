@@ -200,6 +200,12 @@ export class BotDatabase {
         value TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS profile_names (
+        jid TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS download_stats (
         user_id TEXT NOT NULL,
         platform TEXT NOT NULL,
@@ -1022,6 +1028,41 @@ export class BotDatabase {
         aiSessions: this.countRowsInTable("ai_sessions"),
       },
     };
+  }
+
+  public upsertProfileName(rawJid: string | null | undefined, rawName: string | null | undefined): void {
+    const jid = normalizeUserJid(rawJid);
+    const name = (rawName ?? "").trim().slice(0, 64);
+    if (!jid || !name) return;
+    // Jangan timpa nama profil dengan deretan angka/nomor mentah
+    if (/^\+?\d{7,}$/.test(name.replace(/[\s-]/g, ""))) return;
+
+    this.sqlite
+      .prepare(
+        `INSERT INTO profile_names (jid, name, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(jid) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
+      )
+      .run(jid, name, Date.now());
+  }
+
+  public getProfileName(rawJid: string | null | undefined): string | null {
+    const jid = normalizeUserJid(rawJid);
+    if (!jid) return null;
+
+    const direct = this.sqlite
+      .prepare("SELECT name FROM profile_names WHERE jid = ?")
+      .get(jid) as { name: string } | undefined;
+    if (direct?.name) return direct.name;
+
+    // Cross-lookup antara LID <-> PN agar tetap ketemu walau contextInfo hanya mengirim LID
+    const altJid = jid.endsWith("@lid") ? this.getPnForLid(jid) : this.getLidForPn(jid);
+    if (!altJid) return null;
+
+    const alt = this.sqlite
+      .prepare("SELECT name FROM profile_names WHERE jid = ?")
+      .get(altJid) as { name: string } | undefined;
+    return alt?.name ?? null;
   }
 
   public checkpointAndClose(): void {

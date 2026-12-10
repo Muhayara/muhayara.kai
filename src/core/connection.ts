@@ -771,6 +771,41 @@ export class ConnectionManager {
     this.seedKnownOwnerLidsFromStore();
   }
 
+  private rememberMessageProfileName(rawMsg: RawInboundMessage): void {
+    const pushName = typeof rawMsg.pushName === "string" ? rawMsg.pushName.trim() : "";
+    if (!pushName || rawMsg.key?.fromMe) return;
+
+    const key = rawMsg.key as Record<string, unknown> | undefined;
+    const remoteJid = typeof key?.remoteJid === "string" ? key.remoteJid : "";
+    const isGroup = remoteJid.endsWith("@g.us");
+    const candidates = isGroup
+      ? [key?.participant, key?.participantAlt]
+      : [key?.participant, key?.participantAlt, key?.remoteJid, key?.remoteJidAlt];
+
+    for (const c of candidates) {
+      if (typeof c === "string" && (c.endsWith("@s.whatsapp.net") || c.endsWith("@lid"))) {
+        this.deps.store.upsertProfileName(c, pushName);
+      }
+    }
+  }
+
+  private rememberContactProfileNames(contactsPayload: unknown): void {
+    const list = Array.isArray(contactsPayload) ? contactsPayload : [contactsPayload];
+    for (const item of list) {
+      if (typeof item !== "object" || item === null) continue;
+      const rec = item as Record<string, unknown>;
+      // Hanya pakai `notify` (nama profil WhatsApp), BUKAN `name` (nama yang tersimpan di buku kontak)
+      const profileName = typeof rec.notify === "string" ? rec.notify.trim() : "";
+      if (!profileName) continue;
+
+      for (const jidField of [rec.id, rec.lid, rec.phoneNumber]) {
+        if (typeof jidField === "string" && (jidField.endsWith("@s.whatsapp.net") || jidField.endsWith("@lid"))) {
+          this.deps.store.upsertProfileName(jidField, profileName);
+        }
+      }
+    }
+  }
+
   private async warmupOwnerAndWhitelistLids(): Promise<void> {
     const lidStore = getLidMappingStore(this.activeSocket);
     if (!lidStore?.getLIDsForPNs) return;
@@ -901,10 +936,15 @@ export class ConnectionManager {
           if (rec.phoneNumberToLidMappings) {
             this.ingestLidMappings(rec.phoneNumberToLidMappings);
           }
+          if (Array.isArray(rec.contacts)) {
+            this.rememberContactProfileNames(rec.contacts);
+          }
           if (Array.isArray(rec.messages)) {
             for (const m of rec.messages) {
               if (typeof m === "object" && m !== null) {
-                this.captureInboundViewOnce(m as RawInboundMessage);
+                const rawMsg = m as RawInboundMessage;
+                this.rememberMessageProfileName(rawMsg);
+                this.captureInboundViewOnce(rawMsg);
               }
             }
           }
@@ -912,6 +952,16 @@ export class ConnectionManager {
       };
       rawEmitter.on("messaging-history.set", onHistorySet);
       this.socketDisposers.push(() => rawEmitter.off("messaging-history.set", onHistorySet));
+
+      const onContactsEvent = (contactsPayload: unknown) => {
+        this.rememberContactProfileNames(contactsPayload);
+      };
+      rawEmitter.on("contacts.upsert", onContactsEvent);
+      rawEmitter.on("contacts.update", onContactsEvent);
+      this.socketDisposers.push(() => {
+        rawEmitter.off("contacts.upsert", onContactsEvent);
+        rawEmitter.off("contacts.update", onContactsEvent);
+      });
 
       const onGroupsUpdate = (updates: BaileysEventMap["groups.update"]): void => {
         this.participatingGroupsCache = null;
@@ -1156,7 +1206,9 @@ export class ConnectionManager {
           // Simpan metadata View-Once ke RAM pada tipe "notify" maupun "append" (offline sync / PDO resend)
           // sebelum filter command berjalan, agar mediaKey tidak pernah hilang saat reconnect atau PDO.
           for (const rawItem of upsert.messages) {
-            this.captureInboundViewOnce(rawItem as unknown as RawInboundMessage);
+            const rawMsg = rawItem as unknown as RawInboundMessage;
+            this.rememberMessageProfileName(rawMsg);
+            this.captureInboundViewOnce(rawMsg);
           }
 
           if (upsert.type !== "notify") return;

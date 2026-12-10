@@ -292,9 +292,15 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     }
     const qParticipant =
       typeof contextInfo?.participant === "string" ? normalizeUserJid(contextInfo.participant) : null;
+    const qProfileName = qParticipant ? params.store.getProfileName(qParticipant) : null;
+    const qResolvedSenderId =
+      qParticipant && qParticipant.endsWith("@lid")
+        ? (params.store.getPnForLid(qParticipant) ?? qParticipant)
+        : qParticipant;
     quoted = {
       stanzaId,
-      senderId: qParticipant,
+      senderId: qResolvedSenderId,
+      senderName: qProfileName,
       text: quotedExtracted.text,
       rawMessage: rawQuoted ?? {},
       media: quotedMedia,
