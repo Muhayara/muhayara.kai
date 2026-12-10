@@ -54,7 +54,7 @@ SIZE_KB="$(du -k "${GZ_OUT}" | awk '{print $1}')"
 echo "✅ [backup] Lokal selesai: ${GZ_OUT} (${SIZE_KB} KB, total tersimpan: $(ls -1 "${BACKUP_DIR}"/bot-*.db.gz | wc -l)/${KEEP_COUNT})"
 
 # Upload otomatis ke Google Drive (atau remote rclone lain) bila sudah dikonfigurasi
-RCLONE_DEST="${BACKUP_RCLONE_REMOTE:-gdrive:wa-bot-backups}"
+RCLONE_DEST="${BACKUP_RCLONE_REMOTE:-gdrive:Backup-wabot}"
 RCLONE_REMOTE_NAME="${RCLONE_DEST%%:*}"
 RCLONE_CFG_ARGS=()
 if [ -n "${RCLONE_CONFIG:-}" ] && [ -f "${RCLONE_CONFIG}" ]; then
