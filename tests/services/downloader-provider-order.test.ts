@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { JereXdKeyPool } from "../../src/services/downloader/jerexd-client.js";
 import { probeMediaFile } from "../../src/services/downloader/media-normalizer.js";
 import { downloadInstagramMedia } from "../../src/services/downloader/providers/ig.js";
+import { downloadExtendedPlatformMedia } from "../../src/services/downloader/providers/jerexd-platforms.js";
 import { downloadRedditMedia } from "../../src/services/downloader/providers/reddit.js";
 import { downloadTikTokMedia } from "../../src/services/downloader/providers/tiktok.js";
 import { createLogger } from "../../src/utils/logger.js";
@@ -16,6 +17,46 @@ import * as ytDlp from "../../src/services/downloader/ytdlp-runner.js";
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it.each([
+  { platform: "capcut", url: "https://www.capcut.com/t/sample/", primarySucceeds: true },
+  { platform: "capcut", url: "https://www.capcut.com/t/sample/", primarySucceeds: false },
+  { platform: "fb", url: "https://www.facebook.com/video.php?v=1", primarySucceeds: true },
+  { platform: "fb", url: "https://www.facebook.com/video.php?v=1", primarySucceeds: false },
+] as const)("prioritizes yt-dlp for $platform (yt-dlp succeeds: $primarySucceeds)", async ({
+  platform, url, primarySucceeds,
+}) => {
+  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-extended-order-"));
+  try {
+    const events: string[] = [];
+    const pool = new JereXdKeyPool(["test-key"]);
+    const fallback = platform === "capcut" ? "fetchCapcutMedia" : "fetchFacebookMedia";
+    vi.spyOn(pool, fallback).mockImplementation(async () => {
+      events.push("JereXD");
+      return { items: [{ url: "https://media.example/video.mp4", kind: "video", ext: ".mp4" }], meta: null };
+    });
+    vi.spyOn(urlGuard, "streamHttpDownload").mockImplementation(async ({ destPath }) => {
+      fs.writeFileSync(destPath, "fallback fixture");
+      return true;
+    });
+    vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
+    vi.spyOn(ytDlp, "runYtDlp").mockImplementation(async (args) => {
+      events.push("yt-dlp");
+      expect(args).not.toContain("--proto");
+      if (primarySucceeds) fs.writeFileSync(path.join(jobDir, "primary.mp4"), "primary fixture");
+      return { code: primarySucceeds ? 0 : 1, stdout: "", stderr: "", timedOut: false };
+    });
+
+    const result = await downloadExtendedPlatformMedia({
+      platform, url, jobDir, maxBytes: 1024 * 1024, jerexdPool: pool,
+    });
+    expect(events).toEqual(primarySucceeds ? ["yt-dlp"] : ["yt-dlp", "JereXD"]);
+    expect(result.files).toHaveLength(1);
+    expect(result.errors).toEqual([]);
+  } finally {
+    fs.rmSync(jobDir, { recursive: true, force: true });
+  }
 });
 
 it.each(["savefromins", "RapidAPI"])("combines the first Instagram photo with audio found via %s", async (fallback) => {

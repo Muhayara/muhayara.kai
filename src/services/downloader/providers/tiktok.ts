@@ -200,8 +200,6 @@ async function fallbackYtDlpTikTok(params: {
   const args: string[] = [
     "--ignore-config",
     "--no-playlist",
-    "--proto",
-    "http,https",
     "--max-filesize",
     `${maxMb}M`,
     "-o",

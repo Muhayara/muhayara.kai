@@ -42,12 +42,50 @@ import type { DownloadOutcome, DownloadPlatform } from "../../src/services/downl
 import {
   detectPlatformFromUrl,
   extractUrlsFromText,
+  FileTooLargeError,
   isAllowedPlatformUrl,
   isPrivateOrReservedIp,
+  streamHttpDownload,
 } from "../../src/services/downloader/url-guard.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 
 describe("Multi-Platform Downloader Guards & Parsers", () => {
+  it.each(["interrupted", "too-large"])("cleans up a partial %s transfer", async (mode) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-download-"));
+    const destPath = path.join(dir, "media.mp4");
+    const connectionError = new Error("connection lost");
+    let delivered = false;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (!delivered) {
+          delivered = true;
+          controller.enqueue(new Uint8Array(1024));
+          return;
+        }
+        await nextTurn();
+        if (mode === "interrupted") {
+          controller.error(connectionError);
+          return;
+        }
+        controller.enqueue(new Uint8Array(1024));
+        controller.close();
+      },
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
+    try {
+      const transfer = streamHttpDownload({ url: "https://1.1.1.1/media.mp4", destPath, maxBytes: 1536 });
+      if (mode === "interrupted") {
+        await expect(transfer).rejects.toBe(connectionError);
+      } else {
+        await expect(transfer).rejects.toBeInstanceOf(FileTooLargeError);
+      }
+      expect(fs.existsSync(destPath)).toBe(false);
+    } finally {
+      fetchMock.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("validates official domains per platform and blocks SSRF / spoofed query URLs", () => {
     expect(detectPlatformFromUrl("https://www.instagram.com/reel/ABC123/")).toBe("ig");
     expect(detectPlatformFromUrl("https://www.tiktok.com/@user/video/123")).toBe("tiktok");

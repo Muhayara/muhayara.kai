@@ -123,6 +123,10 @@
 - `.ig` menyimpan foto yang berhasil diunduh dan lanjut mencari audio lewat endpoint atau provider cadangan. Satu foto dengan audio menghasilkan MP4 bersuara.
 - Cookie Instagram, TikTok, YouTube, dan Reddit hanya dicoba setelah jalur publik dan provider yang tersedia. README mencatat urutan tiap command downloader.
 
+### 24. Urutan provider CapCut dan Facebook
+- `yt-dlp` menjadi pilihan pertama setelah menghasilkan video valid pada 3 dari 3 sampel CapCut dan 2 dari 3 sampel Facebook. JereXD gagal di semua sampel kedua platform dan tetap tersedia sebagai cadangan.
+- Fallback `yt-dlp` memakai opsi CLI yang didukung. Transfer HTTP yang terputus atau melewati batas ukuran membersihkan file parsial dan mengembalikan error ke pemanggil.
+
 ---
 
 ## 📋 Rencana Tahap Berikutnya (Menunggu Konfirmasi Eksekusi)
@@ -135,6 +139,9 @@ _Seluruh rencana Slice 1 hingga Slice 5 beserta perluasan 11-Platform Downloader
 
 ### 1. Role Bertingkat & Kuota Download Dinamis
 - **Alasan ditunda:** Pemakai bot saat ini masih sedikit (di bawah 50 orang / masih hitungan jari), sehingga proteksi `ACCESS_MODE=whitelist` + cooldown + anti-spam + AAA Audit Log sudah sangat mencukupi.
+
+### 2. Audio dari postingan foto Instagram tanpa cookies
+- Pencarian provider tambahan ditunda. Pada postingan `Dfp-YaXBX6y`, `.ig` menghasilkan satu JPEG karena provider yang diuji belum memberikan sumber audio.
 
 ---
 

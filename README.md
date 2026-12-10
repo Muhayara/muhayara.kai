@@ -53,10 +53,10 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
 | `.yt`, `.yta` | yt-dlp publik → JereXD (`ytmp4` untuk video, `play` untuk audio) → yt-dlp dengan cookie. Analisis pilihan resolusi menggunakan yt-dlp publik lalu yt-dlp dengan cookie. |
 | `.x` | FxTwitter → VxTwitter → yt-dlp |
 | `.reddit` | JSON Reddit publik → proxy Cloudflare Worker bila dikonfigurasi → yt-dlp → JSON Reddit dengan cookie |
-| `.fb` | JereXD `facebook` → yt-dlp |
+| `.fb` | yt-dlp → JereXD `facebook` |
 | `.threads` | JereXD `threadsv2` → `sssthreads` → `threads` → yt-dlp |
 | `.pin` | JereXD `pin` → `pinterest-downloader` → yt-dlp |
-| `.capcut` | JereXD `capcut` → yt-dlp |
+| `.capcut` | yt-dlp → JereXD `capcut` |
 | `.spotify <link>` | JereXD `spotify` |
 | `.soundcloud` | yt-dlp (ekstrak audio) |
 | `.play`, `.spotify <judul>` | JereXD `play` → yt-dlp `ytsearch1` |

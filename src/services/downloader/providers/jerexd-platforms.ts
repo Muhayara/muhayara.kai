@@ -66,8 +66,6 @@ async function fallbackYtDlpGeneric(params: {
   const args: string[] = [
     "--ignore-config",
     "--no-playlist",
-    "--proto",
-    "http,https",
     "--max-filesize",
     `${maxMb}M`,
     "-o",
@@ -132,8 +130,25 @@ export async function downloadExtendedPlatformMedia(params: {
   readonly logger?: Logger;
 }): Promise<{ files: DownloadedMediaFile[]; errors: string[] }> {
   const { platform, url, jobDir, maxBytes, jerexdPool, logger } = params;
+  const ytDlpFirst = platform === "capcut" || platform === "fb";
+  const downloadWithYtDlp = () => fallbackYtDlpGeneric({
+    prefix: platform,
+    target: url,
+    jobDir,
+    maxBytes,
+    audioOnly: platform === "soundcloud",
+  });
 
   try {
+    if (ytDlpFirst) {
+      const files = await downloadWithYtDlp().catch((err: unknown) => {
+        if (err instanceof FileTooLargeError) throw err;
+        logger?.debug({ platform }, "yt-dlp gagal, mencoba JereXD");
+        return [];
+      });
+      if (files.length > 0) return { files, errors: [] };
+    }
+
     if (jerexdPool?.hasKeys) {
       if (platform === "fb") {
         const res = await jerexdPool.fetchFacebookMedia(url).catch(() => ({ items: [] }));
@@ -212,15 +227,8 @@ export async function downloadExtendedPlatformMedia(params: {
       }
     }
 
-    // Fallback yt-dlp (bekerja langsung untuk Facebook, Threads, Pinterest Video, SoundCloud, CapCut)
-    if (platform !== "spotify") {
-      const ytdlpFiles = await fallbackYtDlpGeneric({
-        prefix: platform,
-        target: url,
-        jobDir,
-        maxBytes,
-        audioOnly: platform === "soundcloud",
-      });
+    if (platform !== "spotify" && !ytDlpFirst) {
+      const ytdlpFiles = await downloadWithYtDlp();
       if (ytdlpFiles.length > 0) {
         return { files: ytdlpFiles, errors: [] };
       }

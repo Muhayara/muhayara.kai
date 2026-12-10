@@ -1,8 +1,8 @@
 import dns from "node:dns/promises";
-import { once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import type { DownloadPlatform } from "./types.js";
 
 export const MAX_URLS_PER_MESSAGE = 5;
@@ -255,32 +255,27 @@ export async function streamHttpDownload(params: {
   }
 
   const reader = response.body.getReader();
-  const out = fs.createWriteStream(params.destPath);
   let written = 0;
 
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
+    await pipeline(async function* () {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) return;
 
-      written += value.byteLength;
-      if (written > params.maxBytes) {
-        await reader.cancel().catch(() => {});
-        throw new FileTooLargeError(`> ${Math.floor(params.maxBytes / (1024 * 1024))} MB`);
+        written += value.byteLength;
+        if (written > params.maxBytes) {
+          throw new FileTooLargeError(`> ${Math.floor(params.maxBytes / (1024 * 1024))} MB`);
+        }
+        yield value;
       }
-
-      if (!out.write(value)) {
-        await once(out, "drain");
-      }
-    }
-
-    out.end();
-    await once(out, "finish");
+    }, fs.createWriteStream(params.destPath));
   } catch (err) {
-    out.destroy();
+    await reader.cancel().catch(() => {});
     fs.rmSync(params.destPath, { force: true });
     throw err;
+  } finally {
+    reader.releaseLock();
   }
 
   if (written === 0) {
