@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createQcCommand } from "../../src/commands/media/qc.js";
 import { IntakeFilter } from "../../src/core/intake.js";
 import { normalizeInboundMessage } from "../../src/core/normalizer.js";
-import { BotDatabase } from "../../src/services/db/store.js";
+import {
+  BotDatabase,
+  CONTACT_NAME_PRIORITY,
+  PROFILE_NAME_PRIORITY,
+  USERNAME_PRIORITY,
+} from "../../src/services/db/store.js";
 import type { StickerService } from "../../src/services/media/sticker-service.js";
 
 describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
@@ -460,5 +465,113 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
       expect.objectContaining({ senderName: "Pengguna", text: "Halo anonim" }),
     );
     expect(captured[2]?.senderName).not.toMatch(/\d{7,}|@/);
+  });
+
+  it("enforces 3-tier display name priority (profile > @username > saved contact) and allows @username in .qc while blocking JIDs", async () => {
+    const jamalPn = "6281299988877@s.whatsapp.net";
+    const jamalLid = "444333222111000@lid";
+    db.upsertJidMapping(jamalLid, jamalPn);
+
+    // 1. Nama Kontak HP masuk duluan (priority 10)
+    db.upsertProfileName(jamalPn, "Jamal", { priority: CONTACT_NAME_PRIORITY });
+    expect(db.getProfileName(jamalLid)).toBe("Jamal");
+
+    // 2. Username WA (@jamal_id) mengalahkan Nama Kontak HP (20 > 10)
+    db.upsertProfileName(jamalLid, "@jamal_id", { priority: USERNAME_PRIORITY });
+    expect(db.getProfileName(jamalPn)).toBe("@jamal_id");
+    expect(db.getProfileName(jamalLid)).toBe("@jamal_id");
+
+    // 3. Nama Kontak HP baru TIDAK boleh menimpa @username
+    db.upsertProfileName(jamalPn, "Jamal Baru", { priority: CONTACT_NAME_PRIORITY });
+    expect(db.getProfileName(jamalPn)).toBe("@jamal_id");
+
+    // 4. Nama Profil WA asli mengalahkan @username (30 > 20)
+    db.upsertProfileName(jamalPn, "Jamal Asli", { priority: PROFILE_NAME_PRIORITY });
+    expect(db.getProfileName(jamalLid)).toBe("Jamal Asli");
+
+    // 5. @username baru TIDAK boleh menimpa Nama Profil WA asli
+    db.upsertProfileName(jamalLid, "@jamal_baru", { priority: USERNAME_PRIORITY });
+    expect(db.getProfileName(jamalPn)).toBe("Jamal Asli");
+
+    // 6. .qc mengizinkan @username dari resolveDisplayName (tidak dibuang jadi 'Pengguna')
+    const captured: string[] = [];
+    const fakeStickerService = {
+      createQuoteChatSticker: async (opts: { senderName: string }) => {
+        captured.push(opts.senderName);
+        return { filePath: "/tmp/fake.webp", isAnimated: false, cleanup: () => {} };
+      },
+    } as unknown as StickerService;
+
+    const groupCtx = normalizeInboundMessage({
+      msg: {
+        key: {
+          id: "GRP_QC_USER_1",
+          remoteJid: "120363413189345556@g.us",
+          fromMe: true,
+        },
+        pushName: "$nurhafizh",
+        message: {
+          extendedTextMessage: {
+            text: ".qc",
+            contextInfo: {
+              stanzaId: "MSG_UNAME_1",
+              participant: "777666555444333@lid",
+              quotedMessage: { conversation: "Kecubung" },
+            },
+          },
+        },
+      },
+      ownerNumbers: ["6289636042080"],
+      botSelfJid: "6289636042080@s.whatsapp.net",
+      botSelfLid: "999888777666@lid",
+      botSelfName: "$nurhafizh",
+      store: db,
+      resolveDisplayName: async () => "@jamal_wa",
+      responder: {
+        reply: async () => "SENT",
+        react: async () => {},
+        sendMedia: async () => "SENT_STICKER",
+      },
+    });
+
+    const qcCmd = createQcCommand(fakeStickerService, ".");
+    await qcCmd.run(groupCtx!, [], "");
+    expect(captured[0]).toBe("@jamal_wa");
+
+    // JID mentah yang bocor dari resolver tetap diblokir -> 'Pengguna'
+    const jidLeakCtx = normalizeInboundMessage({
+      msg: {
+        key: {
+          id: "GRP_QC_JID_LEAK",
+          remoteJid: "120363413189345556@g.us",
+          fromMe: true,
+        },
+        pushName: "$nurhafizh",
+        message: {
+          extendedTextMessage: {
+            text: ".qc",
+            contextInfo: {
+              stanzaId: "MSG_LEAK_1",
+              participant: "777666555444333@lid",
+              quotedMessage: { conversation: "Tes JID" },
+            },
+          },
+        },
+      },
+      ownerNumbers: ["6289636042080"],
+      botSelfJid: "6289636042080@s.whatsapp.net",
+      botSelfLid: "999888777666@lid",
+      botSelfName: "$nurhafizh",
+      store: db,
+      resolveDisplayName: async () => "777666555444333@lid",
+      responder: {
+        reply: async () => "SENT",
+        react: async () => {},
+        sendMedia: async () => "SENT_STICKER",
+      },
+    });
+
+    await qcCmd.run(jidLeakCtx!, [], "");
+    expect(captured[1]).toBe("Pengguna");
   });
 });

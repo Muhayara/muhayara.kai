@@ -207,6 +207,7 @@ export interface BotContext {
   ): Promise<DownloadedInboundMedia>;
   sendSoundSticker?(payload: SoundStickerOutboundPayload): Promise<string | undefined>;
   getProfilePictureUrl?(jid: string): Promise<string | null>;
+  resolveDisplayName?(targetJid: string, chatId?: string): Promise<string | null>;
 }
 
 export interface Command {

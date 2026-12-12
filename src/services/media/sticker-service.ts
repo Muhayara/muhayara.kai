@@ -2324,7 +2324,7 @@ export class StickerService {
         const avatarMarkup = avatarDataUri
           ? `<image href="${avatarDataUri}" x="${avatarX}" y="${avatarY}" width="${avatarSize}" height="${avatarSize}" clip-path="url(#avatarClip)" preserveAspectRatio="xMidYMid slice"/>`
           : `<circle cx="${avatarCx}" cy="${avatarCy}" r="${avatarSize / 2}" fill="${avatarBgColor}"/>
-             <text x="${avatarCx}" y="${avatarCy + 11}" text-anchor="middle" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-size="34" font-weight="700" fill="#FFFFFF">${escapeXml(initials)}</text>`;
+             <text x="${avatarCx}" y="${avatarCy + 11}" text-anchor="middle" font-family="Noto Sans, Liberation Sans, DejaVu Sans, Noto Color Emoji, Apple Color Emoji, Segoe UI Emoji, sans-serif" font-size="34" font-weight="700" fill="#FFFFFF">${escapeXml(initials)}</text>`;
 
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <defs>
@@ -2337,8 +2337,8 @@ export class StickerService {
   </defs>
   ${avatarMarkup}
   <path d="${bubblePath}" fill="${bubbleFill}" filter="url(#bubbleShadow)"/>
-  <text x="${textStartX}" y="${nameY}" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-size="${nameFontSize}" font-weight="700" fill="${nameColor}">${escapeXml(cleanName)}</text>
-  <text x="${textStartX}" y="${firstLineY}" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-size="${fontSize}" font-weight="400" fill="${textColor}">${tspans}</text>
+  <text x="${textStartX}" y="${nameY}" font-family="Noto Sans, Liberation Sans, DejaVu Sans, Noto Color Emoji, Apple Color Emoji, Segoe UI Emoji, sans-serif" font-size="${nameFontSize}" font-weight="700" fill="${nameColor}">${escapeXml(cleanName)}</text>
+  <text x="${textStartX}" y="${firstLineY}" font-family="Noto Sans, Liberation Sans, DejaVu Sans, Noto Color Emoji, Apple Color Emoji, Segoe UI Emoji, sans-serif" font-size="${fontSize}" font-weight="400" fill="${textColor}">${tspans}</text>
   <text x="${timeX}" y="${timeY}" text-anchor="end" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-size="${timeFontSize}" font-weight="400" fill="${timeColor}">${escapeXml(timeLabel)}</text>
 </svg>`;
 

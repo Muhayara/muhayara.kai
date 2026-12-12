@@ -33,16 +33,19 @@ function parseQcArgs(rawArgs: string): {
   return { theme, overrideName: null, text: rest };
 }
 
+const JID_DOMAIN_PATTERN = /@(?:s\.whatsapp\.net|lid|g\.us|broadcast|newsletter)\b/i;
+
 function isNumericOnly(value: string): boolean {
   return /^\+?\d{7,}$/.test(value.trim().replace(/[\s-]/g, ""));
 }
 
 /**
- * Pastikan nama yang ditampilkan pada bubble `.qc` tidak pernah membocorkan nomor HP atau JID/LID.
+ * Pastikan nama yang ditampilkan pada bubble `.qc` tidak pernah membocorkan nomor HP atau JID/LID,
+ * sambil tetap mengizinkan `@username` WhatsApp.
  */
 function sanitizeDisplayName(value: string | null | undefined): string {
   const clean = (value ?? "").trim();
-  if (!clean || isNumericOnly(clean) || clean.includes("@")) {
+  if (!clean || isNumericOnly(clean) || JID_DOMAIN_PATTERN.test(clean)) {
     return "Pengguna";
   }
   return clean;
@@ -97,7 +100,10 @@ export function createQcCommand(
           // Pengirim pesan yang di-reply adalah pengirim perintah itu sendiri
           senderName = sanitizeDisplayName(ctx.pushName);
         } else if (useQuotedSender) {
-          senderName = sanitizeDisplayName(quoted!.senderName);
+          const liveResolved = ctx.resolveDisplayName
+            ? await ctx.resolveDisplayName(targetJid, ctx.chatId).catch(() => null)
+            : null;
+          senderName = sanitizeDisplayName(liveResolved ?? quoted!.senderName);
         } else {
           senderName = sanitizeDisplayName(ctx.pushName);
         }

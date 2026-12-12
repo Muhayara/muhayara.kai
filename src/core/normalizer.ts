@@ -199,6 +199,7 @@ export interface NormalizeMessageParams {
   readonly viewOnceCache?: ViewOnceCache;
   readonly lidToPnLookup?: (lid: string) => string | null | undefined;
   readonly responder: MessageResponder;
+  readonly resolveDisplayName?: (targetJid: string, chatId?: string) => Promise<string | null>;
   readonly getRecentSoundSticker?: (chatId: string, id: string) => InboundMediaDescriptor | undefined;
   readonly createGroupOperations?: (params: {
     readonly groupJid: string;
@@ -414,5 +415,11 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
       params.responder.getProfilePictureUrl
         ? params.responder.getProfilePictureUrl(jid)
         : Promise.resolve(null),
+    ...(params.resolveDisplayName
+      ? {
+          resolveDisplayName: (targetJid: string, targetChatId?: string) =>
+            params.resolveDisplayName!(targetJid, targetChatId ?? chatId),
+        }
+      : {}),
   };
 }

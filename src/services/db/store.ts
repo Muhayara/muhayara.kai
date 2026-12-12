@@ -128,6 +128,15 @@ export interface DatabaseIntegrityStatus {
   };
 }
 
+export const PROFILE_NAME_PRIORITY = 30;
+export const USERNAME_PRIORITY = 20;
+export const CONTACT_NAME_PRIORITY = 10;
+
+export interface ProfileNameEntry {
+  readonly name: string;
+  readonly priority: number;
+}
+
 const UNSAFE_ANDROID_FUSE_PREFIXES = ["/sdcard", "/storage/emulated", "/mnt/sdcard"];
 
 export class BotDatabase {
@@ -203,6 +212,7 @@ export class BotDatabase {
       CREATE TABLE IF NOT EXISTS profile_names (
         jid TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        priority INTEGER NOT NULL DEFAULT 30,
         updated_at INTEGER NOT NULL
       );
 
@@ -259,6 +269,15 @@ export class BotDatabase {
     if (!groupCols.some((c) => c.name === "settings_json")) {
       this.sqlite.exec(
         `ALTER TABLE whitelisted_groups ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'`,
+      );
+    }
+
+    const profileCols = this.sqlite
+      .prepare(`PRAGMA table_info(profile_names)`)
+      .all() as Array<{ name?: string }>;
+    if (!profileCols.some((c) => c.name === "priority")) {
+      this.sqlite.exec(
+        `ALTER TABLE profile_names ADD COLUMN priority INTEGER NOT NULL DEFAULT 30`,
       );
     }
   }
@@ -1033,62 +1052,74 @@ export class BotDatabase {
   public upsertProfileName(
     rawJid: string | null | undefined,
     rawName: string | null | undefined,
-    options?: { readonly overwrite?: boolean },
+    options?: { readonly priority?: number; readonly overwrite?: boolean },
   ): void {
     const jid = normalizeUserJid(rawJid);
     const name = (rawName ?? "").trim().slice(0, 64);
     if (!jid || !name) return;
-    // Jangan timpa nama profil dengan deretan angka/nomor mentah
+    // Jangan simpan deretan angka/nomor mentah atau JID mentah sebagai nama
     if (/^\+?\d{7,}$/.test(name.replace(/[\s-]/g, ""))) return;
+    if (name.includes("@s.whatsapp.net") || name.includes("@lid") || name.includes("@g.us")) return;
 
-    const overwrite = options?.overwrite ?? true;
+    const priority =
+      options?.priority ??
+      (options?.overwrite === false ? CONTACT_NAME_PRIORITY : PROFILE_NAME_PRIORITY);
     const now = Date.now();
 
-    if (!overwrite) {
-      // Fallback (misal nama kontak) tidak boleh menimpa nama profil asli (pushName/notify),
-      // termasuk jika nama profil asli sudah tersimpan di pasangan LID <-> PN-nya.
-      if (this.getProfileName(jid)) return;
-      this.sqlite
-        .prepare(
-          `INSERT INTO profile_names (jid, name, updated_at)
-           VALUES (?, ?, ?)
-           ON CONFLICT(jid) DO NOTHING`,
-        )
-        .run(jid, name, now);
-      return;
-    }
-
     const upsertStmt = this.sqlite.prepare(
-      `INSERT INTO profile_names (jid, name, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(jid) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
+      `INSERT INTO profile_names (jid, name, priority, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(jid) DO UPDATE SET
+         name = CASE WHEN excluded.priority >= profile_names.priority THEN excluded.name ELSE profile_names.name END,
+         priority = CASE WHEN excluded.priority >= profile_names.priority THEN excluded.priority ELSE profile_names.priority END,
+         updated_at = CASE WHEN excluded.priority >= profile_names.priority THEN excluded.updated_at ELSE profile_names.updated_at END`,
     );
-    upsertStmt.run(jid, name, now);
+    upsertStmt.run(jid, name, priority, now);
 
-    // Sinkronkan juga ke pasangan LID <-> PN agar fallback lama tidak menutupi pushName/notify baru
+    // Sinkronkan juga ke pasangan LID <-> PN tanpa pernah menurunkan prioritas yang sudah lebih tinggi
     const altJid = jid.endsWith("@lid") ? this.getPnForLid(jid) : this.getLidForPn(jid);
     if (altJid && altJid !== jid) {
-      upsertStmt.run(altJid, name, now);
+      upsertStmt.run(altJid, name, priority, now);
     }
   }
 
-  public getProfileName(rawJid: string | null | undefined): string | null {
+  public getProfileNameEntry(rawJid: string | null | undefined): ProfileNameEntry | null {
     const jid = normalizeUserJid(rawJid);
     if (!jid) return null;
 
-    const direct = this.sqlite
-      .prepare("SELECT name FROM profile_names WHERE jid = ?")
-      .get(jid) as { name: string } | undefined;
-    if (direct?.name) return direct.name;
+    const selectStmt = this.sqlite.prepare(
+      "SELECT name, priority, updated_at AS updatedAt FROM profile_names WHERE jid = ?",
+    );
+    const direct = selectStmt.get(jid) as
+      | { name: string; priority: number; updatedAt: number }
+      | undefined;
 
-    // Cross-lookup antara LID <-> PN agar tetap ketemu walau contextInfo hanya mengirim LID
+    // Cross-lookup antara LID <-> PN agar selalu memilih sumber dengan prioritas tertinggi
+    // (Nama Profil WA 30 > Username WA 20 > Nama Kontak HP 10)
     const altJid = jid.endsWith("@lid") ? this.getPnForLid(jid) : this.getLidForPn(jid);
-    if (!altJid) return null;
+    const alt = altJid
+      ? (selectStmt.get(altJid) as
+          | { name: string; priority: number; updatedAt: number }
+          | undefined)
+      : undefined;
 
-    const alt = this.sqlite
-      .prepare("SELECT name FROM profile_names WHERE jid = ?")
-      .get(altJid) as { name: string } | undefined;
-    return alt?.name ?? null;
+    if (!direct && !alt) return null;
+    if (direct && !alt) return { name: direct.name, priority: direct.priority };
+    if (!direct && alt) return { name: alt.name, priority: alt.priority };
+
+    if (alt!.priority > direct!.priority) {
+      return { name: alt!.name, priority: alt!.priority };
+    }
+    if (direct!.priority > alt!.priority) {
+      return { name: direct!.name, priority: direct!.priority };
+    }
+    return alt!.updatedAt > direct!.updatedAt
+      ? { name: alt!.name, priority: alt!.priority }
+      : { name: direct!.name, priority: direct!.priority };
+  }
+
+  public getProfileName(rawJid: string | null | undefined): string | null {
+    return this.getProfileNameEntry(rawJid)?.name ?? null;
   }
 
   public checkpointAndClose(): void {

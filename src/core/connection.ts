@@ -5,6 +5,8 @@ import {
   DisconnectReason,
   fetchLatestBaileysVersion,
   makeWASocket,
+  USyncQuery,
+  USyncUser,
   type BaileysEventMap,
   type CacheStore,
   type GroupMetadata,
@@ -15,7 +17,12 @@ import type { Logger } from "pino";
 import * as QRCodeNamespace from "qrcode";
 import type { AppEnv } from "../config/env.js";
 import type { AuditService } from "../services/audit/audit-service.js";
-import type { BotDatabase } from "../services/db/store.js";
+import {
+  CONTACT_NAME_PRIORITY,
+  PROFILE_NAME_PRIORITY,
+  USERNAME_PRIORITY,
+  type BotDatabase,
+} from "../services/db/store.js";
 import type { ViewOnceCache, ViewOnceMediaDescriptor } from "../services/media/view-once.js";
 import {
   isGroupJid,
@@ -135,11 +142,16 @@ export class ConnectionManager {
   private stopping = false;
   private disconnectedSinceMs: number | null = null;
   private botSelfName: string | null = null;
+  private contactsSyncAttemptedThisRun = false;
   private healthTimer: ReturnType<typeof setInterval> | null = null;
   private readonly healthFilePath: string;
 
   private readonly ownerLids = new Set<string>();
   private readonly msgRetryCounterCache = createLruCacheStore(2_000, 1000 * 60 * 15);
+  private readonly usernameLookupCache = new LRUCache<string, string>({
+    max: 500,
+    ttl: 1000 * 60 * 15,
+  });
   private readonly recentSoundStickers = new LRUCache<string, InboundMediaDescriptor>({
     max: 500,
     ttl: 1000 * 60 * 30,
@@ -821,37 +833,63 @@ export class ConnectionManager {
     this.seedKnownOwnerLidsFromStore();
   }
 
+  private formatWhatsAppUsername(raw: unknown): string | null {
+    if (typeof raw !== "string") return null;
+    const clean = raw.trim().replace(/^@+/, "");
+    if (!clean || clean.length > 60) return null;
+    if (/^\+?\d{7,}$/.test(clean.replace(/[\s-]/g, ""))) return null;
+    if (clean.includes("@")) return null;
+    return `@${clean}`;
+  }
+
   private rememberMessageProfileName(rawMsg: RawInboundMessage): void {
+    const key = rawMsg.key as Record<string, unknown> | undefined;
+    const remoteJid = typeof key?.remoteJid === "string" ? key.remoteJid : "";
+    const isGroup = remoteJid.endsWith("@g.us");
+
+    // Simpan juga mapping LID <-> PN secara pasif dari pesan masuk (termasuk di mode self)
+    const pairCandidates = isGroup
+      ? [key?.participant, key?.participantAlt, key?.senderPn]
+      : [key?.remoteJid, key?.remoteJidAlt, key?.participant, key?.participantAlt, key?.senderPn];
+    const normPairs = pairCandidates
+      .filter((v): v is string => typeof v === "string")
+      .map((v) => (v.includes("@") ? normalizeUserJid(v) : toPnJid(v)))
+      .filter((v): v is string => Boolean(v));
+    const foundLid = normPairs.find((v) => isLidJid(v));
+    const foundPn = normPairs.find((v) => isPnJid(v));
+    if (foundLid && foundPn) {
+      this.deps.store.upsertJidMapping(foundLid, foundPn);
+    }
+
     const pushName = typeof rawMsg.pushName === "string" ? rawMsg.pushName.trim() : "";
     if (!pushName) return;
 
-    const key = rawMsg.key as Record<string, unknown> | undefined;
     if (key?.fromMe) {
       this.botSelfName = pushName;
       const self = this.getBotSelfIdentifiers();
       for (const jid of [self.pn, self.lid]) {
         if (jid) {
-          this.deps.store.upsertProfileName(jid, pushName, { overwrite: true });
+          this.deps.store.upsertProfileName(jid, pushName, { priority: PROFILE_NAME_PRIORITY });
         }
       }
       return;
     }
 
-    const remoteJid = typeof key?.remoteJid === "string" ? key.remoteJid : "";
-    const isGroup = remoteJid.endsWith("@g.us");
     const candidates = isGroup
       ? [key?.participant, key?.participantAlt]
       : [key?.participant, key?.participantAlt, key?.remoteJid, key?.remoteJidAlt];
 
     for (const c of candidates) {
       if (typeof c === "string" && (c.endsWith("@s.whatsapp.net") || c.endsWith("@lid"))) {
-        this.deps.store.upsertProfileName(c, pushName, { overwrite: true });
+        this.deps.store.upsertProfileName(c, pushName, { priority: PROFILE_NAME_PRIORITY });
       }
     }
   }
 
   private rememberContactProfileNames(contactsPayload: unknown): void {
     const list = Array.isArray(contactsPayload) ? contactsPayload : [contactsPayload];
+    let savedContactBookEntries = 0;
+
     for (const item of list) {
       if (typeof item !== "object" || item === null) continue;
       const rec = item as Record<string, unknown>;
@@ -874,26 +912,157 @@ export class ConnectionManager {
         .filter((v): v is string => Boolean(v && (isPnJid(v) || isLidJid(v))));
       if (jids.length === 0) continue;
 
-      // Prioritas 1: nama profil WhatsApp asli (`notify` / `verifiedName`) — selalu timpa
+      // Prioritas 1 (30): Nama profil WA yang disetel sendiri oleh user (`notify` / `verifiedName`)
       const profileName =
         (typeof rec.notify === "string" && rec.notify.trim()) ||
         (typeof rec.verifiedName === "string" && rec.verifiedName.trim()) ||
         "";
       if (profileName) {
         for (const jid of jids) {
-          this.deps.store.upsertProfileName(jid, profileName, { overwrite: true });
+          this.deps.store.upsertProfileName(jid, profileName, { priority: PROFILE_NAME_PRIORITY });
         }
-        continue;
       }
 
-      // Prioritas 2 (fallback): `name` (nama kontak tersimpan) — hanya jika nama profil asli belum ada
-      const contactName = typeof rec.name === "string" ? rec.name.trim() : "";
-      if (contactName) {
+      // Prioritas 2 (20): Username WA (`@username`) — fallback utama jika nama profil belum tersedia
+      const rawUsername = typeof rec.username === "string" ? rec.username.trim() : "";
+      const formattedUsername = this.formatWhatsAppUsername(rawUsername);
+      if (formattedUsername) {
         for (const jid of jids) {
-          this.deps.store.upsertProfileName(jid, contactName, { overwrite: false });
+          this.deps.store.upsertProfileName(jid, formattedUsername, { priority: USERNAME_PRIORITY });
         }
+        savedContactBookEntries += 1;
+      }
+
+      // Prioritas 3 (10): Nama kontak tersimpan di HP (`name`) — fallback jika profil & username belum ada
+      const contactName = typeof rec.name === "string" ? rec.name.trim() : "";
+      if (contactName && contactName !== rawUsername) {
+        for (const jid of jids) {
+          this.deps.store.upsertProfileName(jid, contactName, { priority: CONTACT_NAME_PRIORITY });
+        }
+        savedContactBookEntries += 1;
       }
     }
+
+    if (savedContactBookEntries > 0) {
+      this.deps.store.setSetting("contacts_appstate_synced_v1", "1");
+    }
+  }
+
+  private async lookupLiveWhatsAppUsername(targetJid: string): Promise<string | null> {
+    const sock = this.activeSocket as
+      | (WASocket & {
+          executeUSyncQuery?: (
+            q: USyncQuery,
+          ) => Promise<{ readonly list?: ReadonlyArray<{ readonly id?: string; readonly username?: unknown }> } | undefined>;
+        })
+      | null;
+    if (!sock?.executeUSyncQuery) return null;
+
+    const cleanTarget = normalizeUserJid(targetJid);
+    if (!cleanTarget) return null;
+
+    const mappedPn = isLidJid(cleanTarget) ? this.deps.store.getPnForLid(cleanTarget) : null;
+    const queryJid = mappedPn ?? cleanTarget;
+    const cacheKey = queryJid;
+    const cached = this.usernameLookupCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached || null;
+    }
+
+    try {
+      const usyncQuery = new USyncQuery()
+        .withUsernameProtocol()
+        .withContext("interactive")
+        .withUser(new USyncUser().withId(queryJid));
+
+      const result = await Promise.race([
+        sock.executeUSyncQuery(usyncQuery),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 3_000)),
+      ]);
+
+      const match = result?.list?.find((item) => item?.username);
+      const formatted = this.formatWhatsAppUsername(match?.username);
+      this.usernameLookupCache.set(cacheKey, formatted ?? "");
+
+      if (formatted) {
+        this.deps.store.upsertProfileName(cleanTarget, formatted, { priority: USERNAME_PRIORITY });
+        if (queryJid !== cleanTarget) {
+          this.deps.store.upsertProfileName(queryJid, formatted, { priority: USERNAME_PRIORITY });
+        }
+      }
+      return formatted;
+    } catch (err) {
+      this.usernameLookupCache.set(cacheKey, "");
+      this.deps.logger.debug(
+        { targetJid: cleanTarget, err: String(err) },
+        "Skip live lookup username WhatsApp (USync)",
+      );
+      return null;
+    }
+  }
+
+  public async resolveDisplayName(
+    rawTargetJid: string,
+    chatId?: string,
+  ): Promise<string | null> {
+    const targetJid = normalizeUserJid(rawTargetJid);
+    if (!targetJid) return null;
+
+    let entry = this.deps.store.getProfileNameEntry(targetJid);
+    if (entry && entry.priority >= PROFILE_NAME_PRIORITY) {
+      return entry.name;
+    }
+
+    // Step A: Jika di grup dan target masih berupa LID tanpa mapping PN, tarik metadata grup (ter-cache 5 menit)
+    // agar pemetaan LID <-> PN anggota grup terisi dan cross-lookup ke nama profil / kontak langsung ketemu.
+    if (chatId && isGroupJid(chatId) && isLidJid(targetJid) && !this.deps.store.getPnForLid(targetJid)) {
+      await this.getGroupMetadataSnapshot(chatId, false).catch(() => null);
+      entry = this.deps.store.getProfileNameEntry(targetJid);
+      if (entry && entry.priority >= PROFILE_NAME_PRIORITY) {
+        return entry.name;
+      }
+    }
+
+    // Step B: Jika belum punya Nama Profil (30) maupun Username (20), coba live query Username WA (@username)
+    if (!entry || entry.priority < USERNAME_PRIORITY) {
+      await this.lookupLiveWhatsAppUsername(targetJid);
+      entry = this.deps.store.getProfileNameEntry(targetJid);
+    }
+
+    return entry?.name ?? null;
+  }
+
+  private scheduleOneTimeContactAppStateSync(sock: WASocket, generation: number): void {
+    if (this.contactsSyncAttemptedThisRun) return;
+    if (this.deps.store.getSetting("contacts_appstate_synced_v1") === "1") return;
+    const auth = this.loadedAuth;
+    if (!auth || !hasEstablishedWaSession(auth.state.creds)) return;
+
+    this.contactsSyncAttemptedThisRun = true;
+    const timer = setTimeout(() => {
+      void (async () => {
+        if (this.stopping || generation !== this.socketGeneration || !this.isConnected) return;
+        if (this.deps.store.getSetting("contacts_appstate_synced_v1") === "1") return;
+        if (typeof sock.resyncAppState !== "function") return;
+
+        try {
+          await auth.state.keys.set({
+            "app-state-sync-version": { critical_unblock_low: null },
+          });
+          await sock.resyncAppState(["critical_unblock_low"], false);
+          this.deps.store.setSetting("contacts_appstate_synced_v1", "1");
+          this.deps.logger.info(
+            "Sinkronisasi satu kali buku kontak & username WhatsApp (critical_unblock_low) selesai.",
+          );
+        } catch (err) {
+          this.deps.logger.debug(
+            { err: String(err) },
+            "Skip resync satu kali buku kontak (critical_unblock_low)",
+          );
+        }
+      })();
+    }, 5_000);
+    timer.unref();
   }
 
   private async warmupOwnerAndWhitelistLids(): Promise<void> {
@@ -1195,10 +1364,10 @@ export class ConnectionManager {
               const normMePn = normalizeUserJid(meJid);
               const normMeLid = normalizeUserJid(meLid);
               if (normMePn) {
-                this.deps.store.upsertProfileName(normMePn, meName, { overwrite: true });
+                this.deps.store.upsertProfileName(normMePn, meName, { priority: PROFILE_NAME_PRIORITY });
               }
               if (normMeLid) {
-                this.deps.store.upsertProfileName(normMeLid, meName, { overwrite: true });
+                this.deps.store.upsertProfileName(normMeLid, meName, { priority: PROFILE_NAME_PRIORITY });
               }
             }
 
@@ -1229,6 +1398,7 @@ export class ConnectionManager {
             if (this.deps.env.accessMode !== "self") {
               void this.warmupOwnerAndWhitelistLids();
             }
+            this.scheduleOneTimeContactAppStateSync(sock, generation);
           }
 
           if (connection === "close") {
@@ -1369,6 +1539,7 @@ export class ConnectionManager {
               store: this.deps.store,
               viewOnceCache: this.deps.viewOnceCache,
               responder: this.sender,
+              resolveDisplayName: (targetJid, chatId) => this.resolveDisplayName(targetJid, chatId),
               getRecentSoundSticker: (chatId, id) => this.recentSoundStickers.get(`${chatId}:${id}`),
               createGroupOperations: (groupParams) =>
                 this.createGroupOperationsForMessage(groupParams),
