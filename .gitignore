@@ -1,12 +1,14 @@
 node_modules/
 dist/
 data/
+data-self/
 logs/
 coverage/
 *.tsbuildinfo
 .env
 .env.*
 !.env.example
+!.env.self.example
 *.db
 *.db-shm
 *.db-wal

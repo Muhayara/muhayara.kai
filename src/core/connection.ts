@@ -1148,7 +1148,9 @@ export class ConnectionManager {
                 dmOnly: this.deps.env.dmOnly,
                 accessMode: this.deps.env.accessMode,
               },
-              "✅ Terhubung ke WhatsApp! Bot siap melayani DM & Grup Whitelist.",
+              this.deps.env.accessMode === "self"
+                ? "✅ Terhubung ke WhatsApp! Mode Self-Only aktif (siap melayani akun sendiri di semua DM & Grup)."
+                : "✅ Terhubung ke WhatsApp! Bot siap melayani DM & Grup Whitelist.",
             );
 
             this.deps.audit?.record({
