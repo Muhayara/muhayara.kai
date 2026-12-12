@@ -36,7 +36,7 @@ export function createStickerCommand(
     category: "media",
     description:
       "Ubah foto, GIF, atau video menjadi stiker WhatsApp utuh tanpa crop (tambahkan 'crop', 'atas', atau 'bawah' jika ingin di-crop 1:1).",
-    usage: "s [crop|atas|bawah|full] [50s] [10fps] [Nama Pack | Author]",
+    usage: "s [crop|atas|bawah|full] [64p|144p|256p|512p|hd] [50s] [10fps] [Nama Pack | Author]",
     permission: "whitelist",
     cooldownMs: 2_500,
     async run(ctx, _args, rawArgs) {
@@ -48,6 +48,7 @@ export function createStickerCommand(
             `• Kirim/reply foto, GIF, atau video (utuh tanpa crop): \`${defaultPrefix}s\``,
             `• Mode crop 1:1 tengah: \`${defaultPrefix}s crop\``,
             `• Mode crop bagian atas/bawah: \`${defaultPrefix}s atas\` atau \`${defaultPrefix}s bawah\``,
+            `• Opsi resolusi gambar statis: \`${defaultPrefix}s 64p\` (burik), \`${defaultPrefix}s 144p\`, \`${defaultPrefix}s 256p\`, \`${defaultPrefix}s hd\``,
             `• Kustom nama pack: \`${defaultPrefix}s Pack Keren | Kai\` atau \`${defaultPrefix}s crop Pack Keren | Kai\``,
           ].join("\n"),
         );
@@ -63,14 +64,12 @@ export function createStickerCommand(
       const downloaded = await ctx.downloadMedia(target, 25 * 1024 * 1024);
 
       try {
-        const { maxDurationSec, maxBytes, maxFps, cleanedRawArgs } = extractStickerMediaOverrides(
-          rawArgs,
-          {
+        const { maxDurationSec, maxBytes, maxFps, resolution, cleanedRawArgs } =
+          extractStickerMediaOverrides(rawArgs, {
             maxAllowedBytes: stickerService.maxSoundStickerBytes,
             maxAllowedFps: HARD_MAX_EXPLICIT_FPS,
             hardMaxSec: MAX_STICKER_DURATION_SEC,
-          },
-        );
+          });
         const { cropMode, packMeta } = parseStickerCommandOptions(
           cleanedRawArgs,
           stickerService.defaultPackMeta,
@@ -90,6 +89,7 @@ export function createStickerCommand(
           ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           ...(maxFps !== undefined ? { maxFps } : {}),
+          ...(resolution !== undefined ? { resolution } : {}),
         });
 
         try {

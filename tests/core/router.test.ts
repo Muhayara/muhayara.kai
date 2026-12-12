@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHelpCommand } from "../../src/commands/general/help.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
 import { createAddCommand } from "../../src/commands/owner/add.js";
+import { createBlacklistCommand } from "../../src/commands/owner/blacklist.js";
 import { createWhitelistCommand } from "../../src/commands/owner/whitelist.js";
 import { parseEnv } from "../../src/config/env.js";
 import type { ParticipatingGroupSummary } from "../../src/core/connection.js";
@@ -298,5 +299,127 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     // Disabled command (.dl) produces no reply even from self
     await selfRouter.dispatch(buildCtx(true, ".dl https://example.com"));
     expect(selfReplies).toHaveLength(1);
+  });
+
+  it("supports group blacklist in ACCESS_MODE=self (.bl/.unbl + BLACKLISTED_GROUPS) so Bot #3 stays silent in main-bot groups", async () => {
+    const mainBotGroup = "120363413189345556@g.us";
+    const otherGroup = "120363999999@g.us";
+    const envGroup = "120363432653018722@g.us";
+
+    const env = parseEnv({
+      ACCESS_MODE: "self",
+      ENABLED_COMMANDS: "s,sa,sac,smeme,qc,qct,bl,help",
+      BLACKLISTED_GROUPS: `${envGroup}, invalid-id`,
+    });
+    expect(env.blacklistedGroups).toEqual([envGroup]);
+
+    const envSet = new Set(env.blacklistedGroups ?? []);
+    const selfIntake = new IntakeFilter({
+      dmOnly: false,
+      selfOnly: true,
+      botStartedAtMs: Date.now() - 5_000,
+      isGroupBlacklisted: (jid) => envSet.has(jid) || db.isGroupBlacklisted(jid),
+      canBypassBlacklistedGroup: (msg) => {
+        const text = (msg.message?.conversation as string | undefined)?.trim() ?? "";
+        return text.startsWith(".unbl") || text.startsWith(".bl del");
+      },
+    });
+
+    const blCmd = createBlacklistCommand({
+      store: db,
+      envBlacklistedGroups: env.blacklistedGroups ?? [],
+      defaultPrefix: ".",
+      groupProviders: {
+        listParticipatingGroups: async () => [
+          { jid: mainBotGroup, subject: "Muhayara Corp", participantsCount: 6 },
+          { jid: otherGroup, subject: "Grup Santai", participantsCount: 4 },
+        ],
+        getGroupSummary: async (jid) =>
+          jid === mainBotGroup
+            ? { jid: mainBotGroup, subject: "Muhayara Corp", participantsCount: 6 }
+            : null,
+      },
+    });
+
+    const blReplies: string[] = [];
+    const makeCtx = (remoteJid: string, text: string) =>
+      normalizeInboundMessage({
+        msg: {
+          key: { id: `BL_${Math.random()}`, remoteJid, fromMe: true },
+          pushName: "$nurhafizh",
+          message: { conversation: text },
+        },
+        ownerNumbers: [],
+        store: db,
+        responder: {
+          reply: async (_cid, t) => {
+            blReplies.push(t);
+            return "r";
+          },
+          react: async () => {},
+        },
+      })!;
+
+    // 1. Ketik `.bl` langsung di grup Muhayara Corp -> masuk blacklist
+    await blCmd.run(makeCtx(mainBotGroup, ".bl"), [], "");
+    expect(db.isGroupBlacklisted(mainBotGroup)).toBe(true);
+    expect(blReplies.at(-1)).toContain("Muhayara Corp");
+
+    // 2. Setelah di-blacklist, perintah `.s` di Muhayara Corp & envGroup diblokir senyap oleh IntakeFilter
+    const nowSec = Math.floor(Date.now() / 1000);
+    expect(
+      selfIntake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "BLK_1", remoteJid: mainBotGroup, fromMe: true },
+          messageTimestamp: nowSec,
+          message: { conversation: ".s" },
+        },
+      }),
+    ).toEqual({ ok: false, reason: "group_blacklisted" });
+
+    expect(
+      selfIntake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "BLK_ENV_1", remoteJid: envGroup, fromMe: true },
+          messageTimestamp: nowSec,
+          message: { conversation: ".qc" },
+        },
+      }),
+    ).toEqual({ ok: false, reason: "group_blacklisted" });
+
+    // 3. Grup lain tetap diterima normal, dan `.unbl` di grup ter-blacklist tetap boleh lewat
+    expect(
+      selfIntake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "ALLOW_OTHER_1", remoteJid: otherGroup, fromMe: true },
+          messageTimestamp: nowSec,
+          message: { conversation: ".s" },
+        },
+      }),
+    ).toEqual({ ok: true });
+
+    expect(
+      selfIntake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "UNBL_1", remoteJid: mainBotGroup, fromMe: true },
+          messageTimestamp: nowSec,
+          message: { conversation: ".unbl" },
+        },
+      }),
+    ).toEqual({ ok: true });
+
+    // 4. `.bl list` dari Self-DM menampilkan kedua grup (DB + env), lalu `.bl del 1` menghapus Muhayara Corp
+    const dmJid = "6289636042080@s.whatsapp.net";
+    await blCmd.run(makeCtx(dmJid, ".bl list"), ["list"], "list");
+    expect(blReplies.at(-1)).toContain("Muhayara Corp");
+    expect(blReplies.at(-1)).toContain(envGroup);
+
+    await blCmd.run(makeCtx(dmJid, ".bl del 1"), ["del", "1"], "del 1");
+    expect(db.isGroupBlacklisted(mainBotGroup)).toBe(false);
+    expect(blReplies.at(-1)).toContain("dihapus dari blacklist");
   });
 });

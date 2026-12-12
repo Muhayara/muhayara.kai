@@ -21,6 +21,13 @@ export interface WhitelistedGroupRow {
   readonly createdAt: number;
 }
 
+export interface BlacklistedGroupRow {
+  readonly jid: string;
+  readonly name: string;
+  readonly addedBy: string;
+  readonly createdAt: number;
+}
+
 export interface GroupModerationSettings {
   readonly antilink: boolean;
   readonly welcome: boolean;
@@ -196,6 +203,13 @@ export class BotDatabase {
         added_by TEXT NOT NULL,
         created_at INTEGER NOT NULL,
         settings_json TEXT NOT NULL DEFAULT '{}'
+      );
+
+      CREATE TABLE IF NOT EXISTS blacklisted_groups (
+        jid TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        added_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS command_stats (
@@ -524,6 +538,95 @@ export class BotDatabase {
     const partial = all.filter((g) => norm(g.name).includes(targetNorm));
     if (partial.length === 1) {
       this.sqlite.prepare(`DELETE FROM whitelisted_groups WHERE jid = ?`).run(partial[0]!.jid);
+      return { removed: partial[0]!, ambiguous: [] };
+    }
+    if (partial.length > 1) {
+      return { removed: null, ambiguous: partial };
+    }
+
+    return { removed: null, ambiguous: [] };
+  }
+
+  public addBlacklistedGroup(params: {
+    readonly jid: string;
+    readonly name: string;
+    readonly addedBy: string;
+  }): BlacklistedGroupRow {
+    const cleanJid = params.jid.trim();
+    if (!isGroupJid(cleanJid)) {
+      throw new Error("JID grup tidak valid (harus berakhiran @g.us).");
+    }
+    const cleanName = params.name.trim() || cleanJid;
+    const now = Date.now();
+
+    this.sqlite
+      .prepare(
+        `INSERT INTO blacklisted_groups (jid, name, added_by, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(jid) DO UPDATE SET name = excluded.name`,
+      )
+      .run(cleanJid, cleanName, params.addedBy, now);
+
+    return this.sqlite
+      .prepare(
+        `SELECT jid, name, added_by AS addedBy, created_at AS createdAt
+         FROM blacklisted_groups WHERE jid = ? LIMIT 1`,
+      )
+      .get(cleanJid) as unknown as BlacklistedGroupRow;
+  }
+
+  public listBlacklistedGroups(): BlacklistedGroupRow[] {
+    return this.sqlite
+      .prepare(
+        `SELECT jid, name, added_by AS addedBy, created_at AS createdAt
+         FROM blacklisted_groups ORDER BY created_at ASC, name ASC`,
+      )
+      .all() as unknown as BlacklistedGroupRow[];
+  }
+
+  public isGroupBlacklisted(jid: string | null | undefined): boolean {
+    if (!jid || !isGroupJid(jid)) return false;
+    const row = this.sqlite
+      .prepare(`SELECT 1 AS ok FROM blacklisted_groups WHERE jid = ? LIMIT 1`)
+      .get(jid.trim()) as { ok?: number } | undefined;
+    return row?.ok === 1;
+  }
+
+  public removeBlacklistedGroup(jidOrNameQuery: string): {
+    readonly removed: BlacklistedGroupRow | null;
+    readonly ambiguous: readonly BlacklistedGroupRow[];
+  } {
+    const query = jidOrNameQuery.trim();
+    if (!query) return { removed: null, ambiguous: [] };
+
+    if (isGroupJid(query)) {
+      const existing = this.sqlite
+        .prepare(
+          `SELECT jid, name, added_by AS addedBy, created_at AS createdAt
+           FROM blacklisted_groups WHERE jid = ? LIMIT 1`,
+        )
+        .get(query) as unknown as BlacklistedGroupRow | undefined;
+      if (!existing) return { removed: null, ambiguous: [] };
+      this.sqlite.prepare(`DELETE FROM blacklisted_groups WHERE jid = ?`).run(query);
+      return { removed: existing, ambiguous: [] };
+    }
+
+    const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+    const targetNorm = norm(query);
+    const all = this.listBlacklistedGroups();
+
+    const exact = all.filter((g) => norm(g.name) === targetNorm);
+    if (exact.length === 1) {
+      this.sqlite.prepare(`DELETE FROM blacklisted_groups WHERE jid = ?`).run(exact[0]!.jid);
+      return { removed: exact[0]!, ambiguous: [] };
+    }
+    if (exact.length > 1) {
+      return { removed: null, ambiguous: exact };
+    }
+
+    const partial = all.filter((g) => norm(g.name).includes(targetNorm));
+    if (partial.length === 1) {
+      this.sqlite.prepare(`DELETE FROM blacklisted_groups WHERE jid = ?`).run(partial[0]!.jid);
       return { removed: partial[0]!, ambiguous: [] };
     }
     if (partial.length > 1) {

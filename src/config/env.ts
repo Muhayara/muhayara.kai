@@ -25,6 +25,7 @@ export interface AppEnv {
   readonly waBrowserProfile: WaBrowserProfile;
   readonly accessMode: AccessMode;
   readonly enabledCommands: readonly string[] | null;
+  readonly blacklistedGroups?: readonly string[];
   readonly dmOnly: boolean;
   readonly logLevel: LogLevel;
   readonly dbPath: string;
@@ -76,6 +77,7 @@ const RawEnvSchema = z.object({
     .pipe(WaBrowserProfileSchema),
   ACCESS_MODE: AccessModeSchema.default("whitelist"),
   ENABLED_COMMANDS: z.string().optional().default(""),
+  BLACKLISTED_GROUPS: z.string().optional().default(""),
   DM_ONLY: parseBoolFlag("true"),
   LOG_LEVEL: LogLevelSchema.default("info"),
   DB_PATH: z.string().trim().min(1).default("./data/bot.db"),
@@ -180,6 +182,14 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
   ];
   const enabledCommands = parsedEnabledCommands.length > 0 ? parsedEnabledCommands : null;
 
+  const blacklistedGroups = [
+    ...new Set(
+      data.BLACKLISTED_GROUPS.split(",")
+        .map((g) => g.trim())
+        .filter((g) => g.endsWith("@g.us")),
+    ),
+  ];
+
   const rawPairingDigits = extractDigits(data.PAIRING_NUMBER);
   let pairingNumber: string | null = null;
   if (data.PAIRING_NUMBER.trim().length > 0) {
@@ -210,6 +220,7 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     waBrowserProfile: data.WA_BROWSER_PROFILE,
     accessMode: data.ACCESS_MODE,
     enabledCommands,
+    blacklistedGroups,
     dmOnly: data.DM_ONLY,
     logLevel: data.LOG_LEVEL,
     dbPath: data.DB_PATH,

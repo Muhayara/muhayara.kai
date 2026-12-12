@@ -61,6 +61,7 @@ import { createTtpCommand } from "./commands/media/ttp.js";
 import { createWmCommand } from "./commands/media/wm.js";
 import { createAddCommand } from "./commands/owner/add.js";
 import { createBackupCommand } from "./commands/owner/backup.js";
+import { createBlacklistCommand } from "./commands/owner/blacklist.js";
 import { createHealthCommand } from "./commands/owner/health.js";
 import { createLogExportCommand } from "./commands/owner/logexport.js";
 import { createLogsCommand } from "./commands/owner/logs.js";
@@ -129,13 +130,17 @@ async function main(): Promise<void> {
   store.purgeStaleAiSessions();
 
   const isSelfMode = env.accessMode === "self";
+  const envBlacklistedGroupSet = new Set(env.blacklistedGroups ?? []);
   let connectionRef: ConnectionManager | null = null;
   const intake = new IntakeFilter({
     dmOnly: env.dmOnly,
     selfOnly: isSelfMode,
     botStartedAtMs: startedAtMs,
     isGroupWhitelisted: (groupJid) => store.isGroupWhitelisted(groupJid),
+    isGroupBlacklisted: (groupJid) =>
+      envBlacklistedGroupSet.has(groupJid) || store.isGroupBlacklisted(groupJid),
     canOwnerBootstrapGroup: (msg) => connectionRef?.isOwnerBootstrapGroupCommand(msg) ?? false,
+    canBypassBlacklistedGroup: (msg) => connectionRef?.isSelfBlacklistControlCommand(msg) ?? false,
   });
 
   const registry = new CommandRegistry({ enabledCommands: env.enabledCommands });
@@ -236,6 +241,17 @@ async function main(): Promise<void> {
   };
   registry.register(createAddCommand(store, lidResolver, audit, defaultPrefix, groupProviders));
   registry.register(createWhitelistCommand(store, lidResolver, audit, defaultPrefix, groupProviders));
+  if (isSelfMode) {
+    registry.register(
+      createBlacklistCommand({
+        store,
+        envBlacklistedGroups: env.blacklistedGroups ?? [],
+        audit,
+        defaultPrefix,
+        groupProviders,
+      }),
+    );
+  }
   registry.register(createLogsCommand(audit, defaultPrefix));
   registry.register(createLogExportCommand(audit, tmpRoot, defaultPrefix));
   registry.register(createHealthCommand(healthService, audit, defaultPrefix));

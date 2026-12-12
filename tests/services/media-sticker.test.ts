@@ -27,6 +27,7 @@ import {
 } from "../../src/services/media/audio-sticker-proto.js";
 import {
   buildStickerVideoFilter,
+  extractStickerMediaOverrides,
   MAX_SOUND_DURATION_SEC,
   parseStickerCommandOptions,
   probeMediaFile,
@@ -1701,6 +1702,94 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
         }
       } finally {
         longStk.cleanup();
+      }
+
+      // 7. Resolution overrides for static image stickers (.s) and static image + audio sound stickers (.sa/.sac)
+      const parsedRes1 = extractStickerMediaOverrides("64p Pack Burik | Kai", {
+        maxAllowedBytes: 950 * 1024,
+        maxAllowedFps: 120,
+      });
+      expect(parsedRes1.resolution).toBe(64);
+      expect(parsedRes1.cleanedRawArgs).toBe("Pack Burik | Kai");
+
+      const parsedRes2 = extractStickerMediaOverrides("crop hd Pack HD | 144p", {
+        maxAllowedBytes: 950 * 1024,
+        maxAllowedFps: 120,
+      });
+      expect(parsedRes2.resolution).toBe(512);
+      expect(parsedRes2.cleanedRawArgs).toBe("crop Pack HD | 144p");
+
+      const parsedRes3 = extractStickerMediaOverrides("128x128", {
+        maxAllowedBytes: 950 * 1024,
+        maxAllowedFps: 120,
+      });
+      expect(parsedRes3.resolution).toBe(128);
+
+      expect(buildStickerVideoFilter("full", undefined, 64, 16)).toContain("scale=64:64:");
+      expect(buildStickerVideoFilter("full", undefined, 64, 16)).toContain("scale=512:512:");
+
+      // Render a noisy static photo at 64p vs 512p (HD) + static image sound sticker at 128p
+      const noisyPhoto = path.join(tmpDir, "noisy_photo.png");
+      execFileSync(
+        "ffmpeg",
+        [
+          "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i", "mandelbrot=size=512x512:rate=1",
+          "-frames:v", "1", noisyPhoto,
+        ],
+        { timeout: 15_000 },
+      );
+
+      const lowResStk = await service.createSticker({
+        actorId,
+        inputPath: noisyPhoto,
+        forceAnimated: false,
+        cropMode: "full",
+        resolution: 64,
+      });
+      const hdStk = await service.createSticker({
+        actorId,
+        inputPath: noisyPhoto,
+        forceAnimated: false,
+        cropMode: "full",
+        resolution: 512,
+      });
+      try {
+        expect(lowResStk.isAnimated).toBe(false);
+        expect(hdStk.isAnimated).toBe(false);
+        // 64p downscaled detail must be noticeably smaller/softer than sharp 512p HD
+        expect(lowResStk.sizeBytes).toBeLessThan(hdStk.sizeBytes);
+        expect(hdStk.sizeBytes).toBeLessThanOrEqual(95 * 1024);
+      } finally {
+        lowResStk.cleanup();
+        hdStk.cleanup();
+      }
+
+      const staticSoundAudio = path.join(tmpDir, "static_sound_voice.ogg");
+      execFileSync(
+        "ffmpeg",
+        [
+          "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i", "sine=frequency=520:duration=2",
+          "-c:a", "libopus", staticSoundAudio,
+        ],
+        { timeout: 10_000 },
+      );
+      const staticSoundRes = await service.createSoundStickerFromPair({
+        actorId,
+        visualPath: noisyPhoto,
+        visualKind: "image",
+        audioInputPath: staticSoundAudio,
+        cropMode: "center",
+        resolution: 128,
+      });
+      try {
+        const ssBytes = fs.readFileSync(staticSoundRes.stickerFilePath);
+        expect(staticSoundRes.audioSeconds).toBeGreaterThanOrEqual(1);
+        expect(extractWhatsappExifJson(ssBytes)?.["sound-sha256"]).toBeTruthy();
+        expect(ssBytes.length).toBeLessThan(950 * 1024);
+      } finally {
+        staticSoundRes.cleanup();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

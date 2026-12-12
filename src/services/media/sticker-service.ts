@@ -212,8 +212,18 @@ export interface StickerMediaOverrides {
   readonly maxDurationSec?: number;
   readonly maxBytes?: number;
   readonly maxFps?: number;
+  readonly resolution?: number;
   readonly cleanedRawArgs: string;
 }
+
+const RESOLUTION_PRESETS: Readonly<Record<string, number>> = {
+  burik: 64,
+  pixel: 64,
+  low: 144,
+  rendah: 144,
+  hd: 512,
+  tajam: 512,
+};
 
 export function extractStickerMediaOverrides(
   rawArgs: string,
@@ -224,10 +234,15 @@ export function extractStickerMediaOverrides(
   },
 ): StickerMediaOverrides {
   const hardMaxSec = limits.hardMaxSec ?? HARD_MAX_EXPLICIT_STICKER_SEC;
-  const tokens = rawArgs.trim().split(/\s+/).filter(Boolean);
+  // Hanya ekstrak override sebelum tanda '|' agar nama pack/author setelah '|' tidak tersentuh
+  const pipeIdx = rawArgs.indexOf("|");
+  const headSection = pipeIdx >= 0 ? rawArgs.slice(0, pipeIdx) : rawArgs;
+  const tailSection = pipeIdx >= 0 ? rawArgs.slice(pipeIdx) : "";
+  const tokens = headSection.trim().split(/\s+/).filter(Boolean);
   let maxDurationSec: number | undefined;
   let maxBytes: number | undefined;
   let maxFps: number | undefined;
+  let resolution: number | undefined;
   const kept: string[] = [];
 
   for (const token of tokens) {
@@ -267,14 +282,50 @@ export function extractStickerMediaOverrides(
       }
     }
 
+    const resPMatch = /^(\d{2,4})(?:p|px)$/i.exec(token);
+    if (resPMatch && resolution === undefined) {
+      const res = Number(resPMatch[1]);
+      if (Number.isFinite(res) && res >= 16) {
+        resolution = Math.min(1024, Math.max(16, res));
+        continue;
+      }
+    }
+
+    const resWxHMatch = /^(\d{2,4})x(\d{2,4})$/i.exec(token);
+    if (resWxHMatch && resolution === undefined) {
+      const w = Number(resWxHMatch[1]);
+      const h = Number(resWxHMatch[2]);
+      const maxDim = Math.max(w, h);
+      if (Number.isFinite(maxDim) && maxDim >= 16) {
+        resolution = Math.min(1024, Math.max(16, maxDim));
+        continue;
+      }
+    }
+
+    const presetRes = RESOLUTION_PRESETS[token.toLowerCase()];
+    if (
+      presetRes !== undefined &&
+      resolution === undefined &&
+      (kept.length === 0 || (kept.length === 1 && kept[0]!.toLowerCase() in CROP_MODE_KEYWORDS))
+    ) {
+      resolution = presetRes;
+      continue;
+    }
+
     kept.push(token);
   }
+
+  const cleanedHead = kept.join(" ");
+  const cleanedRawArgs = tailSection
+    ? (cleanedHead ? `${cleanedHead} ${tailSection.trimStart()}` : tailSection.trimStart())
+    : cleanedHead;
 
   return {
     ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
     ...(maxBytes !== undefined ? { maxBytes } : {}),
     ...(maxFps !== undefined ? { maxFps } : {}),
-    cleanedRawArgs: kept.join(" "),
+    ...(resolution !== undefined ? { resolution } : {}),
+    cleanedRawArgs,
   };
 }
 
@@ -326,13 +377,14 @@ export function buildStickerVideoFilter(
   cropMode: StickerCropMode = "center",
   fps?: number,
   detailScale: number = 512,
+  minDetailScale: number = 128,
 ): string {
   const stages: string[] = [];
   if (fps && fps > 0) {
     stages.push("setpts=PTS-STARTPTS", `fps=${fps}:start_time=0:round=zero`);
   }
 
-  const clampedDetail = Math.max(128, Math.min(512, Math.floor(detailScale / 2) * 2));
+  const clampedDetail = Math.max(minDetailScale, Math.min(512, Math.floor(detailScale / 2) * 2));
   const usePreSmooth = clampedDetail < 512;
 
   if (cropMode === "full") {
@@ -681,10 +733,25 @@ export class StickerService {
     outPath: string,
     meta: StickerExifMetadata,
     cropMode: StickerCropMode = "center",
+    options?: {
+      readonly resolution?: number;
+      readonly maxBytes?: number;
+    },
   ): Promise<number> {
-    const qualities = [80, 62, 45, 30];
+    const targetMaxBytes = Math.max(
+      32 * 1024,
+      options?.maxBytes ?? MAX_STATIC_STICKER_BYTES,
+    );
+    const requestedRes = options?.resolution;
+    const effectiveDetail =
+      requestedRes !== undefined ? Math.max(16, Math.min(512, requestedRes)) : 512;
+    const isHighQualityBudget = targetMaxBytes >= 200 * 1024 || (requestedRes !== undefined && requestedRes >= 512);
+    const qualities = isHighQualityBudget
+      ? [95, 90, 82, 72, 60, 45, 30]
+      : [85, 72, 58, 45, 30];
+    const compressionLevel = isHighQualityBudget ? "5" : "4";
     const rawWebpPath = `${outPath}.raw.webp`;
-    const filter = buildStickerVideoFilter(cropMode);
+    const filter = buildStickerVideoFilter(cropMode, undefined, effectiveDetail, 16);
 
     try {
       for (const q of qualities) {
@@ -706,7 +773,7 @@ export class StickerService {
           "-lossless",
           "0",
           "-compression_level",
-          "4",
+          compressionLevel,
           "-q:v",
           String(q),
           "-an",
@@ -719,7 +786,7 @@ export class StickerService {
 
         const withExif = injectWebpExif(fs.readFileSync(rawWebpPath), meta);
         fs.writeFileSync(outPath, withExif);
-        if (withExif.length <= MAX_STATIC_STICKER_BYTES || q === qualities.at(-1)) {
+        if (withExif.length <= targetMaxBytes || q === qualities.at(-1)) {
           return withExif.length;
         }
       }
@@ -988,6 +1055,7 @@ export class StickerService {
     readonly maxDurationSec?: number;
     readonly maxBytes?: number;
     readonly maxFps?: number;
+    readonly resolution?: number;
   }): Promise<GeneratedStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
     const cropMode = params.cropMode ?? "full";
@@ -1029,7 +1097,9 @@ export class StickerService {
               effectiveMaxBytes,
               effectiveMaxFps,
             )
-          : await this.renderStaticWebpWithExif(params.inputPath, outPath, meta, cropMode);
+          : await this.renderStaticWebpWithExif(params.inputPath, outPath, meta, cropMode, {
+              ...(params.resolution !== undefined ? { resolution: params.resolution } : {}),
+            });
 
         return {
           filePath: outPath,
@@ -1772,6 +1842,7 @@ export class StickerService {
     readonly maxDurationSec?: number;
     readonly maxBytes?: number;
     readonly maxFps?: number;
+    readonly resolution?: number;
     readonly onQueued?: QueueWaitListener;
   }): Promise<GeneratedSoundStickerResult> {
     const meta = params.packMeta ?? this.defaultPackMeta;
@@ -1798,7 +1869,14 @@ export class StickerService {
         const renderVisualTask = async (): Promise<void> => {
           if (params.visualKind === "sticker") {
             const rawWebp = fs.readFileSync(params.visualPath);
-            fs.writeFileSync(stickerPath, rawWebp);
+            if (params.resolution !== undefined && !isAnimatedWebp(rawWebp)) {
+              await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta, cropMode, {
+                resolution: params.resolution,
+                maxBytes: effectiveMaxBytes,
+              });
+            } else {
+              fs.writeFileSync(stickerPath, rawWebp);
+            }
           } else if (params.visualKind === "video") {
             const probe = await probeMediaFile(params.visualPath);
             await this.renderAnimatedWebpWithExif(
@@ -1812,7 +1890,10 @@ export class StickerService {
               effectiveMaxFps,
             );
           } else {
-            await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta, cropMode);
+            await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta, cropMode, {
+              ...(params.resolution !== undefined ? { resolution: params.resolution } : {}),
+              maxBytes: effectiveMaxBytes,
+            });
           }
         };
 

@@ -21,6 +21,7 @@ export interface PendingSoundDraft {
   readonly maxDurationSec?: number;
   readonly maxBytes?: number;
   readonly maxFps?: number;
+  readonly resolution?: number;
   readonly filePath: string;
   consumed?: boolean;
 }
@@ -135,14 +136,12 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
       const direct = ctx.media ?? null;
       const quoted = ctx.quoted?.media ?? null;
-      const { maxDurationSec, maxBytes, maxFps, cleanedRawArgs } = extractStickerMediaOverrides(
-        rawArgs,
-        {
+      const { maxDurationSec, maxBytes, maxFps, resolution, cleanedRawArgs } =
+        extractStickerMediaOverrides(rawArgs, {
           maxAllowedBytes: stickerService.maxSoundStickerBytes,
           maxAllowedFps: HARD_MAX_EXPLICIT_FPS,
           hardMaxSec: stickerService.maxSoundDurationSec,
-        },
-      );
+        });
       const { cropMode, packMeta } = parseStickerCommandOptions(
         cleanedRawArgs,
         stickerService.defaultPackMeta,
@@ -180,6 +179,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(maxFps !== undefined ? { maxFps } : {}),
+            ...(resolution !== undefined ? { resolution } : {}),
           });
           try {
             await ctx.sendSoundSticker({
@@ -241,6 +241,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             const effectiveDuration = maxDurationSec ?? existingDraft.maxDurationSec;
             const effectiveBytes = maxBytes ?? existingDraft.maxBytes;
             const effectiveFps = maxFps ?? existingDraft.maxFps;
+            const effectiveResolution = resolution ?? existingDraft.resolution;
             const built = await stickerService.createSoundStickerFromPair({
               onQueued,
               actorId: ctx.senderId,
@@ -252,6 +253,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               ...(effectiveDuration !== undefined ? { maxDurationSec: effectiveDuration } : {}),
               ...(effectiveBytes !== undefined ? { maxBytes: effectiveBytes } : {}),
               ...(effectiveFps !== undefined ? { maxFps: effectiveFps } : {}),
+              ...(effectiveResolution !== undefined ? { resolution: effectiveResolution } : {}),
             });
             try {
               await ctx.sendSoundSticker({
@@ -299,6 +301,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             const effectiveDuration = maxDurationSec ?? existingDraft.maxDurationSec;
             const effectiveBytes = maxBytes ?? existingDraft.maxBytes;
             const effectiveFps = maxFps ?? existingDraft.maxFps;
+            const effectiveResolution = resolution ?? existingDraft.resolution;
             const built = await stickerService.createSoundStickerFromPair({
               onQueued,
               actorId: ctx.senderId,
@@ -310,6 +313,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               ...(effectiveDuration !== undefined ? { maxDurationSec: effectiveDuration } : {}),
               ...(effectiveBytes !== undefined ? { maxBytes: effectiveBytes } : {}),
               ...(effectiveFps !== undefined ? { maxFps: effectiveFps } : {}),
+              ...(effectiveResolution !== undefined ? { resolution: effectiveResolution } : {}),
             });
             try {
               await ctx.sendSoundSticker({
@@ -426,6 +430,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           ...(maxFps !== undefined ? { maxFps } : {}),
+          ...(resolution !== undefined ? { resolution } : {}),
           filePath: dlVis.filePath,
         });
 
@@ -447,6 +452,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           ...(maxFps !== undefined ? { maxFps } : {}),
+          ...(resolution !== undefined ? { resolution } : {}),
           filePath: dlAud.filePath,
         });
 
@@ -472,7 +478,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           `1️⃣ *Dari Video Bersuara (1 langkah):* Kirim/reply video bersuara dengan \`${defaultPrefix}${name}\``,
           `2️⃣ *2 Langkah Urutan Bebas:* Reply **Stiker / Gambar / GIF / Video** dulu lalu **Audio/VN** (atau **Audio/VN** dulu lalu **Visual**) dengan \`${defaultPrefix}${name}\``,
           `3️⃣ *Ganti Suara Video Bersuara:* Reply video bersuara dengan \`${defaultPrefix}${name} simpan\`, lalu kirim/reply audio barunya dengan \`${defaultPrefix}${name}\``,
-          `💡 _Default maks 30s / 24fps (< 950 KB). Contoh spesifik: \`${defaultPrefix}sa 25s 60fps\` • Tanpa crop: \`${defaultPrefix}ssound\` | Crop 1:1: \`${defaultPrefix}ssoundc\`_`,
+          `💡 _Default maks 30s / 24fps (< 950 KB). Contoh: \`${defaultPrefix}sa 25s 60fps\` • Resolusi gambar statis: \`${defaultPrefix}sa 64p\`, \`${defaultPrefix}sa 144p\`, \`${defaultPrefix}sa hd\`_`,
         ].join("\n"),
       );
     },
@@ -490,7 +496,7 @@ export function createSoundStickerCommand(
     aliases: ["stikersound", "sa", "stickersound"],
     description:
       "Buat Stiker Bersuara utuh tanpa crop (maks 30s, < 950 KB, default 24fps) dari video atau stiker/foto + audio/VN.",
-    usage: "ssound [30s] [60fps] [Nama Pack | Author]",
+    usage: "ssound [64p|144p|256p|512p|hd] [30s] [60fps] [Nama Pack | Author]",
     defaultCropMode: "full",
     stickerService,
     enabled,

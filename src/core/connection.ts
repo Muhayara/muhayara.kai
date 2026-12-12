@@ -755,6 +755,34 @@ export class ConnectionManager {
     return cmdWord === "add" || cmdWord === "wl" || cmdWord === "whitelist";
   }
 
+  /**
+   * Pada mode self-only, izinkan perintah membuka blacklist (`.bl del` / `.bl off` / `.unbl`)
+   * tetap lolos meski grup sedang diblacklist, sedangkan semua perintah lain 100% diblokir senyap.
+   */
+  public isSelfBlacklistControlCommand(rawMsg: RawInboundMessage): boolean {
+    const key = rawMsg.key;
+    if (!key?.fromMe || !isGroupJid(key?.remoteJid)) return false;
+
+    const unwrapped = unwrapMessageObject(rawMsg.message);
+    const text = extractTextFromMessage(unwrapped).text.trim();
+    if (!text) return false;
+
+    const matchedPrefix = this.deps.env.prefixes.find((p) => text.startsWith(p));
+    if (!matchedPrefix) return false;
+
+    const tokens = text.slice(matchedPrefix.length).trim().split(/\s+/);
+    const cmdWord = (tokens[0] ?? "").toLowerCase();
+    const subWord = (tokens[1] ?? "").toLowerCase();
+
+    if (cmdWord === "unbl" || cmdWord === "unblacklist") {
+      return true;
+    }
+    if (cmdWord === "bl" || cmdWord === "blacklist") {
+      return ["del", "rm", "remove", "hapus", "off", "unban"].includes(subWord);
+    }
+    return false;
+  }
+
   private async tryHydrateSenderLid(rawMsg: RawInboundMessage): Promise<void> {
     const key = rawMsg.key;
     const unwrapped = unwrapMessageObject(rawMsg.message);

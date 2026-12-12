@@ -10,6 +10,7 @@ export type IntakeRejectReason =
   | "not_self"
   | "group_disabled"
   | "group_not_whitelisted"
+  | "group_blacklisted"
   | "self_echo"
   | "duplicate"
   | "stale";
@@ -24,7 +25,9 @@ export interface IntakeFilterOptions {
   readonly botStartedAtMs?: number;
   readonly clockSkewGraceMs?: number;
   readonly isGroupWhitelisted?: (groupJid: string) => boolean;
+  readonly isGroupBlacklisted?: (groupJid: string) => boolean;
   readonly canOwnerBootstrapGroup?: (msg: RawInboundMessage) => boolean;
+  readonly canBypassBlacklistedGroup?: (msg: RawInboundMessage) => boolean;
 }
 
 const DUAL_UPLOAD_ASSOCIATION_TYPES = new Set<number | string>([
@@ -144,7 +147,9 @@ export class IntakeFilter {
   private readonly botStartedAtMs: number;
   private readonly clockSkewGraceMs: number;
   private readonly isGroupWhitelisted?: (groupJid: string) => boolean;
+  private readonly isGroupBlacklisted?: (groupJid: string) => boolean;
   private readonly canOwnerBootstrapGroup?: (msg: RawInboundMessage) => boolean;
+  private readonly canBypassBlacklistedGroup?: (msg: RawInboundMessage) => boolean;
   private readonly seenMsgIds = new LRUCache<string, true>({ max: 2_000, ttl: 1000 * 60 * 15 });
   private readonly seenNonAlbumParentIds = new LRUCache<string, true>({
     max: 2_000,
@@ -158,7 +163,9 @@ export class IntakeFilter {
     this.botStartedAtMs = options.botStartedAtMs ?? Date.now();
     this.clockSkewGraceMs = options.clockSkewGraceMs ?? 60_000;
     this.isGroupWhitelisted = options.isGroupWhitelisted;
+    this.isGroupBlacklisted = options.isGroupBlacklisted;
     this.canOwnerBootstrapGroup = options.canOwnerBootstrapGroup;
+    this.canBypassBlacklistedGroup = options.canBypassBlacklistedGroup;
   }
 
   public markBotSent(msgId: string | undefined | null): void {
@@ -205,6 +212,13 @@ export class IntakeFilter {
       // Semua pesan orang lain diabaikan 100% secara senyap tanpa whitelist/grup.
       if (!key?.fromMe) {
         return { ok: false, reason: "not_self" };
+      }
+      if (
+        isGroupJid(chatId) &&
+        Boolean(this.isGroupBlacklisted?.(chatId)) &&
+        !Boolean(this.canBypassBlacklistedGroup?.(params.msg))
+      ) {
+        return { ok: false, reason: "group_blacklisted" };
       }
     } else if (isGroupJid(chatId)) {
       const allowedGroup =
