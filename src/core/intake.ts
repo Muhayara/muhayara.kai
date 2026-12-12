@@ -7,6 +7,7 @@ export type IntakeRejectReason =
   | "missing_key"
   | "empty_message"
   | "ignored_chat"
+  | "not_self"
   | "group_disabled"
   | "group_not_whitelisted"
   | "self_echo"
@@ -19,6 +20,7 @@ export type IntakeDecision =
 
 export interface IntakeFilterOptions {
   readonly dmOnly: boolean;
+  readonly selfOnly?: boolean;
   readonly botStartedAtMs?: number;
   readonly clockSkewGraceMs?: number;
   readonly isGroupWhitelisted?: (groupJid: string) => boolean;
@@ -138,6 +140,7 @@ function parseTimestampMs(raw: RawInboundMessage["messageTimestamp"]): number | 
 
 export class IntakeFilter {
   private readonly dmOnly: boolean;
+  private readonly selfOnly: boolean;
   private readonly botStartedAtMs: number;
   private readonly clockSkewGraceMs: number;
   private readonly isGroupWhitelisted?: (groupJid: string) => boolean;
@@ -151,6 +154,7 @@ export class IntakeFilter {
 
   constructor(options: IntakeFilterOptions) {
     this.dmOnly = options.dmOnly;
+    this.selfOnly = Boolean(options.selfOnly);
     this.botStartedAtMs = options.botStartedAtMs ?? Date.now();
     this.clockSkewGraceMs = options.clockSkewGraceMs ?? 60_000;
     this.isGroupWhitelisted = options.isGroupWhitelisted;
@@ -196,7 +200,13 @@ export class IntakeFilter {
       return { ok: false, reason: "ignored_chat" };
     }
 
-    if (isGroupJid(chatId)) {
+    if (this.selfOnly) {
+      // Mode Self-Only: hanya proses pesan yang dikirim oleh akun sendiri (fromMe === true) di chat mana pun.
+      // Semua pesan orang lain diabaikan 100% secara senyap tanpa whitelist/grup.
+      if (!key?.fromMe) {
+        return { ok: false, reason: "not_self" };
+      }
+    } else if (isGroupJid(chatId)) {
       const allowedGroup =
         Boolean(this.isGroupWhitelisted?.(chatId)) ||
         Boolean(this.canOwnerBootstrapGroup?.(params.msg));

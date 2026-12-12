@@ -3,7 +3,9 @@ import { createHelpCommand } from "../../src/commands/general/help.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
 import { createAddCommand } from "../../src/commands/owner/add.js";
 import { createWhitelistCommand } from "../../src/commands/owner/whitelist.js";
+import { parseEnv } from "../../src/config/env.js";
 import type { ParticipatingGroupSummary } from "../../src/core/connection.js";
+import { IntakeFilter } from "../../src/core/intake.js";
 import { normalizeInboundMessage } from "../../src/core/normalizer.js";
 import { CommandRegistry } from "../../src/core/registry.js";
 import { CommandRouter } from "../../src/core/router.js";
@@ -174,5 +176,127 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
         async run() {},
       }),
     ).toThrow(/duplicate/i);
+  });
+
+  it("supports ACCESS_MODE=self (fromMe anywhere, silent ignore for others) and ENABLED_COMMANDS filtering", async () => {
+    const env = parseEnv({
+      ACCESS_MODE: "self",
+      ENABLED_COMMANDS: ".s, sa, sac, smeme, qc, help, rvo",
+    });
+    expect(env.accessMode).toBe("self");
+    expect(env.ownerNumbers).toEqual([]);
+    expect(env.enabledCommands).toEqual(["s", "sa", "sac", "smeme", "qc", "help", "rvo"]);
+
+    // CommandRegistry filters by primary name OR alias
+    const filteredReg = new CommandRegistry({ enabledCommands: env.enabledCommands });
+    const makeDummy = (name: string, aliases: string[] = []) => ({
+      name,
+      aliases,
+      category: "media" as const,
+      description: name,
+      async run(ctx: { reply(t: string): Promise<string | undefined> }) {
+        await ctx.reply(`ran:${name}`);
+      },
+    });
+    filteredReg.register(makeDummy("s"));
+    filteredReg.register(makeDummy("ssound", ["sa"]));
+    filteredReg.register(makeDummy("ssoundc", ["sac"]));
+    filteredReg.register(makeDummy("smeme"));
+    filteredReg.register(makeDummy("qc"));
+    filteredReg.register(makeDummy("rvo"));
+    filteredReg.register(makeDummy("kick"));
+    filteredReg.register(makeDummy("dl"));
+    filteredReg.register(createHelpCommand(filteredReg, { defaultPrefix: "." }));
+
+    expect(filteredReg.listAll().map((c) => c.name).sort()).toEqual([
+      "help",
+      "qc",
+      "rvo",
+      "s",
+      "smeme",
+      "ssound",
+      "ssoundc",
+    ]);
+    expect(filteredReg.get("sa")?.name).toBe("ssound");
+    expect(filteredReg.get("sac")?.name).toBe("ssoundc");
+    expect(filteredReg.get("kick")).toBeUndefined();
+    expect(filteredReg.get("dl")).toBeUndefined();
+
+    // IntakeFilter selfOnly: accepts fromMe=true anywhere (including unwhitelisted group), rejects others & bot self_echo
+    const nowSec = Math.floor(Date.now() / 1000);
+    const selfIntake = new IntakeFilter({ dmOnly: true, selfOnly: true, botStartedAtMs: Date.now() - 5_000 });
+    expect(
+      selfIntake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "SELF_GRP_1", remoteJid: "120363999999@g.us", fromMe: true },
+          messageTimestamp: nowSec,
+          message: { conversation: ".s" },
+        },
+      }),
+    ).toEqual({ ok: true });
+
+    expect(
+      selfIntake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "OTHER_1", remoteJid: "628999888777@s.whatsapp.net", fromMe: false },
+          messageTimestamp: nowSec,
+          message: { conversation: ".s" },
+        },
+      }),
+    ).toEqual({ ok: false, reason: "not_self" });
+
+    selfIntake.markBotSent("BOT_REPLY_1");
+    expect(
+      selfIntake.accept({
+        upsertType: "notify",
+        msg: {
+          key: { id: "BOT_REPLY_1", remoteJid: "120363999999@g.us", fromMe: true },
+          messageTimestamp: nowSec,
+          message: { conversation: ".s" },
+        },
+      }),
+    ).toEqual({ ok: false, reason: "self_echo" });
+
+    // Router in self mode: executes fromMe=true, silently ignores fromMe=false
+    const selfReplies: string[] = [];
+    const selfRouter = new CommandRouter({
+      prefixes: ["."],
+      accessMode: "self",
+      registry: filteredReg,
+      store: db,
+    });
+    const buildCtx = (fromMe: boolean, text: string) =>
+      normalizeInboundMessage({
+        msg: {
+          key: {
+            id: `M_${fromMe}_${text}`,
+            remoteJid: "120363999999@g.us",
+            participant: "628555444333@s.whatsapp.net",
+            fromMe,
+          },
+          message: { conversation: text },
+        },
+        ownerNumbers: [],
+        store: db,
+        responder: {
+          reply: async (_cid, t) => {
+            selfReplies.push(t);
+            return "r";
+          },
+          react: async () => {},
+        },
+      })!;
+
+    await selfRouter.dispatch(buildCtx(false, ".sa"));
+    expect(selfReplies).toHaveLength(0);
+
+    await selfRouter.dispatch(buildCtx(true, ".sa"));
+    expect(selfReplies).toEqual(["ran:ssound"]);
+
+    // Disabled command (.dl) produces no reply even from self
+    await selfRouter.dispatch(buildCtx(true, ".dl https://example.com"));
+    expect(selfReplies).toHaveLength(1);
   });
 });

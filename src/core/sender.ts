@@ -258,13 +258,18 @@ export class Sender implements MessageResponder {
           return undefined;
         }
 
+        const msgId = generateMessageIDV2(sock.user?.id);
+        this.intake.markBotSent(msgId);
         const sent = await sock.sendMessage(
           chatId,
           { text: chunk },
-          index === 0 && quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : undefined,
+          {
+            messageId: msgId,
+            ...(index === 0 && quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
+          },
         );
 
-        const id = sent?.key?.id ?? undefined;
+        const id = sent?.key?.id ?? msgId;
         if (id) {
           this.intake.markBotSent(id);
           if (sent?.message) {
@@ -300,16 +305,21 @@ export class Sender implements MessageResponder {
           return undefined;
         }
 
+        const msgId = generateMessageIDV2(sock.user?.id);
+        this.intake.markBotSent(msgId);
         const sent = await sock.sendMessage(
           chatId,
           {
             text: chunk,
             mentions: uniqueMentions,
           },
-          index === 0 && quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : undefined,
+          {
+            messageId: msgId,
+            ...(index === 0 && quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
+          },
         );
 
-        const id = sent?.key?.id ?? undefined;
+        const id = sent?.key?.id ?? msgId;
         if (id) {
           this.intake.markBotSent(id);
           if (sent?.message) {
@@ -358,13 +368,14 @@ export class Sender implements MessageResponder {
       }
 
       const content = toBaileysMediaContent(media);
-      const sent = await sock.sendMessage(
-        chatId,
-        content,
-        quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : undefined,
-      );
+      const msgId = generateMessageIDV2(sock.user?.id);
+      this.intake.markBotSent(msgId);
+      const sent = await sock.sendMessage(chatId, content, {
+        messageId: msgId,
+        ...(quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
+      });
 
-      const id = sent?.key?.id ?? undefined;
+      const id = sent?.key?.id ?? msgId;
       if (id) {
         this.intake.markBotSent(id);
         if (sent?.message) {

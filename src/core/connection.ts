@@ -1030,6 +1030,9 @@ export class ConnectionManager {
         event: BaileysEventMap["group-participants.update"],
       ): void => {
         this.groupMetadataCache.delete(event.id);
+        if (this.deps.env.accessMode === "self") {
+          return;
+        }
 
         if ((event.action !== "add" && event.action !== "remove") || !isGroupJid(event.id)) {
           return;
@@ -1158,7 +1161,9 @@ export class ConnectionManager {
               detail: { botUser, reconnects: this.totalReconnects },
             });
 
-            void this.warmupOwnerAndWhitelistLids();
+            if (this.deps.env.accessMode !== "self") {
+              void this.warmupOwnerAndWhitelistLids();
+            }
           }
 
           if (connection === "close") {
@@ -1302,13 +1307,15 @@ export class ConnectionManager {
 
             if (!ctx) continue;
 
-            const hookOutcome = await runPassiveGroupHooks({
-              ctx,
-              store: this.deps.store,
-              audit: this.deps.audit,
-              logger: this.deps.logger,
-            });
-            if (hookOutcome.halted) continue;
+            if (this.deps.env.accessMode !== "self") {
+              const hookOutcome = await runPassiveGroupHooks({
+                ctx,
+                store: this.deps.store,
+                audit: this.deps.audit,
+                logger: this.deps.logger,
+              });
+              if (hookOutcome.halted) continue;
+            }
 
             await this.deps.router.dispatch(ctx);
           }

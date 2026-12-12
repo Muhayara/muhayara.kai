@@ -1,0 +1,28 @@
+[Unit]
+Description=Muhayara.Self Personal Self-Only WhatsApp Bot (Baileys v7 + SQLite WAL)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=muhayara
+WorkingDirectory=/opt/wa-bot
+Environment=NODE_ENV=production
+Environment=TZ=Asia/Jakarta
+Environment=DOTENV_CONFIG_PATH=/opt/wa-bot/.env.self
+Environment=NODE_OPTIONS=--max-old-space-size=256
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning dist/index.js
+Restart=always
+RestartSec=5
+# Berhenti rapi tanpa restart-loop bila sesi WA 401 Logged Out / 440 Replaced (exit code 42)
+RestartPreventExitStatus=42
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# Guardrail Memori untuk instance kedua di Azure VM 1 GiB + 4 GB Swap
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

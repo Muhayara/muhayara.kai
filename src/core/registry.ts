@@ -15,27 +15,54 @@ function isValidCommand(candidate: unknown): candidate is Command {
   );
 }
 
+export interface CommandRegistryOptions {
+  readonly enabledCommands?: readonly string[] | null;
+}
+
 export class CommandRegistry {
   private readonly byTrigger = new Map<string, Command>();
   private readonly commands: Command[] = [];
+  private readonly enabledFilter: ReadonlySet<string> | null;
+
+  constructor(options: CommandRegistryOptions = {}) {
+    const normalized = (options.enabledCommands ?? [])
+      .map((name) => name.trim().replace(/^[.!/]+/, "").toLowerCase())
+      .filter((name) => name.length > 0);
+    this.enabledFilter = normalized.length > 0 ? new Set(normalized) : null;
+  }
 
   public register(command: Command): void {
     const primary = command.name.trim().toLowerCase();
     if (!primary) {
       throw new Error("Command name cannot be empty.");
     }
-    if (this.byTrigger.has(primary)) {
-      throw new Error(`Duplicate command name or alias: "${primary}"`);
-    }
 
     const normalizedAliases: string[] = [];
     for (const alias of command.aliases ?? []) {
       const clean = alias.trim().toLowerCase();
       if (!clean) continue;
-      if (clean === primary || normalizedAliases.includes(clean) || this.byTrigger.has(clean)) {
+      if (clean === primary || normalizedAliases.includes(clean)) {
         throw new Error(`Duplicate command name or alias: "${clean}"`);
       }
       normalizedAliases.push(clean);
+    }
+
+    if (this.enabledFilter) {
+      const allowed =
+        this.enabledFilter.has(primary) ||
+        normalizedAliases.some((alias) => this.enabledFilter!.has(alias));
+      if (!allowed) {
+        return;
+      }
+    }
+
+    if (this.byTrigger.has(primary)) {
+      throw new Error(`Duplicate command name or alias: "${primary}"`);
+    }
+    for (const alias of normalizedAliases) {
+      if (this.byTrigger.has(alias)) {
+        throw new Error(`Duplicate command name or alias: "${alias}"`);
+      }
     }
 
     this.byTrigger.set(primary, command);

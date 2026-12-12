@@ -60,6 +60,11 @@ export class CommandRouter {
     const cmdLabel = `${matchedPrefix}${command.name}`;
 
     // 1. Access Mode Gate (strangers are ignored silently on WA, logged in AAA audit + triggers owner alert on 5x/10m)
+    if (this.accessMode === "self") {
+      if (!ctx.raw.key?.fromMe) {
+        return;
+      }
+    }
     if (this.accessMode === "owner" && !ctx.isOwner) {
       this.logger?.info(
         { cmd: command.name, senderId: ctx.senderId, senderPn: ctx.senderPn, senderLid: ctx.senderLid },

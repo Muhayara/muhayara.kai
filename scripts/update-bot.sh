@@ -22,11 +22,19 @@ echo "🛠️  [3/4] Kompilasi TypeScript -> dist/..."
 pnpm build
 
 echo "🚀 [4/4] Memeriksa supervisor bot..."
-if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
-  echo "   Merestart systemd service '${SERVICE_NAME}'..."
-  sudo systemctl restart "${SERVICE_NAME}"
-  sudo systemctl status "${SERVICE_NAME}" --no-pager -n 10
-else
+RESTARTED_ANY=0
+if command -v systemctl >/dev/null 2>&1; then
+  for svc in "${SERVICE_NAME}" "${WA_BOT_SELF_SERVICE:-wa-bot-self}"; do
+    if [ -n "${svc}" ] && systemctl is-active --quiet "${svc}" 2>/dev/null; then
+      echo "   Merestart systemd service '${svc}'..."
+      sudo systemctl restart "${svc}"
+      sudo systemctl status "${svc}" --no-pager -n 6
+      RESTARTED_ANY=1
+    fi
+  done
+fi
+
+if [ "${RESTARTED_ANY}" -eq 0 ]; then
   echo "   Build selesai! Jika memakai supervisor chroot (deploy/chroot/run-wabot.sh),"
   echo "   kirim sinyal restart lembut: pkill -TERM -f 'node.*dist/index.js' (supervisor akan menyalakan ulang otomatis)."
 fi

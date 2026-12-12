@@ -128,15 +128,17 @@ async function main(): Promise<void> {
   audit.purgeExpired();
   store.purgeStaleAiSessions();
 
+  const isSelfMode = env.accessMode === "self";
   let connectionRef: ConnectionManager | null = null;
   const intake = new IntakeFilter({
     dmOnly: env.dmOnly,
+    selfOnly: isSelfMode,
     botStartedAtMs: startedAtMs,
     isGroupWhitelisted: (groupJid) => store.isGroupWhitelisted(groupJid),
     canOwnerBootstrapGroup: (msg) => connectionRef?.isOwnerBootstrapGroupCommand(msg) ?? false,
   });
 
-  const registry = new CommandRegistry();
+  const registry = new CommandRegistry({ enabledCommands: env.enabledCommands });
   const router = new CommandRouter({
     prefixes: env.prefixes,
     accessMode: env.accessMode,
@@ -174,9 +176,9 @@ async function main(): Promise<void> {
   );
   connectionRef = connection;
 
-  // Sambungkan Auto Security Alert AAA ke WhatsApp Owner utama
+  // Sambungkan Auto Security Alert AAA ke WhatsApp Owner utama (dinonaktifkan di mode self agar tidak ada DM otomatis)
   const primaryOwnerJid = toPnJid(env.ownerNumbers[0] ?? "");
-  if (primaryOwnerJid) {
+  if (primaryOwnerJid && !isSelfMode) {
     audit.setOwnerNotifier(async (alertText) => {
       await connection.sender.reply(primaryOwnerJid, alertText);
     });
@@ -291,7 +293,10 @@ async function main(): Promise<void> {
       defaultPrefix,
       waBrowserProfile: env.waBrowserProfile,
       wasWebRestrictedStub: (stanzaId) => viewOnceCache.wasWebRestrictedStub(stanzaId),
-      requestViewOnceResend: (params) => connection.requestViewOnceResend(params),
+      // Di mode self-bot, hindari request PDO resend aktif agar jejak jaringan tetap 100% pasif & tidak mencurigakan
+      ...(isSelfMode
+        ? {}
+        : { requestViewOnceResend: (params) => connection.requestViewOnceResend(params) }),
     }),
   );
 
@@ -393,7 +398,9 @@ async function main(): Promise<void> {
     "🚀 Memulai bot WhatsApp (AAA Audit + Health + 11-Platform Downloader + Sound Sticker + Gemini 4 AI + Scheduler)...",
   );
 
-  scheduler.start();
+  if (!isSelfMode || registry.get("remind")) {
+    scheduler.start();
+  }
   await connection.start();
 }
 

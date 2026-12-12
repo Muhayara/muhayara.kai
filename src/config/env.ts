@@ -3,7 +3,7 @@ import { z } from "zod";
 import { extractDigits } from "../utils/jid.js";
 
 const LogLevelSchema = z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]);
-const AccessModeSchema = z.enum(["whitelist", "owner", "everyone"]);
+const AccessModeSchema = z.enum(["whitelist", "owner", "everyone", "self"]);
 const GeminiThinkingLevelSchema = z.enum(["minimal", "low", "medium", "high", "xhigh"]);
 const WaAuthMethodSchema = z.enum(["qr", "pairing"]);
 const WaBrowserProfileSchema = z.enum(["web", "desktop", "android"]);
@@ -24,6 +24,7 @@ export interface AppEnv {
   readonly waAuthMethod: WaAuthMethod;
   readonly waBrowserProfile: WaBrowserProfile;
   readonly accessMode: AccessMode;
+  readonly enabledCommands: readonly string[] | null;
   readonly dmOnly: boolean;
   readonly logLevel: LogLevel;
   readonly dbPath: string;
@@ -59,7 +60,7 @@ const parseBoolFlag = (defaultVal: "true" | "false") =>
 const RawEnvSchema = z.object({
   BOT_NAME: z.string().trim().min(1).default("SoraBot"),
   PREFIXES: z.string().default(".,!,/"),
-  OWNER_NUMBERS: z.string().min(1, "OWNER_NUMBERS wajib diisi di .env"),
+  OWNER_NUMBERS: z.string().optional().default(""),
   PAIRING_NUMBER: z.string().optional().default(""),
   WA_AUTH_METHOD: z
     .string()
@@ -74,6 +75,7 @@ const RawEnvSchema = z.object({
     .transform((v) => v.trim().toLowerCase())
     .pipe(WaBrowserProfileSchema),
   ACCESS_MODE: AccessModeSchema.default("whitelist"),
+  ENABLED_COMMANDS: z.string().optional().default(""),
   DM_ONLY: parseBoolFlag("true"),
   LOG_LEVEL: LogLevelSchema.default("info"),
   DB_PATH: z.string().trim().min(1).default("./data/bot.db"),
@@ -163,11 +165,20 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
 
   const data = parsed.data;
   const ownerNumbers = parsePhoneList(data.OWNER_NUMBERS);
-  if (ownerNumbers.length === 0) {
+  if (ownerNumbers.length === 0 && data.ACCESS_MODE !== "self") {
     throw new Error(
       "Invalid OWNER_NUMBERS: masukkan minimal satu nomor telepon valid (8-16 digit, contoh: 6281234567890).",
     );
   }
+
+  const parsedEnabledCommands = [
+    ...new Set(
+      data.ENABLED_COMMANDS.split(",")
+        .map((c) => c.trim().replace(/^[.!/]+/, "").toLowerCase())
+        .filter((c) => c.length > 0),
+    ),
+  ];
+  const enabledCommands = parsedEnabledCommands.length > 0 ? parsedEnabledCommands : null;
 
   const rawPairingDigits = extractDigits(data.PAIRING_NUMBER);
   let pairingNumber: string | null = null;
@@ -198,6 +209,7 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     waAuthMethod: data.WA_AUTH_METHOD,
     waBrowserProfile: data.WA_BROWSER_PROFILE,
     accessMode: data.ACCESS_MODE,
+    enabledCommands,
     dmOnly: data.DM_ONLY,
     logLevel: data.LOG_LEVEL,
     dbPath: data.DB_PATH,
