@@ -1032,6 +1032,56 @@ export class ConnectionManager {
     return entry?.name ?? null;
   }
 
+  public async isOwnerJid(
+    rawTargetJid: string | null | undefined,
+    chatId?: string,
+  ): Promise<boolean> {
+    const targetJid = normalizeUserJid(rawTargetJid);
+    if (!targetJid) return false;
+
+    const matchesOwner = (jid: string): boolean => {
+      if (isPnJid(jid)) {
+        return this.deps.env.ownerNumbers.includes(jidToDigits(jid));
+      }
+      if (isLidJid(jid)) {
+        if (this.ownerLids.has(jid)) return true;
+        const mappedPn = this.deps.store.getPnForLid(jid);
+        if (mappedPn && this.deps.env.ownerNumbers.includes(jidToDigits(mappedPn))) {
+          this.ownerLids.add(jid);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (matchesOwner(targetJid)) return true;
+
+    // Jika target masih LID tanpa mapping PN, coba hidrasi dari metadata grup atau lidMappingStore
+    if (isLidJid(targetJid) && !this.deps.store.getPnForLid(targetJid)) {
+      if (chatId && isGroupJid(chatId)) {
+        await this.getGroupMetadataSnapshot(chatId, false).catch(() => null);
+        if (matchesOwner(targetJid)) return true;
+      }
+
+      const lidStore = getLidMappingStore(this.activeSocket);
+      if (lidStore?.getPNForLID) {
+        try {
+          const resolvedPn = await Promise.resolve(lidStore.getPNForLID(targetJid));
+          const cleanPn = resolvedPn ? toPnJid(resolvedPn) : null;
+          if (cleanPn) {
+            this.deps.store.upsertJidMapping(targetJid, cleanPn);
+            this.seedKnownOwnerLidsFromStore();
+            if (matchesOwner(targetJid)) return true;
+          }
+        } catch {
+          // Abaikan error lookup live
+        }
+      }
+    }
+
+    return false;
+  }
+
   private scheduleOneTimeContactAppStateSync(sock: WASocket, generation: number): void {
     if (this.contactsSyncAttemptedThisRun) return;
     if (this.deps.store.getSetting("contacts_appstate_synced_v1") === "1") return;
@@ -1540,6 +1590,7 @@ export class ConnectionManager {
               viewOnceCache: this.deps.viewOnceCache,
               responder: this.sender,
               resolveDisplayName: (targetJid, chatId) => this.resolveDisplayName(targetJid, chatId),
+              isOwnerJid: (targetJid, chatId) => this.isOwnerJid(targetJid, chatId),
               getRecentSoundSticker: (chatId, id) => this.recentSoundStickers.get(`${chatId}:${id}`),
               createGroupOperations: (groupParams) =>
                 this.createGroupOperationsForMessage(groupParams),

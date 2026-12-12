@@ -65,6 +65,19 @@ function sanitizeDisplayName(value: string | null | undefined): string {
   return clean;
 }
 
+const OWNER_PROTECTED_MESSAGE =
+  "🔒 Pesan milik owner dilindungi dan tidak dapat ditimpa.";
+
+async function isQuotedOwnerMessage(ctx: BotContext): Promise<boolean> {
+  const quoted = ctx.quoted;
+  if (!quoted) return false;
+  if (quoted.isOwner) return true;
+  if (quoted.senderId && ctx.isOwnerJid) {
+    return await ctx.isOwnerJid(quoted.senderId, ctx.chatId).catch(() => false);
+  }
+  return false;
+}
+
 async function resolveTargetSenderAndRenderQc(params: {
   readonly ctx: BotContext;
   readonly stickerService: StickerService;
@@ -164,6 +177,13 @@ export function createQcCommand(
         return;
       }
 
+      // Cegah bypass menimpa pesan milik owner melalui `.qc Nama | pesan baru`
+      if (ctx.quoted && argText.length > 0 && (await isQuotedOwnerMessage(ctx))) {
+        await ctx.react("🚫").catch(() => {});
+        await ctx.reply(OWNER_PROTECTED_MESSAGE);
+        return;
+      }
+
       await resolveTargetSenderAndRenderQc({
         ctx,
         stickerService,
@@ -201,6 +221,12 @@ export function createQcTimpaCommand(
             `• Ingin ganti nama saja saat reply? Pakai \`${defaultPrefix}qc Nama Baru\``,
           ].join("\n"),
         );
+        return;
+      }
+
+      if (await isQuotedOwnerMessage(ctx)) {
+        await ctx.react("🚫").catch(() => {});
+        await ctx.reply(OWNER_PROTECTED_MESSAGE);
         return;
       }
 

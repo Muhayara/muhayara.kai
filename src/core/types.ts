@@ -45,6 +45,7 @@ export interface QuotedContext {
   readonly media?: InboundMediaDescriptor | null;
   readonly viewOnceMedia?: ViewOnceMediaDescriptor | null;
   readonly senderName?: string | null;
+  readonly isOwner?: boolean;
 }
 
 export type OutboundMediaPayload =
@@ -208,6 +209,7 @@ export interface BotContext {
   sendSoundSticker?(payload: SoundStickerOutboundPayload): Promise<string | undefined>;
   getProfilePictureUrl?(jid: string): Promise<string | null>;
   resolveDisplayName?(targetJid: string, chatId?: string): Promise<string | null>;
+  isOwnerJid?(targetJid: string, chatId?: string): Promise<boolean>;
 }
 
 export interface Command {

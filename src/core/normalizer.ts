@@ -200,6 +200,7 @@ export interface NormalizeMessageParams {
   readonly lidToPnLookup?: (lid: string) => string | null | undefined;
   readonly responder: MessageResponder;
   readonly resolveDisplayName?: (targetJid: string, chatId?: string) => Promise<string | null>;
+  readonly isOwnerJid?: (targetJid: string, chatId?: string) => Promise<boolean>;
   readonly getRecentSoundSticker?: (chatId: string, id: string) => InboundMediaDescriptor | undefined;
   readonly createGroupOperations?: (params: {
     readonly groupJid: string;
@@ -329,10 +330,20 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
             ? params.store.getProfileName(qResolvedSenderId)
             : null))
       : null;
+    const qDigits =
+      qResolvedSenderId && isPnJid(qResolvedSenderId) ? jidToDigits(qResolvedSenderId) : "";
+    const qIsOwnerByPn = qDigits.length > 0 && params.ownerNumbers.includes(qDigits);
+    const qIsOwnerByLid = Boolean(
+      (qParticipant && isLidJid(qParticipant) && params.ownerLids?.has(qParticipant)) ||
+        (qResolvedSenderId &&
+          isLidJid(qResolvedSenderId) &&
+          params.ownerLids?.has(qResolvedSenderId)),
+    );
     quoted = {
       stanzaId,
       senderId: qResolvedSenderId,
       senderName: qProfileName,
+      isOwner: qIsOwnerByPn || qIsOwnerByLid,
       text: quotedExtracted.text,
       rawMessage: rawQuoted ?? {},
       media: quotedMedia,
@@ -419,6 +430,12 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
       ? {
           resolveDisplayName: (targetJid: string, targetChatId?: string) =>
             params.resolveDisplayName!(targetJid, targetChatId ?? chatId),
+        }
+      : {}),
+    ...(params.isOwnerJid
+      ? {
+          isOwnerJid: (targetJid: string, targetChatId?: string) =>
+            params.isOwnerJid!(targetJid, targetChatId ?? chatId),
         }
       : {}),
   };

@@ -637,4 +637,97 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
     await qcCmd.run(jidLeakCtx!, [], "");
     expect(captured[1]).toBe("Pengguna");
   });
+
+  it("blocks .qct/.qctimpa and .qc text-override when replying to an owner message (PN or LID), while allowing other numbers", async () => {
+    const ownerPn = "6289636042080@s.whatsapp.net";
+    const ownerLid = "999888777666@lid";
+    const friendPn = "6281122334455@s.whatsapp.net";
+    const groupJid = "120363413189345556@g.us";
+
+    db.upsertProfileName(ownerPn, "$nurhafizh", { priority: PROFILE_NAME_PRIORITY });
+    db.upsertProfileName(friendPn, "Jamal", { priority: PROFILE_NAME_PRIORITY });
+
+    const rendered: Array<{ senderName: string; text: string }> = [];
+    const replies: string[] = [];
+    const reactions: string[] = [];
+    const fakeStickerService = {
+      createQuoteChatSticker: async (opts: { senderName: string; text: string }) => {
+        rendered.push({ senderName: opts.senderName, text: opts.text });
+        return { filePath: "/tmp/fake.webp", isAnimated: false, cleanup: () => {} };
+      },
+    } as unknown as StickerService;
+
+    const qcCmd = createQcCommand(fakeStickerService, ".");
+    const qctCmd = createQcTimpaCommand(fakeStickerService, ".");
+
+    const makeReplyCtx = (quotedParticipant: string, useAsyncOwnerLookup = false) =>
+      normalizeInboundMessage({
+        msg: {
+          key: {
+            id: `QCT_TEST_${Math.random()}`,
+            remoteJid: groupJid,
+            participant: friendPn,
+            fromMe: false,
+          },
+          pushName: "Jamal",
+          message: {
+            extendedTextMessage: {
+              text: ".qct pesan palsu",
+              contextInfo: {
+                stanzaId: "TARGET_MSG_1",
+                participant: quotedParticipant,
+                quotedMessage: { conversation: "Pesan asli" },
+              },
+            },
+          },
+        },
+        ownerNumbers: ["6289636042080"],
+        ownerLids: useAsyncOwnerLookup ? new Set<string>() : new Set<string>([ownerLid]),
+        store: db,
+        ...(useAsyncOwnerLookup
+          ? { isOwnerJid: async (jid: string) => jid === ownerLid || jid === ownerPn }
+          : {}),
+        responder: {
+          reply: async (_chatId, text) => {
+            replies.push(text);
+            return "SENT";
+          },
+          react: async (_chatId, _key, emoji) => {
+            reactions.push(emoji);
+          },
+          sendMedia: async () => "SENT_STICKER",
+        },
+      })!;
+
+    // 1. Reply pesan owner (via PN) dengan .qct -> DITOLAK
+    const ownerPnCtx = makeReplyCtx(ownerPn);
+    expect(ownerPnCtx.quoted?.isOwner).toBe(true);
+    await qctCmd.run(ownerPnCtx, ["pesan", "palsu"], "pesan palsu");
+    expect(rendered).toHaveLength(0);
+    expect(reactions.at(-1)).toBe("🚫");
+    expect(replies.at(-1)).toContain("dilindungi");
+
+    // 2. Reply pesan owner (via LID yang di-resolve live lewat isOwnerJid) dengan .qct -> DITOLAK
+    const ownerLidAsyncCtx = makeReplyCtx(ownerLid, true);
+    await qctCmd.run(ownerLidAsyncCtx, ["pesan", "palsu"], "pesan palsu");
+    expect(rendered).toHaveLength(0);
+    expect(replies.at(-1)).toContain("dilindungi");
+
+    // 3. Bypass via `.qc Nama | pesan palsu` pada pesan owner -> JUGA DITOLAK
+    await qcCmd.run(ownerPnCtx, ["$nurhafizh", "|", "pesan", "palsu"], "$nurhafizh | pesan palsu");
+    expect(rendered).toHaveLength(0);
+    expect(replies.at(-1)).toContain("dilindungi");
+
+    // 4. Reply pesan owner dengan `.qc` asli (tanpa menimpa teks) -> TETAP BERFUNGSI
+    await qcCmd.run(ownerPnCtx, [], "");
+    expect(rendered).toHaveLength(1);
+    expect(rendered[0]).toEqual({ senderName: "$nurhafizh", text: "Pesan asli" });
+
+    // 5. Reply pesan nomor lain (Jamal) dengan `.qct pesan baru` -> BERFUNGSI NORMAL
+    const friendCtx = makeReplyCtx(friendPn);
+    expect(friendCtx.quoted?.isOwner).toBe(false);
+    await qctCmd.run(friendCtx, ["pesan", "baru"], "pesan baru");
+    expect(rendered).toHaveLength(2);
+    expect(rendered[1]).toEqual({ senderName: "Jamal", text: "pesan baru" });
+  });
 });
