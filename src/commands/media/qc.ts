@@ -89,7 +89,7 @@ async function resolveTargetSenderAndRenderQc(params: {
   const { ctx, stickerService, theme, overrideName, finalText, errorLabel } = params;
   const quoted = ctx.quoted;
 
-  await ctx.react("⏳").catch(() => {});
+  void ctx.react("⏳").catch(() => {});
 
   try {
     const useQuotedSender = Boolean(quoted?.senderId);

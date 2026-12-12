@@ -26,7 +26,7 @@ export function createTtpCommand(
         return;
       }
 
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
 
       try {
         const generated = await stickerService.createTextSticker({

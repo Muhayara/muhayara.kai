@@ -65,7 +65,7 @@ export function createWmCommand(
         return;
       }
 
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
 
       let downloadedSticker: DownloadedInboundMedia | null = null;
       let downloadedAudio: DownloadedInboundMedia | null = null;

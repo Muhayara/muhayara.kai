@@ -124,7 +124,7 @@ export async function runAndDeliverDownload(params: {
     return false;
   }
 
-  await ctx.react("⏳").catch(() => {});
+  void ctx.react("⏳").catch(() => {});
 
   const outcome = await downloader.download({
     userId: ctx.senderId,

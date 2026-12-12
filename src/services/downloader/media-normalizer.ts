@@ -163,6 +163,37 @@ function replaceExtension(filePath: string, newExt: string): string {
  *   menjadi `H.264 (avc1, yuv420p) + AAC + faststart` sehingga tidak pernah memunculkan
  *   "Video ini tidak tersedia karena file video bermasalah" di WhatsApp.
  */
+function isFastValidJpegOrPngImage(filePath: string): ".jpg" | ".png" | null {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    const header = Buffer.alloc(12);
+    const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
+    fs.closeSync(fd);
+    if (bytesRead < 8) return null;
+
+    // JPEG magic: FF D8 FF
+    if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+      return ".jpg";
+    }
+    // PNG magic: 89 50 4E 47 0D 0A 1A 0A
+    if (
+      header[0] === 0x89 &&
+      header[1] === 0x50 &&
+      header[2] === 0x4e &&
+      header[3] === 0x47 &&
+      header[4] === 0x0d &&
+      header[5] === 0x0a &&
+      header[6] === 0x1a &&
+      header[7] === 0x0a
+    ) {
+      return ".png";
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function normalizeDownloadedFilesForWhatsApp(params: {
   readonly files: readonly DownloadedMediaFile[];
   readonly jobDir: string;
@@ -181,16 +212,35 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
       if (quickCheck.reason) droppedReasons.push(quickCheck.reason);
       continue;
     }
-    if (fs.statSync(item.filePath).size > params.maxBytes) {
+    const fileSize = fs.statSync(item.filePath).size;
+    if (fileSize > params.maxBytes) {
       fs.rmSync(item.filePath, { force: true });
       droppedReasons.push("Berkas media unduhan melewati batas ukuran.");
+      continue;
+    }
+
+    // Fast-path: foto JPEG/PNG asli yang valid header-nya tidak perlu spawn ffprobe eksternal
+    const detectedImgExt = item.kind === "image" ? isFastValidJpegOrPngImage(item.filePath) : null;
+    if (detectedImgExt) {
+      let finalImgPath = item.filePath;
+      if (detectedImgExt === ".png" && !finalImgPath.toLowerCase().endsWith(".png")) {
+        finalImgPath = replaceExtension(finalImgPath, ".png");
+      } else if (detectedImgExt === ".jpg" && !/\.(jpe?g)$/i.test(finalImgPath)) {
+        finalImgPath = replaceExtension(finalImgPath, ".jpg");
+      }
+      normalized.push({
+        ...item,
+        filePath: finalImgPath,
+        kind: "image",
+        sizeBytes: fileSize,
+      });
       continue;
     }
 
     if (!canProbe) {
       normalized.push({
         ...item,
-        sizeBytes: fs.statSync(item.filePath).size,
+        sizeBytes: fileSize,
       });
       continue;
     }

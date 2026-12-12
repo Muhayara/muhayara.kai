@@ -63,7 +63,7 @@ export function createToVnCommand(
         return;
       }
 
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
       const downloaded = await ctx.downloadMedia(target, 60 * 1024 * 1024);
 
       try {

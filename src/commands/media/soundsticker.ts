@@ -161,7 +161,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         const visualTarget = (directVisualQuotedAudio ? direct : quoted)!;
         const audioTarget = (directVisualQuotedAudio ? quoted : direct)!;
 
-        await ctx.react("⏳").catch(() => {});
+        void ctx.react("⏳").catch(() => {});
         const [dlVis, dlAud] = await Promise.all([
           ctx.downloadMedia(visualTarget, 25 * 1024 * 1024),
           ctx.downloadMedia(audioTarget, 15 * 1024 * 1024),
@@ -230,7 +230,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
           existingDraft.consumed = true;
           draftByUser.delete(ctx.senderId);
-          await ctx.react("⏳").catch(() => {});
+          void ctx.react("⏳").catch(() => {});
           let dlAud: Awaited<ReturnType<NonNullable<typeof ctx.downloadMedia>>> | null = null;
 
           let restoredDraft = false;
@@ -292,7 +292,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
           existingDraft.consumed = true;
           draftByUser.delete(ctx.senderId);
-          await ctx.react("⏳").catch(() => {});
+          void ctx.react("⏳").catch(() => {});
           let dlVis: Awaited<ReturnType<NonNullable<typeof ctx.downloadMedia>>> | null = null;
 
           let restoredDraft = false;
@@ -388,7 +388,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           return;
         }
 
-        await ctx.react("⏳").catch(() => {});
+        void ctx.react("⏳").catch(() => {});
         try {
           const built = await stickerService.createSoundStickerFromVideo({
             onQueued,

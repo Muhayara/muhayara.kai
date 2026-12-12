@@ -71,7 +71,7 @@ export function createToImgCommand(
         return;
       }
 
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
 
       let downloadedSticker: DownloadedInboundMedia | null = null;
       let downloadedAudio: DownloadedInboundMedia | null = null;

@@ -390,6 +390,7 @@ export function parseNetscapeInstagramCookies(content: string): {
 async function fetchInstagramV1MediaInfoWithCookies(
   mediaId: string,
   cookieFilePath: string,
+  timeoutMs: number = 12_000,
 ): Promise<unknown> {
   if (!fs.existsSync(cookieFilePath)) return null;
   const parsedCookies = parseNetscapeInstagramCookies(fs.readFileSync(cookieFilePath, "utf8"));
@@ -405,7 +406,7 @@ async function fetchInstagramV1MediaInfoWithCookies(
       Referer: "https://www.instagram.com/",
     },
     redirect: "error",
-    signal: AbortSignal.timeout(14_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!resp.ok) return null;
   return readProviderJson(resp);
@@ -588,6 +589,7 @@ async function fetchRapidApiJson(
   endpointUrl: string,
   host: string,
   rapidApiKey: string,
+  timeoutMs: number = 12_000,
 ): Promise<unknown> {
   const resp = await fetch(endpointUrl, {
     headers: {
@@ -596,7 +598,7 @@ async function fetchRapidApiJson(
       "x-rapidapi-host": host,
     },
     redirect: "error",
-    signal: AbortSignal.timeout(18_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!resp.ok) return null;
   return readProviderJson(resp);
@@ -712,28 +714,35 @@ export async function downloadInstagramMedia(params: {
   const downloadItemsBatch = async (
     items: readonly ExtractedIgMedia[],
   ): Promise<DownloadedMediaFile[]> => {
-    const downloaded: DownloadedMediaFile[] = [];
+    const slots: Array<DownloadedMediaFile | null> = new Array(items.length).fill(null);
+    const concurrency = Math.min(3, Math.max(1, items.length));
+    let cursor = 0;
 
-    for (const [idx, item] of items.entries()) {
-      const dest = path.join(params.jobDir, `ig_${shortcode}_${idx + 1}${item.ext}`);
-      try {
-        const ok = await downloadWithIgCdnFallback({
-          mediaUrl: item.url,
-          destPath: dest,
-          maxBytes: params.maxBytes,
-        });
-        if (ok) {
-          downloaded.push({ filePath: dest, kind: item.kind });
-        }
-      } catch (err) {
-        if (err instanceof FileTooLargeError) {
-          sawTooLarge = true;
-          errors.push(`Media IG #${idx + 1} terlalu besar (${err.message}).`);
+    const worker = async (): Promise<void> => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        const item = items[idx]!;
+        const dest = path.join(params.jobDir, `ig_${shortcode}_${idx + 1}${item.ext}`);
+        try {
+          const ok = await downloadWithIgCdnFallback({
+            mediaUrl: item.url,
+            destPath: dest,
+            maxBytes: params.maxBytes,
+          });
+          if (ok) {
+            slots[idx] = { filePath: dest, kind: item.kind };
+          }
+        } catch (err) {
+          if (err instanceof FileTooLargeError) {
+            sawTooLarge = true;
+            errors.push(`Media IG #${idx + 1} terlalu besar (${err.message}).`);
+          }
         }
       }
-    }
+    };
 
-    return downloaded;
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    return slots.filter((entry): entry is DownloadedMediaFile => entry !== null);
   };
 
   type ProviderResult = { items: ExtractedIgMedia[]; music: ExtractedIgMusicTrack | null; mediaId?: string };
@@ -767,10 +776,14 @@ export async function downloadInstagramMedia(params: {
     return files.some((file) => file.kind !== "image");
   }
 
+  const AUDIO_ENRICH_TIMEOUT_MS = 5_000;
+
   if (params.jerexdPool?.hasKeys) {
     for (const endpoint of ["instagram", "savefromins"] as const) {
       try {
-        const result = await params.jerexdPool.fetchInstagramMedia(params.url, endpoint);
+        // Jika foto sudah berhasil diunduh, gunakan timeout ketat 5 detik khusus cek musik latar
+        const timeoutMs = files.length > 0 ? AUDIO_ENRICH_TIMEOUT_MS : 12_000;
+        const result = await params.jerexdPool.fetchInstagramMedia(params.url, endpoint, timeoutMs);
         const music = result.audioUrl ? { audioUrl: result.audioUrl, startMs: 0, durationMs: 30_000 } : null;
         if (await useProviderResult({ items: result.items, music })) return { files, errors };
       } catch (err) {
@@ -782,65 +795,80 @@ export async function downloadInstagramMedia(params: {
   // 3. Jalur RapidAPI Cascade (+ pengayaan music_metadata bila tersedia)
   if (params.rapidApiKey) {
     const encoded = encodeURIComponent(params.url);
-    const providers: Array<() => Promise<ProviderResult>> = [
-      async () => {
-        const json = await fetchRapidApiJson(
-          `https://${RAPIDAPI_HOST_PRIMARY}/post?url=${encoded}`,
-          RAPIDAPI_HOST_PRIMARY,
-          params.rapidApiKey,
-        );
-        const rawRec = asRecord(json);
-        const mediaId =
-          typeof rawRec?.id === "string"
-            ? rawRec.id
-            : typeof rawRec?.id === "number"
-              ? String(rawRec.id)
-              : undefined;
-        return {
-          items: parseInstagramPrimaryJson(json),
-          music: extractIgMusicTrack(json),
-          mediaId,
-        };
+    const providers: Array<{ readonly audioEnrich: boolean; readonly run: () => Promise<ProviderResult> }> = [
+      {
+        audioEnrich: true,
+        run: async () => {
+          const timeoutMs = files.length > 0 ? AUDIO_ENRICH_TIMEOUT_MS : 12_000;
+          const json = await fetchRapidApiJson(
+            `https://${RAPIDAPI_HOST_PRIMARY}/post?url=${encoded}`,
+            RAPIDAPI_HOST_PRIMARY,
+            params.rapidApiKey,
+            timeoutMs,
+          );
+          const rawRec = asRecord(json);
+          const mediaId =
+            typeof rawRec?.id === "string"
+              ? rawRec.id
+              : typeof rawRec?.id === "number"
+                ? String(rawRec.id)
+                : undefined;
+          return {
+            items: parseInstagramPrimaryJson(json),
+            music: extractIgMusicTrack(json),
+            mediaId,
+          };
+        },
       },
-      async () => {
-        const json = await fetchRapidApiJson(
-          `https://${RAPIDAPI_HOST_FALLBACK}/convert?url=${encoded}`,
-          RAPIDAPI_HOST_FALLBACK,
-          params.rapidApiKey,
-        );
-        const parsed = IgFallbackResponseSchema.safeParse(json);
-        if (!parsed.success) return { items: [], music: extractIgMusicTrack(json) };
-        const items = (parsed.data.media ?? [])
-          .filter((m): m is { url: string; type?: string } => typeof m.url === "string" && !isIgAudioItem(m))
-          .map((m) => ({
-            url: m.url,
-            ext: m.type === "video" ? (".mp4" as const) : (".jpg" as const),
-            kind: m.type === "video" ? ("video" as const) : ("image" as const),
-          }));
-        return { items, music: extractIgMusicTrack(json) };
+      {
+        audioEnrich: false,
+        run: async () => {
+          const json = await fetchRapidApiJson(
+            `https://${RAPIDAPI_HOST_FALLBACK}/convert?url=${encoded}`,
+            RAPIDAPI_HOST_FALLBACK,
+            params.rapidApiKey,
+            12_000,
+          );
+          const parsed = IgFallbackResponseSchema.safeParse(json);
+          if (!parsed.success) return { items: [], music: extractIgMusicTrack(json) };
+          const items = (parsed.data.media ?? [])
+            .filter((m): m is { url: string; type?: string } => typeof m.url === "string" && !isIgAudioItem(m))
+            .map((m) => ({
+              url: m.url,
+              ext: m.type === "video" ? (".mp4" as const) : (".jpg" as const),
+              kind: m.type === "video" ? ("video" as const) : ("image" as const),
+            }));
+          return { items, music: extractIgMusicTrack(json) };
+        },
       },
-      async () => {
-        const json = await fetchRapidApiJson(
-          `https://${RAPIDAPI_HOST_TERTIARY}/instagram/?url=${encoded}`,
-          RAPIDAPI_HOST_TERTIARY,
-          params.rapidApiKey,
-        );
-        const parsed = IgTertiaryResponseSchema.safeParse(json);
-        if (!parsed.success || !parsed.data.status) return { items: [], music: extractIgMusicTrack(json) };
-        const items = (parsed.data.result ?? [])
-          .filter((m): m is { url: string; type?: string } => typeof m.url === "string" && !isIgAudioItem(m))
-          .map((m) => ({
-            url: m.url,
-            ext: (m.type ?? "").includes("video") ? (".mp4" as const) : (".jpg" as const),
-            kind: (m.type ?? "").includes("video") ? ("video" as const) : ("image" as const),
-          }));
-        return { items, music: extractIgMusicTrack(json) };
+      {
+        audioEnrich: false,
+        run: async () => {
+          const json = await fetchRapidApiJson(
+            `https://${RAPIDAPI_HOST_TERTIARY}/instagram/?url=${encoded}`,
+            RAPIDAPI_HOST_TERTIARY,
+            params.rapidApiKey,
+            12_000,
+          );
+          const parsed = IgTertiaryResponseSchema.safeParse(json);
+          if (!parsed.success || !parsed.data.status) return { items: [], music: extractIgMusicTrack(json) };
+          const items = (parsed.data.result ?? [])
+            .filter((m): m is { url: string; type?: string } => typeof m.url === "string" && !isIgAudioItem(m))
+            .map((m) => ({
+              url: m.url,
+              ext: (m.type ?? "").includes("video") ? (".mp4" as const) : (".jpg" as const),
+              kind: (m.type ?? "").includes("video") ? ("video" as const) : ("image" as const),
+            }));
+          return { items, music: extractIgMusicTrack(json) };
+        },
       },
     ];
 
-    for (const fetchMedia of providers) {
+    for (const provider of providers) {
+      // Bila foto sudah diunduh, cukup cek Primary RapidAPI untuk musik latar; jangan buang 2x12s ke fallback!
+      if (files.length > 0 && !provider.audioEnrich) continue;
       try {
-        if (await useProviderResult(await fetchMedia())) return { files, errors };
+        if (await useProviderResult(await provider.run())) return { files, errors };
       } catch (err) {
         params.logger?.debug({ err: String(err), shortcode }, "Provider RapidAPI IG gagal");
       }
@@ -899,7 +927,10 @@ export async function downloadInstagramMedia(params: {
   if (fs.existsSync(cookiePath)) {
     if (mediaId) {
       try {
-        const result = parseInstagramV1MediaInfo(await fetchInstagramV1MediaInfoWithCookies(mediaId, cookiePath));
+        const timeoutMs = files.length > 0 ? AUDIO_ENRICH_TIMEOUT_MS : 12_000;
+        const result = parseInstagramV1MediaInfo(
+          await fetchInstagramV1MediaInfoWithCookies(mediaId, cookiePath, timeoutMs),
+        );
         if (await useProviderResult(result)) return { files, errors };
       } catch (err) {
         params.logger?.debug({ err: String(err), shortcode }, "Lookup IG V1 via cookies dilewati");

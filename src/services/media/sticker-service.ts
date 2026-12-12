@@ -4,7 +4,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
-import sharp from "sharp";
+import sharp, { type WebpOptions } from "sharp";
 import type { AppEnv } from "../../config/env.js";
 import type { AuditService } from "../audit/audit-service.js";
 import { hasSystemBinary } from "../downloader/ytdlp-runner.js";
@@ -728,6 +728,146 @@ export class StickerService {
     }
   }
 
+  private async renderStaticWebpViaSharp(
+    inputPath: string,
+    outPath: string,
+    meta: StickerExifMetadata,
+    cropMode: StickerCropMode,
+    effectiveDetail: number,
+    targetMaxBytes: number,
+    isExplicitHd: boolean,
+  ): Promise<number> {
+    const position =
+      cropMode === "top" ? "top" : cropMode === "bottom" ? "bottom" : "centre";
+    const fit = cropMode === "full" ? "contain" : "cover";
+    const transparentBg = { r: 0, g: 0, b: 0, alpha: 0 };
+
+    let pipeline = sharp(inputPath, { failOn: "none" }).rotate().ensureAlpha();
+
+    if (effectiveDetail < 512) {
+      const lowBuf = await pipeline
+        .resize(effectiveDetail, effectiveDetail, {
+          fit,
+          position,
+          background: transparentBg,
+          kernel: sharp.kernel.lanczos3,
+        })
+        .png({ compressionLevel: 0 })
+        .toBuffer();
+
+      pipeline = sharp(lowBuf).resize(512, 512, {
+        fit: "fill",
+        kernel: effectiveDetail <= 48 ? sharp.kernel.nearest : sharp.kernel.cubic,
+      });
+    } else {
+      pipeline = pipeline.resize(512, 512, {
+        fit,
+        position,
+        background: transparentBg,
+        kernel: sharp.kernel.lanczos3,
+      });
+      // Unsharp mask halus agar teks kecil & tepi gambar tetap tajam setelah downscale ke 512x512
+      pipeline = pipeline.sharpen({
+        sigma: isExplicitHd ? 0.85 : 0.65,
+        m1: 0.8,
+        m2: 2.0,
+      });
+    }
+
+    const { data: rawRgba, info } = await pipeline
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    const encodeFromRgba = async (
+      webpOpts: WebpOptions,
+    ): Promise<Buffer> => {
+      const webpBuf = await sharp(rawRgba, {
+        raw: { width: info.width, height: info.height, channels: info.channels },
+      })
+        .webp(webpOpts)
+        .toBuffer();
+      return injectWebpExif(webpBuf, meta);
+    };
+
+    // Untuk mode tajam (>= 512), coba lossless & nearLossless lebih dulu:
+    // gambar teks/screenshot/meme sering langsung muat < 95 KB (atau < 950 KB untuk gambar bersuara)
+    // dengan ketajaman 100% pixel-perfect tanpa blur YUV 4:2:0!
+    if (effectiveDetail >= 512) {
+      const losslessOut = await encodeFromRgba({ lossless: true, effort: 4 });
+      if (losslessOut.length <= targetMaxBytes) {
+        fs.writeFileSync(outPath, losslessOut);
+        return losslessOut.length;
+      }
+
+      const nearLosslessOut = await encodeFromRgba({
+        nearLossless: true,
+        quality: 60,
+        effort: 4,
+      });
+      if (nearLosslessOut.length <= targetMaxBytes) {
+        fs.writeFileSync(outPath, nearLosslessOut);
+        return nearLosslessOut.length;
+      }
+
+      // Foto kompleks/penuh noise: binary search cepat di RAM dengan Sharp YUV (`smartSubsample: true`)
+      // untuk mencari kualitas tertinggi yang tepat <= targetMaxBytes.
+      const maxQ = 95;
+      const minQ = 30;
+      const highTry = await encodeFromRgba({
+        quality: maxQ,
+        effort: 5,
+        smartSubsample: true,
+      });
+      if (highTry.length <= targetMaxBytes) {
+        fs.writeFileSync(outPath, highTry);
+        return highTry.length;
+      }
+
+      let lo = minQ;
+      let hi = maxQ - 1;
+      let best: Buffer | null = null;
+      for (let iter = 0; iter < 5 && lo <= hi; iter++) {
+        const mid = Math.floor((lo + hi) / 2);
+        const cand = await encodeFromRgba({
+          quality: mid,
+          effort: 5,
+          smartSubsample: true,
+        });
+        if (cand.length <= targetMaxBytes) {
+          best = cand;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+
+      const finalOut =
+        best ??
+        (await encodeFromRgba({
+          quality: minQ,
+          effort: 5,
+          smartSubsample: true,
+        }));
+      fs.writeFileSync(outPath, finalOut);
+      return finalOut.length;
+    }
+
+    // Mode low-res / burik (< 512)
+    for (const q of [84, 68, 50, 32]) {
+      const cand = await encodeFromRgba({
+        quality: q,
+        effort: 4,
+        smartSubsample: true,
+      });
+      if (cand.length <= targetMaxBytes || q === 32) {
+        fs.writeFileSync(outPath, cand);
+        return cand.length;
+      }
+    }
+
+    return fs.statSync(outPath).size;
+  }
+
   private async renderStaticWebpWithExif(
     inputPath: string,
     outPath: string,
@@ -745,7 +885,27 @@ export class StickerService {
     const requestedRes = options?.resolution;
     const effectiveDetail =
       requestedRes !== undefined ? Math.max(16, Math.min(512, requestedRes)) : 512;
-    const isHighQualityBudget = targetMaxBytes >= 200 * 1024 || (requestedRes !== undefined && requestedRes >= 512);
+    const isExplicitHd = requestedRes !== undefined && requestedRes >= 512;
+
+    // Jalur cepat & tajam in-process memakai sharp (libvips) tanpa spawn ffmpeg
+    try {
+      return await this.renderStaticWebpViaSharp(
+        inputPath,
+        outPath,
+        meta,
+        cropMode,
+        effectiveDetail,
+        targetMaxBytes,
+        isExplicitHd,
+      );
+    } catch (err) {
+      this.logger.debug(
+        { err: String(err) },
+        "Fallback renderStaticWebpWithExif ke ffmpeg (format tidak didukung sharp)",
+      );
+    }
+
+    const isHighQualityBudget = targetMaxBytes >= 200 * 1024 || isExplicitHd;
     const qualities = isHighQualityBudget
       ? [95, 90, 82, 72, 60, 45, 30]
       : [85, 72, 58, 45, 30];
@@ -1077,6 +1237,41 @@ export class StickerService {
 
     try {
       const result = await this.queue.add(async (): Promise<GeneratedStickerResult> => {
+        // Jalur cepat: untuk gambar statis standar (JPG/PNG/WebP 1-frame), skip spawn ffprobe!
+        let isFastStaticImage = false;
+        if (!params.forceAnimated) {
+          try {
+            const imgMeta = await sharp(params.inputPath, { failOn: "none" }).metadata();
+            if (
+              (imgMeta.width ?? 0) > 0 &&
+              (imgMeta.height ?? 0) > 0 &&
+              (imgMeta.pages ?? 1) <= 1
+            ) {
+              isFastStaticImage = true;
+            }
+          } catch {
+            // Lanjut ke probeMediaFile untuk video / format non-sharp
+          }
+        }
+
+        if (isFastStaticImage) {
+          const sizeBytes = await this.renderStaticWebpWithExif(
+            params.inputPath,
+            outPath,
+            meta,
+            cropMode,
+            {
+              ...(params.resolution !== undefined ? { resolution: params.resolution } : {}),
+            },
+          );
+          return {
+            filePath: outPath,
+            isAnimated: false,
+            sizeBytes,
+            cleanup: () => fs.rmSync(outPath, { force: true }),
+          };
+        }
+
         const probe = await probeMediaFile(params.inputPath);
         if (!probe.hasVideo) {
           throw new Error("File tidak memiliki frame gambar atau video.");

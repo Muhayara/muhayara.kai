@@ -60,7 +60,7 @@ export function createStickerCommand(
         return;
       }
 
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
       const downloaded = await ctx.downloadMedia(target, 25 * 1024 * 1024);
 
       try {

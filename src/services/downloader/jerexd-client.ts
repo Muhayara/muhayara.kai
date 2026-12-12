@@ -533,6 +533,7 @@ export class JereXdKeyPool {
   public async fetchInstagramMedia(
     url: string,
     endpoint: "instagram" | "savefromins" = "instagram",
+    timeoutMs: number = 12_000,
   ): Promise<{
     readonly items: JereXdIgItem[];
     readonly audioUrl: string | null;
@@ -544,6 +545,7 @@ export class JereXdKeyPool {
       path: `/api/downloader/${endpoint}`,
       method: "POST",
       body: { url },
+      timeoutMs,
     });
     return { ...parseJereXdInstagramPayload(json), meta };
   }
