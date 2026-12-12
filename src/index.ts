@@ -44,7 +44,7 @@ import { createRevokeLinkCommand } from "./commands/group/revokelink.js";
 import { createTagallCommand } from "./commands/group/tagall.js";
 import { createWelcomeCommand } from "./commands/group/welcome.js";
 import { createHdCommand } from "./commands/media/hd.js";
-import { createQcCommand } from "./commands/media/qc.js";
+import { createQcCommand, createQcTimpaCommand } from "./commands/media/qc.js";
 import { createRemoveBgCommand } from "./commands/media/removebg.js";
 import { createViewOnceCommand } from "./commands/media/rvo.js";
 import { createSmemeCommand } from "./commands/media/smeme.js";
@@ -264,6 +264,7 @@ async function main(): Promise<void> {
   registry.register(createSmemeCommand(stickerService, defaultPrefix));
   registry.register(createTtpCommand(stickerService, defaultPrefix));
   registry.register(createQcCommand(stickerService, defaultPrefix));
+  registry.register(createQcTimpaCommand(stickerService, defaultPrefix));
   registry.register(createToImgCommand(stickerService, defaultPrefix));
   registry.register(createToMp3Command(stickerService, defaultPrefix));
   registry.register(createToVnCommand(stickerService, defaultPrefix));

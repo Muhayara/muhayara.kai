@@ -1,6 +1,6 @@
 import { proto } from "@whiskeysockets/baileys";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createQcCommand } from "../../src/commands/media/qc.js";
+import { createQcCommand, createQcTimpaCommand } from "../../src/commands/media/qc.js";
 import { IntakeFilter } from "../../src/core/intake.js";
 import { normalizeInboundMessage } from "../../src/core/normalizer.js";
 import {
@@ -417,15 +417,41 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
     } as unknown as StickerService;
 
     const qcCmd = createQcCommand(fakeStickerService, ".");
+    const qctCmd = createQcTimpaCommand(fakeStickerService, ".");
+    expect(qctCmd.aliases).toContain("qctimpa");
+
     await qcCmd.run(ctx!, [], "");
     expect(captured[0]).toEqual(
       expect.objectContaining({ senderName: "John Profile WA", text: "Astaga", theme: "dark" }),
     );
 
-    // Override manual saat reply: `.qc putih John Kustom |` tetap memakai teks yang di-reply
-    await qcCmd.run(ctx!, ["putih", "John", "Kustom", "|"], "putih John Kustom |");
+    // Reply + `.qc kai` (tanpa '|') harus mengubah NAMA saja, pesan tetap dari yang di-reply!
+    await qcCmd.run(ctx!, ["kai"], "kai");
     expect(captured[1]).toEqual(
+      expect.objectContaining({ senderName: "kai", text: "Astaga", theme: "dark" }),
+    );
+
+    // Reply + `.qc putih John Kustom` mengubah tema + nama saja, teks tetap dari reply
+    await qcCmd.run(ctx!, ["putih", "John", "Kustom"], "putih John Kustom");
+    expect(captured[2]).toEqual(
       expect.objectContaining({ senderName: "John Kustom", text: "Astaga", theme: "light" }),
+    );
+
+    // Reply + `.qc kai | pesan baru` mengubah nama sekaligus teks
+    await qcCmd.run(ctx!, ["kai", "|", "pesan", "baru"], "kai | pesan baru");
+    expect(captured[3]).toEqual(
+      expect.objectContaining({ senderName: "kai", text: "pesan baru", theme: "dark" }),
+    );
+
+    // Reply + `.qct pesan timpa` / `.qctimpa` menimpa isi pesan saja tanpa mengubah foto & nama pengirim
+    await qctCmd.run(ctx!, ["pesan", "timpa"], "pesan timpa");
+    expect(captured[4]).toEqual(
+      expect.objectContaining({ senderName: "John Profile WA", text: "pesan timpa", theme: "dark" }),
+    );
+
+    await qctCmd.run(ctx!, ["putih", "a", "|", "b"], "putih a | b");
+    expect(captured[5]).toEqual(
+      expect.objectContaining({ senderName: "John Profile WA", text: "a | b", theme: "light" }),
     );
 
     // Jika pengirim yang di-reply belum ada di DB sama sekali -> wajib 'Pengguna', TIDAK pernah bocor nomor/JID
@@ -461,10 +487,47 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
     });
 
     await qcCmd.run(strangerCtx!, [], "");
-    expect(captured[2]).toEqual(
+    expect(captured[6]).toEqual(
       expect.objectContaining({ senderName: "Pengguna", text: "Halo anonim" }),
     );
-    expect(captured[2]?.senderName).not.toMatch(/\d{7,}|@/);
+    expect(captured[6]?.senderName).not.toMatch(/\d{7,}|@/);
+
+    // Tanpa reply: `.qc santai dulu bro` pakai nama sendiri, sedangkan `.qct` tanpa reply menolak dengan bantuan
+    const replies: string[] = [];
+    const directCtx = normalizeInboundMessage({
+      msg: {
+        key: {
+          id: "SELF_DIRECT_QC_1",
+          remoteJid: myJid,
+          fromMe: true,
+        },
+        pushName: "$nurhafizh",
+        message: { conversation: ".qc santai dulu bro" },
+      },
+      ownerNumbers: ["6289636042080"],
+      botSelfJid: myJid,
+      botSelfLid: myLid,
+      botSelfName: "$nurhafizh",
+      store: db,
+      responder: {
+        reply: async (_chatId, text) => {
+          replies.push(text);
+          return "SENT";
+        },
+        react: async () => {},
+        sendMedia: async () => "SENT_STICKER",
+      },
+    });
+
+    await qcCmd.run(directCtx!, ["santai", "dulu", "bro"], "santai dulu bro");
+    expect(captured[7]).toEqual(
+      expect.objectContaining({ senderName: "$nurhafizh", text: "santai dulu bro", theme: "dark" }),
+    );
+
+    const beforeCount = captured.length;
+    await qctCmd.run(directCtx!, ["halo"], "halo");
+    expect(captured.length).toBe(beforeCount);
+    expect(replies.at(-1)).toContain(".qct");
   });
 
   it("enforces 3-tier display name priority (profile > @username > saved contact) and allows @username in .qc while blocking JIDs", async () => {
