@@ -1030,20 +1030,46 @@ export class BotDatabase {
     };
   }
 
-  public upsertProfileName(rawJid: string | null | undefined, rawName: string | null | undefined): void {
+  public upsertProfileName(
+    rawJid: string | null | undefined,
+    rawName: string | null | undefined,
+    options?: { readonly overwrite?: boolean },
+  ): void {
     const jid = normalizeUserJid(rawJid);
     const name = (rawName ?? "").trim().slice(0, 64);
     if (!jid || !name) return;
     // Jangan timpa nama profil dengan deretan angka/nomor mentah
     if (/^\+?\d{7,}$/.test(name.replace(/[\s-]/g, ""))) return;
 
-    this.sqlite
-      .prepare(
-        `INSERT INTO profile_names (jid, name, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(jid) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
-      )
-      .run(jid, name, Date.now());
+    const overwrite = options?.overwrite ?? true;
+    const now = Date.now();
+
+    if (!overwrite) {
+      // Fallback (misal nama kontak) tidak boleh menimpa nama profil asli (pushName/notify),
+      // termasuk jika nama profil asli sudah tersimpan di pasangan LID <-> PN-nya.
+      if (this.getProfileName(jid)) return;
+      this.sqlite
+        .prepare(
+          `INSERT INTO profile_names (jid, name, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(jid) DO NOTHING`,
+        )
+        .run(jid, name, now);
+      return;
+    }
+
+    const upsertStmt = this.sqlite.prepare(
+      `INSERT INTO profile_names (jid, name, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(jid) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
+    );
+    upsertStmt.run(jid, name, now);
+
+    // Sinkronkan juga ke pasangan LID <-> PN agar fallback lama tidak menutupi pushName/notify baru
+    const altJid = jid.endsWith("@lid") ? this.getPnForLid(jid) : this.getLidForPn(jid);
+    if (altJid && altJid !== jid) {
+      upsertStmt.run(altJid, name, now);
+    }
   }
 
   public getProfileName(rawJid: string | null | undefined): string | null {

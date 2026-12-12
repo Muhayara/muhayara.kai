@@ -134,6 +134,7 @@ export class ConnectionManager {
   private socketGeneration = 0;
   private stopping = false;
   private disconnectedSinceMs: number | null = null;
+  private botSelfName: string | null = null;
   private healthTimer: ReturnType<typeof setInterval> | null = null;
   private readonly healthFilePath: string;
 
@@ -744,7 +745,17 @@ export class ConnectionManager {
 
   private async tryHydrateSenderLid(rawMsg: RawInboundMessage): Promise<void> {
     const key = rawMsg.key;
-    const candidates = [key?.remoteJid, key?.remoteJidAlt, key?.participant, key?.participantAlt];
+    const unwrapped = unwrapMessageObject(rawMsg.message);
+    const { contextInfo } = extractTextFromMessage(unwrapped);
+    const quotedParticipant =
+      typeof contextInfo?.participant === "string" ? contextInfo.participant : undefined;
+    const candidates = [
+      key?.remoteJid,
+      key?.remoteJidAlt,
+      key?.participant,
+      key?.participantAlt,
+      quotedParticipant,
+    ];
     for (const raw of candidates) {
       const normalized = normalizeUserJid(raw);
       if (!normalized || !isLidJid(normalized)) continue;
@@ -812,9 +823,20 @@ export class ConnectionManager {
 
   private rememberMessageProfileName(rawMsg: RawInboundMessage): void {
     const pushName = typeof rawMsg.pushName === "string" ? rawMsg.pushName.trim() : "";
-    if (!pushName || rawMsg.key?.fromMe) return;
+    if (!pushName) return;
 
     const key = rawMsg.key as Record<string, unknown> | undefined;
+    if (key?.fromMe) {
+      this.botSelfName = pushName;
+      const self = this.getBotSelfIdentifiers();
+      for (const jid of [self.pn, self.lid]) {
+        if (jid) {
+          this.deps.store.upsertProfileName(jid, pushName, { overwrite: true });
+        }
+      }
+      return;
+    }
+
     const remoteJid = typeof key?.remoteJid === "string" ? key.remoteJid : "";
     const isGroup = remoteJid.endsWith("@g.us");
     const candidates = isGroup
@@ -823,7 +845,7 @@ export class ConnectionManager {
 
     for (const c of candidates) {
       if (typeof c === "string" && (c.endsWith("@s.whatsapp.net") || c.endsWith("@lid"))) {
-        this.deps.store.upsertProfileName(c, pushName);
+        this.deps.store.upsertProfileName(c, pushName, { overwrite: true });
       }
     }
   }
@@ -833,13 +855,42 @@ export class ConnectionManager {
     for (const item of list) {
       if (typeof item !== "object" || item === null) continue;
       const rec = item as Record<string, unknown>;
-      // Hanya pakai `notify` (nama profil WhatsApp), BUKAN `name` (nama yang tersimpan di buku kontak)
-      const profileName = typeof rec.notify === "string" ? rec.notify.trim() : "";
-      if (!profileName) continue;
 
-      for (const jidField of [rec.id, rec.lid, rec.phoneNumber]) {
-        if (typeof jidField === "string" && (jidField.endsWith("@s.whatsapp.net") || jidField.endsWith("@lid"))) {
-          this.deps.store.upsertProfileName(jidField, profileName);
+      // Simpan relasi LID <-> PN bila tersedia pada payload kontak
+      const rawId = typeof rec.id === "string" ? normalizeUserJid(rec.id) : null;
+      const rawLid =
+        (typeof rec.lid === "string" ? normalizeUserJid(rec.lid) : null) ??
+        (isLidJid(rawId) ? rawId : null);
+      const rawPn =
+        (typeof rec.phoneNumber === "string" ? toPnJid(rec.phoneNumber) : null) ??
+        (isPnJid(rawId) ? rawId : null);
+      if (rawLid && isLidJid(rawLid) && rawPn && isPnJid(rawPn)) {
+        this.deps.store.upsertJidMapping(rawLid, rawPn);
+      }
+
+      const jids = [rec.id, rec.lid, rec.phoneNumber]
+        .filter((v): v is string => typeof v === "string")
+        .map((v) => (v.includes("@") ? normalizeUserJid(v) : toPnJid(v)))
+        .filter((v): v is string => Boolean(v && (isPnJid(v) || isLidJid(v))));
+      if (jids.length === 0) continue;
+
+      // Prioritas 1: nama profil WhatsApp asli (`notify` / `verifiedName`) — selalu timpa
+      const profileName =
+        (typeof rec.notify === "string" && rec.notify.trim()) ||
+        (typeof rec.verifiedName === "string" && rec.verifiedName.trim()) ||
+        "";
+      if (profileName) {
+        for (const jid of jids) {
+          this.deps.store.upsertProfileName(jid, profileName, { overwrite: true });
+        }
+        continue;
+      }
+
+      // Prioritas 2 (fallback): `name` (nama kontak tersimpan) — hanya jika nama profil asli belum ada
+      const contactName = typeof rec.name === "string" ? rec.name.trim() : "";
+      if (contactName) {
+        for (const jid of jids) {
+          this.deps.store.upsertProfileName(jid, contactName, { overwrite: false });
         }
       }
     }
@@ -1135,8 +1186,20 @@ export class ConnectionManager {
             this.writeHealthStatus("open", null);
             const meJid = sock.user?.id ?? "unknown";
             const meLid = (sock.user as { lid?: string } | undefined)?.lid ?? null;
+            const meName = (sock.user as { name?: string } | undefined)?.name?.trim() || null;
             if (meLid && meJid !== "unknown") {
               this.deps.store.upsertJidMapping(meLid, meJid);
+            }
+            if (meName) {
+              this.botSelfName = meName;
+              const normMePn = normalizeUserJid(meJid);
+              const normMeLid = normalizeUserJid(meLid);
+              if (normMePn) {
+                this.deps.store.upsertProfileName(normMePn, meName, { overwrite: true });
+              }
+              if (normMeLid) {
+                this.deps.store.upsertProfileName(normMeLid, meName, { overwrite: true });
+              }
             }
 
             const botUser = maskPairingNumber(jidToDigits(meJid));
@@ -1294,11 +1357,15 @@ export class ConnectionManager {
             this.cacheInboundSoundSticker(rawMsg);
             await this.tryHydrateSenderLid(rawMsg);
 
+            const botSelf = this.getBotSelfIdentifiers();
             const ctx = normalizeInboundMessage({
               receivedAtMonotonicMs,
               msg: rawMsg,
               ownerNumbers: this.deps.env.ownerNumbers,
               ownerLids: this.ownerLids,
+              botSelfJid: botSelf.pn,
+              botSelfLid: botSelf.lid,
+              botSelfName: this.botSelfName,
               store: this.deps.store,
               viewOnceCache: this.deps.viewOnceCache,
               responder: this.sender,

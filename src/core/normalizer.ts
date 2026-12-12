@@ -192,6 +192,9 @@ export interface NormalizeMessageParams {
   readonly msg: RawInboundMessage;
   readonly ownerNumbers: readonly string[];
   readonly ownerLids?: ReadonlySet<string>;
+  readonly botSelfJid?: string | null;
+  readonly botSelfLid?: string | null;
+  readonly botSelfName?: string | null;
   readonly store: BotDatabase;
   readonly viewOnceCache?: ViewOnceCache;
   readonly lidToPnLookup?: (lid: string) => string | null | undefined;
@@ -222,10 +225,26 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   const inboundMedia = extractMediaFromMessage(unwrapped);
   const directViewOnce = extractViewOnceMedia(params.msg.message);
 
-  // Collect candidate identifiers for sender (supporting Baileys v7 alt fields + LID mappings)
-  const rawPrimary = isGroup ? key?.participant : key?.remoteJid;
-  const rawAlt = isGroup ? key?.participantAlt : key?.remoteJidAlt;
-  const candidates = [rawPrimary, rawAlt, key?.senderPn].map((c) => normalizeUserJid(c)).filter(Boolean) as string[];
+  const isFromMe = Boolean(key?.fromMe);
+
+  // Collect candidate identifiers for sender (supporting Baileys v7 alt fields + LID mappings).
+  // Pada DM (1-on-1), key.remoteJid adalah JID lawan chat, BUKAN pengirim;
+  // saat fromMe === true gunakan identitas akun bot sendiri agar tidak tertukar dengan lawan chat.
+  const rawPrimary = isFromMe
+    ? (params.botSelfJid ?? params.botSelfLid ?? (isGroup ? key?.participant : undefined))
+    : (isGroup ? key?.participant : key?.remoteJid);
+  const rawAlt = isFromMe
+    ? (params.botSelfLid ?? params.botSelfJid ?? (isGroup ? key?.participantAlt : undefined))
+    : (isGroup ? key?.participantAlt : key?.remoteJidAlt);
+  const rawCandidates = isFromMe
+    ? [
+        params.botSelfJid,
+        params.botSelfLid,
+        isGroup ? key?.participant : undefined,
+        isGroup ? key?.participantAlt : undefined,
+      ]
+    : [rawPrimary, rawAlt, key?.senderPn];
+  const candidates = rawCandidates.map((c) => normalizeUserJid(c)).filter(Boolean) as string[];
 
   let senderPn: string | null = candidates.find((c) => isPnJid(c)) ?? null;
   let senderLid: string | null = candidates.find((c) => isLidJid(c)) ?? null;
@@ -248,7 +267,6 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   const senderId = senderPn ?? senderLid ?? (normalizeUserJid(rawPrimary) ?? chatId);
   const senderDigits = senderPn ? jidToDigits(senderPn) : "";
 
-  const isFromMe = Boolean(key?.fromMe);
   const isOwnerByPn = senderDigits.length > 0 && params.ownerNumbers.includes(senderDigits);
   const isOwnerByLid = Boolean(senderLid && params.ownerLids?.has(senderLid));
   const isOwner = isFromMe || isOwnerByPn || isOwnerByLid;
@@ -292,11 +310,24 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     }
     const qParticipant =
       typeof contextInfo?.participant === "string" ? normalizeUserJid(contextInfo.participant) : null;
-    const qProfileName = qParticipant ? params.store.getProfileName(qParticipant) : null;
-    const qResolvedSenderId =
-      qParticipant && qParticipant.endsWith("@lid")
-        ? (params.store.getPnForLid(qParticipant) ?? qParticipant)
-        : qParticipant;
+    let qResolvedSenderId = qParticipant;
+    if (qParticipant && isLidJid(qParticipant)) {
+      const fromStore = params.store.getPnForLid(qParticipant);
+      const fromLive = !fromStore ? params.lidToPnLookup?.(qParticipant) : null;
+      const mappedPn = fromStore ?? (fromLive ? toPnJid(fromLive) : null);
+      if (mappedPn) {
+        if (!fromStore) {
+          params.store.upsertJidMapping(qParticipant, mappedPn);
+        }
+        qResolvedSenderId = mappedPn;
+      }
+    }
+    const qProfileName = qParticipant
+      ? (params.store.getProfileName(qParticipant) ??
+          (qResolvedSenderId && qResolvedSenderId !== qParticipant
+            ? params.store.getProfileName(qResolvedSenderId)
+            : null))
+      : null;
     quoted = {
       stanzaId,
       senderId: qResolvedSenderId,
@@ -308,7 +339,18 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     };
   }
 
-  const pushName = (params.msg.pushName ?? "").trim() || (senderDigits || "User");
+  const isNumericOnlyName = (val: string): boolean => /^\+?\d{7,}$/.test(val.replace(/[\s-]/g, ""));
+  const cleanMsgPushName = (params.msg.pushName ?? "").trim();
+  const cleanSelfName = isFromMe ? (params.botSelfName ?? "").trim() : "";
+  const storedSenderName =
+    params.store.getProfileName(senderId) ??
+    (senderLid ? params.store.getProfileName(senderLid) : null) ??
+    "";
+  const pushName =
+    (cleanMsgPushName && !isNumericOnlyName(cleanMsgPushName) ? cleanMsgPushName : "") ||
+    (cleanSelfName && !isNumericOnlyName(cleanSelfName) ? cleanSelfName : "") ||
+    (storedSenderName && !isNumericOnlyName(storedSenderName) ? storedSenderName : "") ||
+    "Pengguna";
   const groupOps =
     isGroup && params.createGroupOperations
       ? params.createGroupOperations({

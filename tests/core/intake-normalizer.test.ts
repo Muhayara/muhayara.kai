@@ -1,8 +1,10 @@
 import { proto } from "@whiskeysockets/baileys";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createQcCommand } from "../../src/commands/media/qc.js";
 import { IntakeFilter } from "../../src/core/intake.js";
 import { normalizeInboundMessage } from "../../src/core/normalizer.js";
 import { BotDatabase } from "../../src/services/db/store.js";
+import type { StickerService } from "../../src/services/media/sticker-service.js";
 
 describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
   let db: BotDatabase;
@@ -342,5 +344,121 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
         },
       }),
     ).toEqual({ ok: true });
+  });
+
+  it("uses botSelfJid when fromMe is true in a DM so replying .qc to a partner never swaps in own name or leaks phone/JID", async () => {
+    const myJid = "6289636042080@s.whatsapp.net";
+    const myLid = "999888777666@lid";
+    const johnJid = "6281122334455@s.whatsapp.net";
+    const johnLid = "158841077510394@lid";
+
+    db.upsertJidMapping(johnLid, johnJid);
+    // Fallback contact name masuk lebih dulu, lalu nama profil asli (notify/pushName) menimpanya
+    db.upsertProfileName(johnLid, "John Kontak", { overwrite: false });
+    expect(db.getProfileName(johnJid)).toBe("John Kontak");
+
+    db.upsertProfileName(johnJid, "John Profile WA", { overwrite: true });
+    expect(db.getProfileName(johnLid)).toBe("John Profile WA");
+    expect(db.getProfileName(johnJid)).toBe("John Profile WA");
+
+    // Fallback contact name baru TIDAK boleh menimpa nama profil asli yang sudah ada
+    db.upsertProfileName(johnLid, "Nama Kontak Lama", { overwrite: false });
+    expect(db.getProfileName(johnLid)).toBe("John Profile WA");
+
+    const ctx = normalizeInboundMessage({
+      msg: {
+        key: {
+          id: "SELF_DM_QC_1",
+          remoteJid: johnJid,
+          fromMe: true,
+        },
+        pushName: "$nurhafizh",
+        message: {
+          extendedTextMessage: {
+            text: ".qc",
+            contextInfo: {
+              stanzaId: "JOHN_MSG_1",
+              participant: johnLid,
+              quotedMessage: { conversation: "Astaga" },
+            },
+          },
+        },
+      },
+      ownerNumbers: ["6289636042080"],
+      botSelfJid: myJid,
+      botSelfLid: myLid,
+      botSelfName: "$nurhafizh",
+      store: db,
+      responder: {
+        reply: async () => "SENT",
+        react: async () => {},
+        sendMedia: async () => "SENT_STICKER",
+      },
+    });
+
+    expect(ctx).not.toBeNull();
+    // senderId wajib identitas bot sendiri, BUKAN lawan chat (johnJid)
+    expect(ctx?.senderId).toBe(myJid);
+    expect(ctx?.chatId).toBe(johnJid);
+    expect(ctx?.quoted?.senderId).toBe(johnJid);
+    expect(ctx?.quoted?.senderName).toBe("John Profile WA");
+
+    const captured: Array<{ senderName: string; text: string; theme?: string }> = [];
+    const fakeStickerService = {
+      createQuoteChatSticker: async (opts: { senderName: string; text: string; theme?: "dark" | "light" }) => {
+        captured.push(opts);
+        return { filePath: "/tmp/fake.webp", isAnimated: false, cleanup: () => {} };
+      },
+    } as unknown as StickerService;
+
+    const qcCmd = createQcCommand(fakeStickerService, ".");
+    await qcCmd.run(ctx!, [], "");
+    expect(captured[0]).toEqual(
+      expect.objectContaining({ senderName: "John Profile WA", text: "Astaga", theme: "dark" }),
+    );
+
+    // Override manual saat reply: `.qc putih John Kustom |` tetap memakai teks yang di-reply
+    await qcCmd.run(ctx!, ["putih", "John", "Kustom", "|"], "putih John Kustom |");
+    expect(captured[1]).toEqual(
+      expect.objectContaining({ senderName: "John Kustom", text: "Astaga", theme: "light" }),
+    );
+
+    // Jika pengirim yang di-reply belum ada di DB sama sekali -> wajib 'Pengguna', TIDAK pernah bocor nomor/JID
+    const strangerCtx = normalizeInboundMessage({
+      msg: {
+        key: {
+          id: "SELF_DM_QC_2",
+          remoteJid: "6287778889990@s.whatsapp.net",
+          fromMe: true,
+        },
+        pushName: "$nurhafizh",
+        message: {
+          extendedTextMessage: {
+            text: ".qc",
+            contextInfo: {
+              stanzaId: "STRANGER_MSG_1",
+              participant: "555444333222111@lid",
+              quotedMessage: { conversation: "Halo anonim" },
+            },
+          },
+        },
+      },
+      ownerNumbers: ["6289636042080"],
+      botSelfJid: myJid,
+      botSelfLid: myLid,
+      botSelfName: "$nurhafizh",
+      store: db,
+      responder: {
+        reply: async () => "SENT",
+        react: async () => {},
+        sendMedia: async () => "SENT_STICKER",
+      },
+    });
+
+    await qcCmd.run(strangerCtx!, [], "");
+    expect(captured[2]).toEqual(
+      expect.objectContaining({ senderName: "Pengguna", text: "Halo anonim" }),
+    );
+    expect(captured[2]?.senderName).not.toMatch(/\d{7,}|@/);
   });
 });
