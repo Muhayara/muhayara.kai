@@ -212,7 +212,7 @@ async function main(): Promise<void> {
     getQueues: () => [
       ...connection.sender.getQueueStats(),
       downloader.getQueueStats(),
-      stickerService.getQueueStats(),
+      ...stickerService.getQueueStats(),
       aiService.getQueueStats(),
     ],
   });

@@ -161,3 +161,10 @@ Seluruh fitur dirancang **100% tanpa eksekusi shell bebas (`exec`)** (murni perh
 3. **`.ssl <domain>`** — Inspeksi masa berlaku & SAN sertifikat TLS/SSL.
 4. **`.headers <url>`** — Inspeksi HTTP response & *Security Headers* anti-SSRF.
 5. **`.mac <alamat_mac>` & `.port <nomor>`** — OUI Vendor Lookup & kamus port TCP/UDP.
+
+## Prioritas balasan dan antrean media
+
+- Balasan teks dan penghapusan moderasi didahulukan dari reaksi yang masih mengantre. Batas pengiriman tetap berlaku, dan tugas yang sudah berjalan dibiarkan selesai.
+- Stiker foto statis, quote, meme, dan stiker teks memakai satu slot pemrosesan tersendiri. Video, stiker bersuara, konversi balik, dan ekstraksi audio tetap di antrean berat dengan satu slot. Masing-masing menerima hingga lima pekerjaan menunggu. Antrean downloader dan upload WhatsApp tetap berbagi kapasitas per instans bot.
+- Jika satu grup mulai mendominasi antrean, pertimbangkan giliran bergantian antargrup di dalam batas global setiap jenis pekerjaan. Uji di Bot 2 sebelum menambah slot pemrosesan.
+- Uji paralel dua grup di PC dengan konfigurasi Bot 2, database sementara, fixture sintetis, dan simulasi pengiriman WhatsApp. Pada satu perbandingan terkontrol, waktu tunggu balasan `.ping` turun dari 996 ke 86 ms, dan antrean pemrosesan `.s` foto turun dari 1.813 ke <1 ms. Lama pemrosesan `.s` sebanding (55 dan 58 ms).

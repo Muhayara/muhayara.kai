@@ -664,7 +664,8 @@ function buildWhatsAppBubblePath(params: {
 }
 
 export class StickerService {
-  private readonly queue = new MediaJobQueue(1);
+  private readonly lightQueue = new MediaJobQueue(1);
+  private readonly heavyQueue = new MediaJobQueue(1);
   private readonly tmpRoot: string;
 
   constructor(
@@ -677,15 +678,14 @@ export class StickerService {
   }
 
   public get isQueueFull(): boolean {
-    return this.queue.isFull;
+    return this.heavyQueue.isFull;
   }
 
-  public getQueueStats(): QueueSnapshot {
-    return {
-      name: "Sticker",
-      running: this.queue.pending,
-      queued: this.queue.size,
-    };
+  public getQueueStats(): readonly QueueSnapshot[] {
+    return [
+      { name: "Sticker (ringan)", running: this.lightQueue.pending, queued: this.lightQueue.size },
+      { name: "Sticker (berat)", running: this.heavyQueue.pending, queued: this.heavyQueue.size },
+    ];
   }
 
   public get defaultPackMeta(): StickerExifMetadata {
@@ -1236,24 +1236,25 @@ export class StickerService {
     const startedAt = Date.now();
 
     try {
-      const result = await this.queue.add(async (): Promise<GeneratedStickerResult> => {
-        // Jalur cepat: untuk gambar statis standar (JPG/PNG/WebP 1-frame), skip spawn ffprobe!
-        let isFastStaticImage = false;
-        if (!params.forceAnimated) {
-          try {
-            const imgMeta = await sharp(params.inputPath, { failOn: "none" }).metadata();
-            if (
-              (imgMeta.width ?? 0) > 0 &&
-              (imgMeta.height ?? 0) > 0 &&
-              (imgMeta.pages ?? 1) <= 1
-            ) {
-              isFastStaticImage = true;
-            }
-          } catch {
-            // Lanjut ke probeMediaFile untuk video / format non-sharp
+      // Jalur cepat: untuk gambar statis standar (JPG/PNG/WebP 1-frame), skip spawn ffprobe!
+      let isFastStaticImage = false;
+      if (!params.forceAnimated) {
+        try {
+          const imgMeta = await sharp(params.inputPath, { failOn: "none" }).metadata();
+          if (
+            (imgMeta.width ?? 0) > 0 &&
+            (imgMeta.height ?? 0) > 0 &&
+            (imgMeta.pages ?? 1) <= 1
+          ) {
+            isFastStaticImage = true;
           }
+        } catch {
+          // Lanjut ke probeMediaFile untuk video / format non-sharp
         }
+      }
 
+      const queue = isFastStaticImage ? this.lightQueue : this.heavyQueue;
+      const result = await queue.add(async (): Promise<GeneratedStickerResult> => {
         if (isFastStaticImage) {
           const sizeBytes = await this.renderStaticWebpWithExif(
             params.inputPath,
@@ -1755,7 +1756,7 @@ export class StickerService {
     const token = crypto.randomBytes(6).toString("hex");
     const outPngPath = path.join(this.tmpRoot, `toimg_${token}.png`);
 
-    const result = await this.queue.add(async () => {
+    const result = await this.heavyQueue.add(async () => {
       const rawBytes = fs.readFileSync(params.stickerPath);
       return await this.renderStaticWebpToPngInternal(rawBytes, outPngPath, token);
     });
@@ -1778,7 +1779,7 @@ export class StickerService {
     const token = crypto.randomBytes(6).toString("hex");
     const startedAt = Date.now();
 
-    const result = await this.queue.add(async (): Promise<ConvertedStickerOutput> => {
+    const result = await this.heavyQueue.add(async (): Promise<ConvertedStickerOutput> => {
       if (mode === "mp3") {
         if (!params.audioPath) {
           throw new Error("Stiker ini tidak memiliki suara untuk diekstrak ke MP3.");
@@ -1935,7 +1936,7 @@ export class StickerService {
     const startedAt = Date.now();
 
     try {
-      const result = await this.queue.add(async (): Promise<GeneratedSoundStickerResult> => {
+      const result = await this.heavyQueue.add(async (): Promise<GeneratedSoundStickerResult> => {
         const probe = await probeMediaFile(params.videoPath);
         if (!probe.hasVideo) {
           throw new Error("File tidak memiliki stream visual untuk dijadikan stiker.");
@@ -2060,7 +2061,7 @@ export class StickerService {
     const startedAt = Date.now();
 
     try {
-      const result = await this.queue.add(async (): Promise<GeneratedSoundStickerResult> => {
+      const result = await this.heavyQueue.add(async (): Promise<GeneratedSoundStickerResult> => {
         const renderVisualTask = async (): Promise<void> => {
           if (params.visualKind === "sticker") {
             const rawWebp = fs.readFileSync(params.visualPath);
@@ -2250,7 +2251,7 @@ export class StickerService {
     const startedAt = Date.now();
 
     try {
-      const result = await this.queue.add(async (): Promise<GeneratedStickerResult> => {
+      const result = await this.lightQueue.add(async (): Promise<GeneratedStickerResult> => {
         let effectiveInput = params.inputPath;
         const headerBytes = fs.readFileSync(params.inputPath);
         if (
@@ -2375,7 +2376,7 @@ export class StickerService {
     const startedAt = Date.now();
 
     try {
-      const result = await this.queue.add(async (): Promise<GeneratedStickerResult> => {
+      const result = await this.lightQueue.add(async (): Promise<GeneratedStickerResult> => {
         const maxChars = cleanText.length <= 16 ? 10 : cleanText.length <= 48 ? 14 : 18;
         const wrapped = wrapStickerText(cleanText, maxChars, 7);
         const longestLine = Math.max(...wrapped.map((l) => l.length), 1);
@@ -2489,7 +2490,7 @@ export class StickerService {
       }).format(new Date());
 
     try {
-      const result = await this.queue.add(async (): Promise<GeneratedStickerResult> => {
+      const result = await this.lightQueue.add(async (): Promise<GeneratedStickerResult> => {
         let avatarDataUri: string | null = null;
         if (params.avatarUrl) {
           try {
@@ -2682,7 +2683,7 @@ export class StickerService {
     const startedAt = Date.now();
 
     try {
-      const result = await this.queue.add(async (): Promise<ConvertedAudioResult> => {
+      const result = await this.heavyQueue.add(async (): Promise<ConvertedAudioResult> => {
         const probe = await probeMediaFile(params.inputPath);
         if (!probe.hasAudio) {
           throw new Error("Media ini tidak memiliki trek suara (bisu/mute).");
@@ -2764,7 +2765,7 @@ export class StickerService {
     const startedAt = Date.now();
 
     try {
-      const result = await this.queue.add(async (): Promise<ConvertedAudioResult> => {
+      const result = await this.heavyQueue.add(async (): Promise<ConvertedAudioResult> => {
         const probe = await probeMediaFile(params.inputPath);
         if (!probe.hasAudio) {
           throw new Error("Media ini tidak memiliki trek suara (bisu/mute).");

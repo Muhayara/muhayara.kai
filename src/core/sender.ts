@@ -28,6 +28,7 @@ import type {
   SoundStickerOutboundPayload,
 } from "./types.js";
 
+const TEXT_MESSAGE_PRIORITY = 1;
 const MAX_TEXT_CHUNK = 3_800;
 const DEFAULT_MAX_INBOUND_MEDIA_BYTES = 35 * 1024 * 1024; // 35 MB guard for inbound media
 
@@ -277,7 +278,7 @@ export class Sender implements MessageResponder {
           }
         }
         return id;
-      });
+      }, { priority: TEXT_MESSAGE_PRIORITY });
 
       if (typeof sentId === "string") {
         lastSentId = sentId;
@@ -327,7 +328,7 @@ export class Sender implements MessageResponder {
           }
         }
         return id;
-      });
+      }, { priority: TEXT_MESSAGE_PRIORITY });
 
       if (typeof sentId === "string") {
         lastSentId = sentId;
@@ -352,7 +353,7 @@ export class Sender implements MessageResponder {
       if (sent?.key?.id) {
         this.intake.markBotSent(sent.key.id);
       }
-    });
+    }, { priority: TEXT_MESSAGE_PRIORITY });
   }
 
   public async sendMedia(
