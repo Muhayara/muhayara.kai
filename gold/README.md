@@ -31,17 +31,26 @@ gold/.venv/bin/python -m playwright install chromium
 2. Mulai Bot 2 dengan `pnpm dev` di PC. Di terminal kedua jalankan
    `bash gold/menu.sh`. Menu 6 memeriksa koneksi dan menampilkan pratinjau
    lokal tanpa mengirim ke grup.
-3. Pilih 7 untuk login Threads di browser sebelum pemakaian pertama.
-   Profil browser tetap lokal. Bluesky tidak memerlukan login.
+3. Hentikan pemantau Threads sebelum memilih 7. Jika Brave terpasang, Gold
+   membuka Brave biasa dengan profil khusus. Login Instagram di tab Instagram,
+   kemudian pilih Lanjutkan dengan Instagram di tab Threads. Bila tab Threads
+   masih memuat, muat ulang setelah login Instagram selesai. Setelah beranda
+   Threads terbuka, tutup semua jendela khusus Gold dan tunggu verifikasi di
+   terminal. Profil Brave dipakai pemantau setelah lolos verifikasi. Profil
+   Chromium lama tetap terpisah. Tanpa Brave, Gold memakai Chromium Playwright.
+   Bluesky tidak memerlukan login.
 4. Menu 1 memulai kedua sumber. Pilih 2 untuk Threads saja atau 3 untuk
    Bluesky saja. Saat pemantauan berjalan, temuan baru dapat memicu pesan
    nyata ke grup. Gunakan Ctrl+C untuk berhenti.
 
 ## Kecepatan dan konfirmasi
 
-Threads membaca respons API, HTML dan kartu yang sudah tampil sebelum menunggu
-tab Recent dan menggulir halaman. Pemindaian kedua menangkap kartu yang
-baru dimuat. Threads dan Bluesky berjalan sebagai proses terpisah.
+Threads memproses GraphQL dan data `searchResults` dalam respons HTML Recent
+segera setelah data tersedia. Setiap postingan tetap melewati filter umur
+dan deduplikasi. Pemantau juga memeriksa tab Recent dan menggulir halaman
+pada putaran pertama, setiap kelipatan lima, saat ada temuan baru, saat
+data tidak lengkap, dan selama pemulihan setelah gangguan.
+Threads dan Bluesky berjalan sebagai proses terpisah.
 
 Saat sumber sehat, jeda awal pemindaian ke awal berikutnya ditargetkan
 3 detik untuk Threads dan 5 detik untuk Bluesky, dengan tambahan acak 0–300 ms.

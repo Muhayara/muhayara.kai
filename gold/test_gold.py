@@ -35,6 +35,31 @@ class ScheduleTest(unittest.TestCase):
             self.assertEqual(retry_seconds("Thu, 01 Jan 1970 00:02:00 GMT"), 120)
 
 
+class LoginTest(unittest.IsolatedAsyncioTestCase):
+    async def test_verified_profile_and_login_redirect(self):
+        root = Path(__file__).resolve().parent / "threads"
+        with patch.object(sys, "path", [str(root), *sys.path]), patch.dict(sys.modules), tempfile.TemporaryDirectory() as tmp:
+            sys.modules.pop("config", None)
+            import browser_session as browser
+            marker = Path(tmp) / ".verified"
+            with patch.object(browser, "VERIFIED", marker), patch.object(browser, "BRAVE", "brave"):
+                self.assertEqual(browser.monitor_profile(), browser.CHROMIUM_PROFILE)
+                marker.touch()
+                self.assertEqual(browser.monitor_profile(), browser.BRAVE_PROFILE)
+                page = Mock(url="https://www.threads.com/login")
+                page.goto = AsyncMock(return_value=Mock(ok=True))
+                wait = AsyncMock()
+                page.locator.return_value.first.wait_for = wait
+                self.assertFalse(await browser.verify_login(page))
+                page.url = "https://www.threads.com/"
+                self.assertTrue(await browser.verify_login(page))
+                selectors = page.locator.call_args.args[0].split(", ")
+                self.assertIn('a[href="/messages/"]:visible', selectors)
+                self.assertTrue(all(s.endswith(":visible") for s in selectors))
+                wait.side_effect = browser.BrowserTimeout("missing navigation")
+                self.assertFalse(await browser.verify_login(page))
+
+
 class GoldTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -54,6 +79,49 @@ class GoldTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c.args[0] for c in send.await_args_list],
                          [self.urls[:10], self.urls[10:], [self.urls[10]]])
         self.assertEqual(list(notifier.confirmed_links()), self.urls[:8] + self.urls[10:])
+
+    async def test_recent_search_html_and_fallback(self):
+        path = Path(__file__).parent / "threads" / "threads_grabber.py"
+        with patch.object(sys, "path", [str(path.parent), *sys.path]), patch.dict(sys.modules), \
+                patch.object(logging, "FileHandler", return_value=logging.NullHandler()):
+            sys.modules.pop("config", None)
+            mod = runpy.run_path(str(path))
+            scan = mod["scan_search_response"]
+            observer = AsyncMock()
+            scan.__globals__["process_discovered_items"] = observer
+            query = mod["SEARCH_QUERIES"][0]
+            url = "https://www.threads.com/search?q=" + mod["quote"](query, safe="") + "&serp_type=recent"
+            now = time.time()
+            posts = [{"taken_at": now - delay, "caption": {"text": link}}
+                     for link, delay in zip(self.urls, [0, 3600, 0, 0])]
+            posts[0]["quoted_post"] = posts[2]
+            cards = [{"post": post} for post in posts[:2]]
+            edge = {"node": {"thread": {"thread_items": cards}}}
+            data = {"searchResults": {"edges": [edge]}, "suggested": posts[3]}
+            def html():
+                return b'<script nonce="abc" type="application/json">' + json.dumps([data]).encode() + b'</script>'
+            response = Mock(url=url, status=200, headers={"content-type": "text/html; charset=utf-8"},
+                            body=AsyncMock(return_value=html()))
+            for wrong in [url.replace("recent", "top"), url.replace("www.threads.com", "example.org"),
+                          url.replace("/search", "/login"), url.replace("q=", "q=other")]:
+                response.url = wrong
+                self.assertEqual(await scan(response, query), 0)
+            response.body.assert_not_awaited()
+            response.url = url
+            self.assertEqual(await scan(response, query), 2)
+            observer.assert_awaited_once()
+            self.assertEqual(list(observer.await_args.args[0]), self.urls[:1])
+            observer.reset_mock()
+            posts[0]["taken_at"] = now - 3600
+            response.body.return_value = html()
+            self.assertEqual(await scan(response, query), 2)
+            cards.append({"post": {}})
+            for invalid in [html(), b"<html></html>", b'<script type="application/json">{"searchResults": "taken_at"</script>']:
+                response.body.return_value = invalid
+                self.assertEqual(await scan(response, query), 0)
+            response.body.side_effect = asyncio.TimeoutError()
+            self.assertEqual(await scan(response, query), 0)
+            observer.assert_not_awaited()
 
     async def test_threads_early_response_and_dom_share_one_delivery(self):
         path = Path(__file__).parent / "threads" / "threads_grabber.py"

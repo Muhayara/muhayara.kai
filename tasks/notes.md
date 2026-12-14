@@ -195,3 +195,14 @@ Seluruh fitur dirancang **100% tanpa eksekusi shell bebas (`exec`)** (murni perh
 - Benchmark PC memakai konfigurasi Bot 2, socket lokal sementara dan simulasi WhatsApp. Bandingkan e73ec60 dengan versi baru memakai 24 postingan sintetis tiap sumber, terbit tiap detik mulai 150 ms setelah pemindaian pertama. Respons Chromium lokal 350 ms untuk Threads dan API simulasi 150 ms untuk Bluesky. Akhir pengukuran saat link diserahkan untuk pengiriman. Semua 48 tautan terdeteksi sekali pada tiap versi.
 - Threads median 4,711 → 2,033 detik, P95 8,218 → 3,245 detik. Bluesky median 5,974 → 2,734 detik, P95 10,727 → 4,885 detik. Jumlah pemindaian naik dari 4 ke 9 dan 4 ke 6. Tidak termasuk pengindeksan publik. Threads publik meminta login, Bluesky mengembalikan 24 postingan tanpa tautan segar yang memenuhi filter.
 - Uji regresi downloader menemukan kondisi balapan saat koneksi putus sebelum berkas tujuan selesai dibuka. Tunggu stream ditutup sebelum menghapus file parsial.
+
+### Login Threads dari PC
+
+- Menu 7 membuka Brave biasa dengan profil khusus jika tersedia, lalu memeriksa akses Threads dari profil yang akan dipakai pemantau. Profil Chromium sebelumnya tetap terpisah. Tidak ada pemindahan sesi dari browser pribadi. Login dan konfirmasi keamanan dilakukan pemilik di browser.
+- Uji Bot 2 setelah Brave ditutup dan dibuka ulang berhasil memverifikasi sesi. Profil kosong gagal verifikasi sesuai harapan. Pencarian Recent asli mendapat HTTP 200 dalam 1,997 detik dan pemindaian selesai dalam 6,360 detik. Tidak ada referral yang lolos filter 20 menit, sehingga latensi sejak publikasi belum terukur. Pengiriman WhatsApp dinonaktifkan selama uji.
+
+### Percepatan pencarian Threads di Bot 2
+
+- Baca data pencarian Recent langsung dari respons HTML setelah navigasi dimulai. GraphQL tetap aktif. Pertahankan pemeriksaan tampilan pada putaran pertama, tiap lima putaran, ketika ada temuan baru, saat data tidak lengkap, dan selama pemulihan.
+- Tiga uji berpasangan tanpa pengiriman WhatsApp membaca 19 postingan per respons. Waktu jaringan 2.279 / 2.121 / 2.514 ms, pemeriksaan hingga selesai menggulir 5.624 / 6.048 / 6.289 ms. Median berkurang 62,3%. Belum ada tautan yang memenuhi filter 20 menit untuk mengukur latensi dari publikasi.
+- Uji loop Gold Bot 2 dengan satu sesi Brave, tanpa screenshot atau pengiriman. Putaran awal dengan pemeriksaan Recent 6.307 ms, putaran biasa 2.637 dan 2.554 ms. Ketiganya membaca 19 postingan tanpa galat.

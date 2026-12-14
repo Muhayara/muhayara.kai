@@ -23,12 +23,12 @@ from datetime import datetime
 from urllib.parse import unquote, parse_qs, urlparse, quote
 from playwright.async_api import async_playwright
 
+from browser_session import monitor_profile, open_profile, verify_login
 from config import (
     ROOT_DIR,
     SEARCH_QUERIES,
     MAX_POST_AGE_MINUTES,
     BROWSER_HEADLESS,
-    THREADS_BROWSER_DATA,
     SAVE_SCREENSHOT,
     SCREENSHOT_PATH,
     POLL_INTERVAL,
@@ -213,6 +213,62 @@ def extract_fresh_from_threads_json(obj, now_ts: float, max_age_sec: float, out_
                 extract_fresh_from_threads_json(item, now_ts, max_age_sec, out_map)
 
 
+_JSON_SCRIPT = re.compile(
+    rb"""<script\b[^>]*\stype=["']application/json["'][^>]*>(.*?)</script>""", re.I | re.S
+)
+
+
+def search_edges(value):
+    """Only consider the search connection, never recommendations in the same HTML."""
+    if isinstance(value, dict):
+        results = value.get("searchResults")
+        if isinstance(results, dict) and isinstance(results.get("edges"), list):
+            yield from results["edges"]
+        value = value.values()
+    elif not isinstance(value, list):
+        return
+    for child in value:
+        if isinstance(child, (dict, list)):
+            yield from search_edges(child)
+
+
+async def scan_search_response(response, query):
+    """Return the number of dated search posts, or zero to require a DOM scan."""
+    url = urlparse(response.url)
+    params = parse_qs(url.query)
+    if (response.status != 200 or url.scheme != "https"
+            or url.hostname not in ("threads.com", "www.threads.com")
+            or url.path.rstrip("/") != "/search" or query not in SEARCH_QUERIES
+            or params.get("q") != [query] or params.get("serp_type") != ["recent"]
+            or "text/html" not in response.headers.get("content-type", "")):
+        return 0
+    items = {}
+    count = 0
+    try:
+        html = await asyncio.wait_for(response.body(), timeout=5)
+        now = time.time()
+        for match in _JSON_SCRIPT.finditer(html):
+            raw = match.group(1)
+            if b'"searchResults"' not in raw or b'"taken_at"' not in raw:
+                continue
+            for edge in search_edges(json.loads(raw)):
+                cards = edge["node"]["thread"]["thread_items"]
+                if not cards:
+                    return 0
+                for card in cards:
+                    post = card["post"]
+                    if not 1_600_000_000 < post["taken_at"] <= now + 120:
+                        return 0
+                    count += 1
+                    extract_fresh_from_threads_json(post, now, MAX_POST_AGE_MINUTES * 60, items)
+    except Exception:
+        log.debug("Data jaringan Threads belum lengkap, lanjut memeriksa halaman.")
+        return 0
+    if items:
+        await process_discovered_items(items, query)
+    return count
+
+
 def attach_response_sniffer(page, schedule=None):
     async def _on_response(response):
         # Only consume API results for the configured Threads search, never the home feed.
@@ -251,23 +307,12 @@ def attach_response_sniffer(page, schedule=None):
 async def check_login(page):
     log.info("🔍 Memeriksa status sesi Threads...")
     try:
-        await page.goto("https://www.threads.com", wait_until="domcontentloaded", timeout=30000)
-        try:
-            await page.wait_for_selector('a[href], [role="navigation"]', timeout=8000)
-        except Exception:
-            await asyncio.sleep(2)
-
-        cookies = await page.context.cookies()
-        has_session = any(c.get("name") in ("sessionid", "ds_user_id") and c.get("value") for c in cookies)
-        if has_session:
-            log.info("✅ Sesi login Threads aktif (sessionid terverifikasi)!")
+        if await verify_login(page):
+            log.info("Sesi Threads terverifikasi.")
         else:
-            log.warning("=" * 60)
-            log.warning("⚠️  SESI LOGIN THREADS BELUM DITEMUKAN!")
-            log.warning("   Gunakan menu [7] Login Assistant Threads (login_threads.py) agar hasil Recent lengkap.")
-            log.warning("=" * 60)
-    except Exception as e:
-        log.warning(f"Pemeriksaan login awal dilewati: {e}")
+            log.warning("Sesi Threads belum terverifikasi. Gunakan menu 7 untuk login.")
+    except Exception as exc:
+        log.warning("Pemeriksaan sesi gagal (%s).", type(exc).__name__)
 
 
 _RECENT_TAB_JS = """({labels, clickIfInactive}) => {
@@ -571,12 +616,7 @@ async def extract_links_from_threads(page) -> tuple[dict[str, dict], str]:
 
 
 async def create_browser_context(playwright_instance):
-    ctx = await playwright_instance.chromium.launch_persistent_context(
-        user_data_dir=THREADS_BROWSER_DATA,
-        headless=BROWSER_HEADLESS,
-        viewport={"width": 1280, "height": 900},
-    )
-    return ctx
+    return await open_profile(playwright_instance, monitor_profile(), headless=BROWSER_HEADLESS)
 
 
 async def process_discovered_items(items: dict[str, dict], query: str):
@@ -607,7 +647,7 @@ async def process_discovered_items(items: dict[str, dict], query: str):
 
 
 async def main():
-    os.makedirs(THREADS_BROWSER_DATA, exist_ok=True)
+    monitor_profile().mkdir(mode=0o700, parents=True, exist_ok=True)
     load_seen_links_from_disk()
     await warm_whatsapp_connection()
     schedule = PollSchedule(POLL_INTERVAL)
@@ -656,7 +696,8 @@ async def main():
 
                         encoded_q = quote(query, safe="")
                         target_url = f"https://www.threads.com/search?q={encoded_q}&serp_type=recent"
-                        response = await page.goto(target_url, wait_until="domcontentloaded", timeout=25000)
+                        before = stats["referrals_found"]
+                        response = await page.goto(target_url, wait_until="commit", timeout=25000)
                         if response and response.status >= 400:
                             failed = True
                             if response.status in (429, 403):
@@ -664,7 +705,14 @@ async def main():
                             log.warning("Pencarian Threads HTTP %d, pemindaian dijeda.", response.status)
                             break
 
-                        # Read visible cards before waiting for tab hydration and scrolling.
+                        posts = await scan_search_response(response, query) if response else 0
+                        # Verify the rendered Recent tab on startup, periodically and after errors.
+                        audit = stats["scans"] == 1 or stats["scans"] % 5 == 0
+                        found_early = stats["referrals_found"] > before
+                        if posts and not (audit or found_early or empty_streak or logged_out_streak or schedule.failures):
+                            continue
+
+                        await page.wait_for_load_state("domcontentloaded", timeout=25000)
                         initial, _ = await extract_links_from_threads(page)
                         initial = {u: m for u, m in initial.items() if u not in seen_referral_urls}
                         if initial:
@@ -709,7 +757,7 @@ async def main():
                                 log.info(f"✅ Threads feed pulih kembali (teratas: {top_age}) setelah {empty_streak}x gagal!")
                             empty_streak = 0
 
-                        if SAVE_SCREENSHOT and (initial or new_items or stats["scans"] == 1 or stats["scans"] % 5 == 0 or empty_streak == 2):
+                        if SAVE_SCREENSHOT and (found_early or initial or new_items or audit or empty_streak == 2):
                             try:
                                 await page.evaluate("window.scrollTo(0, 0)")
                                 await asyncio.sleep(0.1)
