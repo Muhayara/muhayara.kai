@@ -352,10 +352,10 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
   });
 
   it("uses botSelfJid when fromMe is true in a DM so replying .qc to a partner never swaps in own name or leaks phone/JID", async () => {
-    const myJid = "6289636042080@s.whatsapp.net";
+    const myJid = "12025550110@s.whatsapp.net";
     const myLid = "999888777666@lid";
     const johnJid = "6281122334455@s.whatsapp.net";
-    const johnLid = "158841077510394@lid";
+    const johnLid = "100000000000022@lid";
 
     db.upsertJidMapping(johnLid, johnJid);
     // Fallback contact name masuk lebih dulu, lalu nama profil asli (notify/pushName) menimpanya
@@ -389,7 +389,7 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
           },
         },
       },
-      ownerNumbers: ["6289636042080"],
+      ownerNumbers: ["12025550110"],
       botSelfJid: myJid,
       botSelfLid: myLid,
       botSelfName: "$nurhafizh",
@@ -474,7 +474,7 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
           },
         },
       },
-      ownerNumbers: ["6289636042080"],
+      ownerNumbers: ["12025550110"],
       botSelfJid: myJid,
       botSelfLid: myLid,
       botSelfName: "$nurhafizh",
@@ -504,7 +504,7 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
         pushName: "$nurhafizh",
         message: { conversation: ".qc santai dulu bro" },
       },
-      ownerNumbers: ["6289636042080"],
+      ownerNumbers: ["12025550110"],
       botSelfJid: myJid,
       botSelfLid: myLid,
       botSelfName: "$nurhafizh",
@@ -569,7 +569,7 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
       msg: {
         key: {
           id: "GRP_QC_USER_1",
-          remoteJid: "120363413189345556@g.us",
+          remoteJid: "100000000000021@g.us",
           fromMe: true,
         },
         pushName: "$nurhafizh",
@@ -584,8 +584,8 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
           },
         },
       },
-      ownerNumbers: ["6289636042080"],
-      botSelfJid: "6289636042080@s.whatsapp.net",
+      ownerNumbers: ["12025550110"],
+      botSelfJid: "12025550110@s.whatsapp.net",
       botSelfLid: "999888777666@lid",
       botSelfName: "$nurhafizh",
       store: db,
@@ -606,7 +606,7 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
       msg: {
         key: {
           id: "GRP_QC_JID_LEAK",
-          remoteJid: "120363413189345556@g.us",
+          remoteJid: "100000000000021@g.us",
           fromMe: true,
         },
         pushName: "$nurhafizh",
@@ -621,8 +621,8 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
           },
         },
       },
-      ownerNumbers: ["6289636042080"],
-      botSelfJid: "6289636042080@s.whatsapp.net",
+      ownerNumbers: ["12025550110"],
+      botSelfJid: "12025550110@s.whatsapp.net",
       botSelfLid: "999888777666@lid",
       botSelfName: "$nurhafizh",
       store: db,
@@ -639,10 +639,10 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
   });
 
   it("blocks .qct/.qctimpa and .qc text-override when replying to an owner message (PN or LID), while allowing other numbers", async () => {
-    const ownerPn = "6289636042080@s.whatsapp.net";
+    const ownerPn = "12025550110@s.whatsapp.net";
     const ownerLid = "999888777666@lid";
     const friendPn = "6281122334455@s.whatsapp.net";
-    const groupJid = "120363413189345556@g.us";
+    const groupJid = "100000000000021@g.us";
 
     db.upsertProfileName(ownerPn, "$nurhafizh", { priority: PROFILE_NAME_PRIORITY });
     db.upsertProfileName(friendPn, "Jamal", { priority: PROFILE_NAME_PRIORITY });
@@ -681,7 +681,7 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
             },
           },
         },
-        ownerNumbers: ["6289636042080"],
+        ownerNumbers: ["12025550110"],
         ownerLids: useAsyncOwnerLookup ? new Set<string>() : new Set<string>([ownerLid]),
         store: db,
         ...(useAsyncOwnerLookup

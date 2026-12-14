@@ -316,6 +316,51 @@ export class ConnectionManager {
     }
   }
 
+  public async resolveGoldGroup(): Promise<string | null> {
+    const gold = this.deps.env.gold;
+    const sock = this.activeSocket;
+    if (!gold || !this.isConnected || !sock) return null;
+
+    await Promise.all([this.getGroupSummary(gold.groupJid), this.getGroupSummary(gold.communityJid)]);
+    if (!this.isConnected || this.activeSocket !== sock) return null;
+    const group = this.groupMetadataCache.get(gold.groupJid);
+    const parent = this.groupMetadataCache.get(gold.communityJid);
+    if (!group || group.isCommunity || group.isCommunityAnnounce || !parent?.isCommunity ||
+        group.linkedParent !== parent.id || group.subject?.trim() !== "Info AI" ||
+        parent.subject?.trim() !== "Muhayara Corp") return null;
+    return group.id;
+  }
+
+  // Populate Baileys' own device cache only for the validated referral group.
+  // Never make a new alert wait for warmup or skip relay's normal session checks.
+  public async warmGoldGroup(): Promise<void> {
+    const sock = this.activeSocket;
+    const target = await this.resolveGoldGroup();
+    if (!sock || !target || sock !== this.activeSocket || !this.isConnected) return;
+    const participants = this.groupMetadataCache.get(target)?.participants;
+    if (!participants?.length) return;
+    try {
+      await sock.getUSyncDevices(participants.map(p => p.id), true, false);
+    } catch {
+      this.deps.logger.debug("Cache perangkat Gold belum siap, pengiriman memakai jalur biasa.");
+    }
+  }
+
+  private startGoldWarmup(sock: WASocket): void {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const active = () => this.activeSocket === sock && this.isConnected && !this.stopping;
+    const refresh = async (): Promise<void> => {
+      if (!active()) return;
+      await this.warmGoldGroup().catch(() => {
+        this.deps.logger.debug("Metadata grup Gold akan diperiksa saat pengiriman.");
+      });
+      // Both group metadata and the Baileys device cache expire after five minutes.
+      if (active()) timer = setTimeout(refresh, 301_000).unref();
+    };
+    this.socketDisposers.push(() => clearTimeout(timer));
+    void refresh();
+  }
+
   private cacheAndIngestGroupMetadata(meta: GroupMetadata): void {
     if (!meta?.id || !isGroupJid(meta.id)) return;
     this.groupMetadataCache.set(meta.id, meta);
@@ -1475,6 +1520,12 @@ export class ConnectionManager {
 
             if (this.deps.env.accessMode !== "self") {
               void this.warmupOwnerAndWhitelistLids();
+              const gold = this.deps.env.gold;
+              if (gold) {
+                this.groupMetadataCache.delete(gold.groupJid);
+                this.groupMetadataCache.delete(gold.communityJid);
+                this.startGoldWarmup(sock);
+              }
             }
             this.scheduleOneTimeContactAppStateSync(sock, generation);
           }

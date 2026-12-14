@@ -85,6 +85,7 @@ import { HealthService } from "./services/health/health-service.js";
 import { ensureSoundStickerProtoPatched } from "./services/media/audio-sticker-proto.js";
 import { StickerService } from "./services/media/sticker-service.js";
 import { ViewOnceCache } from "./services/media/view-once.js";
+import { startGoldBridge } from "./services/gold.js";
 import { SchedulerService } from "./services/scheduler/scheduler-service.js";
 import { toPnJid } from "./utils/jid.js";
 import { createLogger } from "./utils/logger.js";
@@ -366,6 +367,17 @@ async function main(): Promise<void> {
     },
   });
 
+  const gold = !isSelfMode && env.gold && primaryOwnerJid
+    ? await startGoldBridge({
+        socket: env.gold.socket,
+        ownerJid: primaryOwnerJid,
+        resolveGroup: () => connection.resolveGoldGroup(),
+        store,
+        connected: () => connection.getConnectionStatus().connected,
+        send: (chatId, text) => connection.sender.sendGoldAlert(chatId, text),
+      })
+    : undefined;
+
   let shuttingDown = false;
   const shutdown = async (signal: string, exitCode: number = 0): Promise<void> => {
     if (shuttingDown) return;
@@ -374,6 +386,7 @@ async function main(): Promise<void> {
     logger.info({ signal, exitCode }, "Menerima sinyal berhenti, menutup koneksi dan menyimpan WAL SQLite...");
     try {
       scheduler.stop();
+      const goldClosed = gold && new Promise<void>((resolve) => gold.close(() => resolve()));
       audit.record({
         actorId: "system",
         actorName: env.botName,
@@ -385,6 +398,7 @@ async function main(): Promise<void> {
       });
       await connection.sender.drain(8_000);
       await connection.stop();
+      await goldClosed;
       store.checkpointAndClose();
       logger.info({ exitCode }, "Shutdown bersih selesai.");
       process.exit(exitCode);

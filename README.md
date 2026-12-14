@@ -76,9 +76,11 @@ Skrip membaca satu arsip gzip, membuka salinan SQLite sementara dalam mode baca 
 ## Persyaratan Sistem
 - **Node.js** `>= 22.13.0`
 - **pnpm** (atau `npm`)
-- **System binaries:** `ffmpeg` (dengan `libwebp`, `libopus`, `libvpx-vp9`, `drawtext`) dan `yt-dlp`
+- **System binaries:** `ffmpeg` (dengan `libwebp`, `libopus`, `libvpx-vp9`, `libx264`, `libmp3lame`, `drawtext`), `ffprobe` dan `yt-dlp`
 - **Font sistem (untuk `.smeme`, `.ttp`, `.qc`):** `fonts-dejavu-core` & `fonts-liberation` (Ubuntu/Debian) atau `noto-fonts` & `ttf-liberation` (Arch Linux)
 - **Opsional:** `rclone` (untuk auto-backup ke Google Drive) dan GNU coreutils (`stdbuf`, `head`) bila memakai supervisor chroot.
+
+- [Gold untuk WhatsApp](gold/README.md) opsional. Pemantau Threads dan Bluesky memakai Python 3.11+ di Linux, dependensi dari `requirements.txt`, serta Chromium Playwright untuk Threads. Dependensi bot Node.js ada di `package.json` dan `pnpm-lock.yaml`.
 
 ## Cara Menjalankan
 1. Install dependensi:
@@ -98,6 +100,14 @@ Skrip membaca satu arsip gzip, membuka salinan SQLite sementara dalam mode baca 
    ```
 
 Untuk login dengan `WA_AUTH_METHOD=pairing`, jalankan bot di terminal interaktif saat pertama kali menautkan akun. Masukkan kode dari terminal di menu **Perangkat tertaut** pada HP bot. Setelah sesi tersimpan, bot bisa dijalankan kembali lewat layanan seperti `systemd`.
+
+## Pemeriksaan sebelum commit
+
+Jalankan `node scripts/check-secrets.mjs` untuk memeriksa folder kerja. Setelah
+`git add`, periksa indeks dengan `node scripts/check-secrets.mjs --staged`.
+Skrip memeriksa nama file privat, pola kredensial umum dan nilai sensitif dari
+`.env` lokal tanpa mencetak nilainya. Hasilnya hanya berlaku untuk versi yang
+diperiksa. Tinjau perubahan sebelum commit.
 
 ## Scripts
 - `pnpm dev` — Menjalankan bot dalam mode development (`tsx watch`)

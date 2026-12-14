@@ -13,3 +13,14 @@ coverage/
 *.db-shm
 *.db-wal
 .DS_Store
+.venv/
+__pycache__/
+*.py[cod]
+*.session
+*.session-journal
+*.pem
+*.key
+*cookies.txt
+*cookies.json
+creds.json
+*.db.gz

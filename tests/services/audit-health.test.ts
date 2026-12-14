@@ -217,7 +217,7 @@ describe("Operational HealthService & Temp Sweeper", () => {
       OWNER_NUMBERS: "6281234567890",
       AUTH_DIR: authDir,
       COOKIES_DIR: cookiesDir,
-      GEMINI_API_KEY: "AIzaSyValidPlaceholderKeyForTesting12345",
+      GEMINI_API_KEY: "synthetic-health-secret",
     });
 
     const health = new HealthService({
@@ -226,7 +226,7 @@ describe("Operational HealthService & Temp Sweeper", () => {
       tmpRoot: tmpDir,
       getConnectionStatus: () => ({
         connected: true,
-        botUserJid: "6285926531245@s.whatsapp.net",
+        botUserJid: "12025550120@s.whatsapp.net",
         reconnectCount: 0,
       }),
     });

@@ -38,7 +38,7 @@ import type {
 import { AuditService } from "../../src/services/audit/audit-service.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 
-const GROUP_JID = "120363413189345556@g.us";
+const GROUP_JID = "100000000000021@g.us";
 
 function createFakeGroupContext(params: {
   readonly text: string;

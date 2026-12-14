@@ -693,9 +693,9 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       // Step 1: User replies .ssound to an Audio
       const step1Replies: string[] = [];
       const step1Ctx: BotContext = {
-        raw: { key: { id: "s1", remoteJid: "120363413189345556@g.us" } },
+        raw: { key: { id: "s1", remoteJid: "100000000000021@g.us" } },
         msgId: "s1",
-        chatId: "120363413189345556@g.us",
+        chatId: "100000000000021@g.us",
         senderId: "6281234567890@s.whatsapp.net",
         senderPn: "6281234567890@s.whatsapp.net",
         senderLid: null,
@@ -1321,7 +1321,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
         msg: {
           key: {
             id: "RVO_GRP_1",
-            remoteJid: "120363413189345556@g.us",
+            remoteJid: "100000000000021@g.us",
             participant: "6281234567890@s.whatsapp.net",
             fromMe: false,
           },
@@ -1599,9 +1599,9 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       // 4. .qc Quote Chat bubble sticker (dark mode) + profile_names LID<->PN resolution
       const db = new BotDatabase(":memory:");
       try {
-        db.upsertJidMapping("158841077510394@lid", "628111222333@s.whatsapp.net");
+        db.upsertJidMapping("100000000000022@lid", "628111222333@s.whatsapp.net");
         db.upsertProfileName("628111222333@s.whatsapp.net", "$nurhafizh");
-        expect(db.getProfileName("158841077510394@lid")).toBe("$nurhafizh");
+        expect(db.getProfileName("100000000000022@lid")).toBe("$nurhafizh");
         expect(db.getProfileName("628111222333@s.whatsapp.net")).toBe("$nurhafizh");
       } finally {
         db.close();

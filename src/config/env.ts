@@ -28,6 +28,7 @@ export interface AppEnv {
   readonly blacklistedGroups?: readonly string[];
   readonly dmOnly: boolean;
   readonly logLevel: LogLevel;
+  readonly gold?: { readonly socket: string; readonly groupJid: string; readonly communityJid: string };
   readonly dbPath: string;
   readonly authStorage: AuthStorage;
   readonly authDir: string;
@@ -80,6 +81,9 @@ const RawEnvSchema = z.object({
   BLACKLISTED_GROUPS: z.string().optional().default(""),
   DM_ONLY: parseBoolFlag("true"),
   LOG_LEVEL: LogLevelSchema.default("info"),
+  GOLD_SOCKET: z.string().trim().optional(),
+  GOLD_GROUP_JID: z.string().trim().optional(),
+  GOLD_COMMUNITY_JID: z.string().trim().optional(),
   DB_PATH: z.string().trim().min(1).default("./data/bot.db"),
   AUTH_STORAGE: z
     .string()
@@ -166,6 +170,16 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
   }
 
   const data = parsed.data;
+  let gold: AppEnv["gold"];
+  if (data.GOLD_SOCKET && data.ACCESS_MODE !== "self") {
+    const groupId = z.string().regex(/^\d+(?:-\d+)?@g\.us$/);
+    const group = groupId.safeParse(data.GOLD_GROUP_JID);
+    const community = groupId.safeParse(data.GOLD_COMMUNITY_JID);
+    if (!group.success || !community.success || group.data === community.data) {
+      throw new Error("Gold memerlukan GOLD_GROUP_JID dan GOLD_COMMUNITY_JID yang berbeda.");
+    }
+    gold = { socket: data.GOLD_SOCKET, groupJid: group.data, communityJid: community.data };
+  }
   const ownerNumbers = parsePhoneList(data.OWNER_NUMBERS);
   if (ownerNumbers.length === 0 && data.ACCESS_MODE !== "self") {
     throw new Error(
@@ -223,6 +237,7 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     blacklistedGroups,
     dmOnly: data.DM_ONLY,
     logLevel: data.LOG_LEVEL,
+    gold,
     dbPath: data.DB_PATH,
     authStorage: data.AUTH_STORAGE,
     authDir: data.AUTH_DIR,

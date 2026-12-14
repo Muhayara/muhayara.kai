@@ -1,0 +1,78 @@
+# Gold untuk WhatsApp
+
+Bot mengirim tautan referral hanya ke **Info AI** di komunitas **Muhayara Corp**.
+Threads adalah sumber utama dan Bluesky berjalan paralel sebagai sumber kedua.
+Nama platform tidak muncul di pesan. Tautan baru dari satu pemindaian dikirim
+langsung dalam urutan penemuan, maksimal sepuluh tautan unik per pesan.
+Tidak ada waktu tunggu untuk mengumpulkan hasil dari pemindaian lain.
+
+```text
+*Referral Claude*
+https://claude.ai/referral/GoldTest_1234
+https://claude.ai/referral/GoldTest_5678
+```
+
+## Menjalankan dari root wa-bot
+
+Gunakan Linux dengan Python 3.11+ dan pengguna OS yang sama untuk bot dan
+pemantau. Tidak ada dependensi pada folder Gold Telegram. Siapkan sekali
+untuk setiap instalasi baru.
+
+```bash
+python3 -m venv gold/.venv
+gold/.venv/bin/python -m pip install -r requirements.txt
+gold/.venv/bin/python -m playwright install chromium
+```
+
+1. Isi `GOLD_SOCKET` dengan path absolut di direktori privat mode 0700, serta
+   `GOLD_GROUP_JID` dan `GOLD_COMMUNITY_JID` di `.env` root. Jangan gunakan
+   socket yang sama untuk dua instans bot. Biarkan `GOLD_SOCKET` kosong untuk
+   menonaktifkan integrasi.
+2. Mulai Bot 2 dengan `pnpm dev` di PC. Di terminal kedua jalankan
+   `bash gold/menu.sh`. Menu 6 memeriksa koneksi dan menampilkan pratinjau
+   lokal tanpa mengirim ke grup.
+3. Pilih 7 untuk login Threads di browser sebelum pemakaian pertama.
+   Profil browser tetap lokal. Bluesky tidak memerlukan login.
+4. Menu 1 memulai kedua sumber. Pilih 2 untuk Threads saja atau 3 untuk
+   Bluesky saja. Saat pemantauan berjalan, temuan baru dapat memicu pesan
+   nyata ke grup. Gunakan Ctrl+C untuk berhenti.
+
+## Kecepatan dan konfirmasi
+
+Threads memeriksa respons pencarian dan HTML awal sebelum menunggu tampilan
+halaman. Pembacaan DOM tetap berjalan sebagai cadangan. Interval dasar antar
+pemindaian adalah 6 detik di Threads dan 10 detik di Bluesky, ditambah jeda
+acak dan penanganan pembatasan layanan. Waktu sejak unggahan muncul di
+platform bisa lebih lama dari waktu sejak tautan ditemukan.
+
+Saat Gold dikonfigurasi dan WhatsApp tersambung, bot menyiapkan metadata
+serta cache perangkat grup terverifikasi. Persiapan diulang sekitar lima menit
+sekali. Kegagalan persiapan memakai jalur pengiriman biasa. Di log bot,
+`queueMs` mengukur antrean, `sendMs` mengukur pemanggilan Baileys hingga
+pengiriman selesai, `ackWaitMs` mengukur sisa waktu menunggu konfirmasi.
+Angka dibulatkan per tahap. Log Python juga mencakup perjalanan ke bot lokal.
+
+Peringatan login Threads tanpa tautan masuk ke DM Owner pertama.
+Status NOTIFIED berarti ACK dari server WhatsApp sudah diterima. Status itu
+tidak membuktikan pesan sudah muncul di perangkat anggota. Setelah kegagalan
+pengiriman, tautan dapat dicoba lagi pada pemindaian berikutnya. ACK yang
+hilang dapat menyebabkan pengiriman berulang.
+
+## Tes lokal
+
+```bash
+gold/.venv/bin/python gold/test_gold.py
+pnpm test tests/services/gold.test.ts
+```
+
+Tes memakai data sintetis dan simulasi pengiriman. Profil browser, riwayat,
+log, tangkapan layar, lingkungan Python dan konfigurasi rahasia tetap lokal.
+
+## Menambah sumber
+
+Tambahkan pemantau dalam subfolder sendiri lalu daftarkan skrip di daftar
+`SOURCES` pada `menu.sh`. Gunakan `dispatch_referrals` dari
+`whatsapp_notifier.py` untuk mengirim daftar URL kanonis dan tunggu hasil per
+tautan. Tandai selesai hanya saat menerima `notified` atau `duplicate`.
+Sumber tidak boleh menentukan penerima. Untuk permintaan API baru, gunakan
+endpoint tetap dengan validasi Zod dan pemeriksaan URL di bot.

@@ -1,0 +1,31 @@
+# ============================================================
+# GITIGNORE - SENSITIVE FILES & LOCAL BROWSERS
+# ============================================================
+
+# Secrets & Environment
+.env
+*.env
+*.session
+*.session-journal
+
+# Browser Data & Active Sessions (Cookies)
+*_browser_data/
+claude_browser_data/
+threads_browser_data/
+facebook_browser_data/
+
+# Logs & Screenshots
+logs/
+screenshots/
+*.log
+
+# Temporary Queue & Cache
+claim_queue.txt
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+
+grabbed_links.txt
+*_last_view.png

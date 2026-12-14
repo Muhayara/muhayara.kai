@@ -243,6 +243,40 @@ export class Sender implements MessageResponder {
     };
   }
 
+  // Release the text slot after writing to the socket. Only Gold waits for
+  // the matching server acknowledgment, so other replies can keep moving.
+  public async sendGoldAlert(chatId: string, text: string): Promise<boolean> {
+    const queuedAt = performance.now();
+    const result = await this.textQueue.add(async () => {
+      const startedAt = performance.now();
+      const sock = this.getSocket();
+      if (!sock?.ws.isOpen) return undefined;
+
+      const messageId = generateMessageIDV2(sock.user?.id);
+      this.intake.markBotSent(messageId);
+      const accepted = sock.waitForMessage<{ tag: string; attrs: Record<string, string> }>(
+        messageId, 10_000,
+      ).then((node) => node.tag === "ack" && node.attrs.class === "message" &&
+        node.attrs.id === messageId && !node.attrs.error).catch(() => false);
+
+      const sent = await sock.sendMessage(chatId, { text, linkPreview: null }, { messageId });
+      if (sent?.key?.id !== messageId) return undefined;
+      if (sent.message) this.sentProtoCache.set(messageId, sent.message);
+      return { accepted, startedAt, submittedAt: performance.now() };
+    }, { chatId, priority: TEXT_MESSAGE_PRIORITY + 1 });
+    if (!result) return false;
+    const accepted = await result.accepted;
+    const finishedAt = performance.now();
+    this.logger.info({
+      queueMs: Math.round(result.startedAt - queuedAt),
+      sendMs: Math.round(result.submittedAt - result.startedAt),
+      ackWaitMs: Math.round(finishedAt - result.submittedAt),
+      totalMs: Math.round(finishedAt - queuedAt),
+      accepted,
+    }, "Durasi pengiriman Gold");
+    return accepted;
+  }
+
   public async reply(
     chatId: string,
     text: string,

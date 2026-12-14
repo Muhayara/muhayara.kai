@@ -302,9 +302,9 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
   });
 
   it("supports group blacklist in ACCESS_MODE=self (.bl/.unbl + BLACKLISTED_GROUPS) so Bot #3 stays silent in main-bot groups", async () => {
-    const mainBotGroup = "120363413189345556@g.us";
+    const mainBotGroup = "100000000000021@g.us";
     const otherGroup = "120363999999@g.us";
-    const envGroup = "120363432653018722@g.us";
+    const envGroup = "100000000000023@g.us";
 
     const env = parseEnv({
       ACCESS_MODE: "self",
@@ -413,7 +413,7 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     ).toEqual({ ok: true });
 
     // 4. `.bl list` dari Self-DM menampilkan kedua grup (DB + env), lalu `.bl del 1` menghapus Muhayara Corp
-    const dmJid = "6289636042080@s.whatsapp.net";
+    const dmJid = "12025550110@s.whatsapp.net";
     await blCmd.run(makeCtx(dmJid, ".bl list"), ["list"], "list");
     expect(blReplies.at(-1)).toContain("Muhayara Corp");
     expect(blReplies.at(-1)).toContain(envGroup);

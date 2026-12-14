@@ -66,7 +66,7 @@ describe("createInfoCommand (18-point locked specification)", () => {
       store: db,
       getConnectionStatus: () => ({
         connected: true,
-        botUserJid: "6285926531245:1@s.whatsapp.net",
+        botUserJid: "12025550120:1@s.whatsapp.net",
         reconnectCount: 2,
       }),
     });
@@ -89,7 +89,7 @@ describe("createInfoCommand (18-point locked specification)", () => {
     expect(out).toContain("Uptime Bot:");
     expect(out).toContain("Uptime Perangkat:");
     // 4. Status Koneksi + Reconnect
-    expect(out).toMatch(/Terhubung.*6285926531245.*Reconnect: 2x/);
+    expect(out).toMatch(/Terhubung.*12025550120.*Reconnect: 2x/);
     // 5. Jumlah Command Terdaftar
     expect(out).toMatch(/Command Aktif: 2 perintah/);
     // 6. Top 5 Command Stats
@@ -130,7 +130,7 @@ describe("createInfoCommand (18-point locked specification)", () => {
       store: db,
       getConnectionStatus: () => ({
         connected: true,
-        botUserJid: "6285926531245@s.whatsapp.net",
+        botUserJid: "12025550120@s.whatsapp.net",
         reconnectCount: 0,
       }),
     });
