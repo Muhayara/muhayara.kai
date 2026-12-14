@@ -10,9 +10,12 @@ import { createSoundStickerDraftStore } from "../../src/commands/media/soundstic
 import { createToImgCommand } from "../../src/commands/media/toimg.js";
 import { parseEnv } from "../../src/config/env.js";
 import { IntakeFilter } from "../../src/core/intake.js";
+import { CommandRegistry } from "../../src/core/registry.js";
+import { CommandRouter } from "../../src/core/router.js";
+import { BotDatabase } from "../../src/services/db/store.js";
 import { Sender } from "../../src/core/sender.js";
 import type { BotContext, InboundMediaDescriptor } from "../../src/core/types.js";
-import { MediaJobQueue, MediaQueueFullError } from "../../src/services/media-job-queue.js";
+import { commandChat, MediaJobQueue, MediaQueueFullError } from "../../src/services/media-job-queue.js";
 import { StickerService } from "../../src/services/media/sticker-service.js";
 
 function makeCtx(kind: "sticker" | "video" | "audio") {
@@ -75,6 +78,27 @@ describe("Media queue admission", () => {
     }
   });
 
+  it("alternates queued text replies across chats while preserving order within one group", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-replies-"));
+    const order: string[] = [];
+    const socket = {
+      async sendMessage(_chatId: string, content: { text: string }) {
+        order.push(content.text);
+      },
+    } as unknown as WASocket;
+    const sender = new Sender(() => socket, new IntakeFilter({ dmOnly: false }), pino({ level: "silent" }), tmp);
+    try {
+      await Promise.all([
+        sender.reply("1@g.us", "A1"),
+        sender.reply("1@g.us", "A2"),
+        sender.reply("2@g.us", "B1"),
+      ]);
+      expect(order).toEqual(["A1", "B1", "A2"]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("renders a static photo while the heavy sticker slot is still in use", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-sticker-lanes-"));
     const service = new StickerService(
@@ -96,6 +120,74 @@ describe("Media queue admission", () => {
       await heavy;
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it("rotates group and DM commands in FIFO order per chat, even after a job fails", async () => {
+    const store = new BotDatabase(":memory:");
+    const registry = new CommandRegistry();
+    const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
+    const queue = new MediaJobQueue(1);
+    const order: string[] = [];
+    const positions = new Map<string, number>();
+    let release!: () => void;
+    const blocker = new Promise<void>((resolve) => { release = resolve; });
+    registry.register({
+      name: "test",
+      category: "media",
+      description: "Test chat rotation",
+      async run(ctx) {
+        await Promise.resolve();
+        await queue.add(async () => {
+          order.push(ctx.msgId);
+          if (ctx.msgId === "A1") await blocker;
+          if (ctx.msgId === "B1") throw new Error("test failure");
+        }, (ahead) => positions.set(ctx.msgId, ahead));
+      },
+    });
+    const submit = (chatId: string, msgId: string) => router.dispatch({
+      ...makeCtx("video"), text: ".test", chatId, msgId, isGroup: chatId.endsWith("@g.us"),
+    });
+    const a = "1@g.us";
+    const b = "2@g.us";
+    const dm = "tester@s.whatsapp.net";
+    const jobs = [submit(a, "A1"), submit(a, "A2"), submit(a, "A3"),
+      submit(b, "B1"), submit(b, "B2"), submit(dm, "DM1")];
+    try {
+      await vi.waitFor(() => expect(positions.size).toBe(5));
+      expect(order).toEqual(["A1"]);
+      expect(positions.get("B1")).toBe(1);
+      expect(positions.get("DM1")).toBe(2);
+      expect(queue.isFull).toBe(true);
+    } finally {
+      release();
+      await Promise.all(jobs);
+      store.close();
+    }
+    expect(order).toEqual(["A1", "B1", "DM1", "A2", "B2", "A3"]);
+    expect(queue.pending).toBe(0);
+    expect(queue.size).toBe(0);
+  });
+
+  it("reserves one waiting place for a different chat under the global cap", async () => {
+    const queue = new MediaJobQueue(1);
+    let release!: () => void;
+    const blocker = new Promise<void>((resolve) => { release = resolve; });
+    const order: string[] = [];
+    const submit = (chatId: string) => commandChat.run(chatId, () => queue.add(async () => {
+      order.push(chatId);
+      await blocker;
+    }));
+    const jobs = Array.from({ length: 5 }, () => submit("A"));
+    try {
+      await expect(submit("A")).rejects.toBeInstanceOf(MediaQueueFullError);
+      jobs.push(submit("B"));
+      expect(queue.size).toBe(5);
+      await expect(submit("C")).rejects.toBeInstanceOf(MediaQueueFullError);
+    } finally {
+      release();
+      await Promise.all(jobs);
+    }
+    expect(order).toEqual(["A", "B", "A", "A", "A", "A"]);
   });
 
   it("counts running and waiting jobs, admits up to the wait limit, and recovers capacity", async () => {

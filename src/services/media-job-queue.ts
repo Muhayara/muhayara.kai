@@ -1,4 +1,8 @@
-import PQueue from "p-queue";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { ChatQueue } from "./chat-queue.js";
+
+// Bind the chat once at command dispatch, including jobs added after an await.
+export const commandChat = new AsyncLocalStorage<string>();
 
 export const MEDIA_QUEUE_FULL_MESSAGE = "⚠️ Antrean penuh. Coba lagi setelah pekerjaan sebelumnya selesai.";
 
@@ -11,14 +15,14 @@ export class MediaQueueFullError extends Error {
 export type QueueWaitListener = (jobsAhead: number) => unknown;
 
 export function formatQueueWait(jobsAhead: number): string {
-  return `⏳ Ada ${jobsAhead} pekerjaan di depan permintaanmu.`;
+  return `⏳ Saat ini ada ${jobsAhead} pekerjaan di depan permintaanmu. Giliran bergantian antar-chat.`;
 }
 
 export class MediaJobQueue {
-  private readonly queue: PQueue;
+  private readonly queue: ChatQueue;
 
   constructor(concurrency: number, private readonly maxWaiting = 5) {
-    this.queue = new PQueue({ concurrency });
+    this.queue = new ChatQueue({ concurrency });
   }
 
   get pending(): number {
@@ -30,19 +34,25 @@ export class MediaJobQueue {
   }
 
   get isFull(): boolean {
-    return this.pending >= this.queue.concurrency && this.size >= this.maxWaiting;
+    if (this.pending < this.queue.concurrency) return false;
+    if (this.size >= this.maxWaiting) return true;
+    // Keep the final waiting place available for another group or DM.
+    const chatId = commandChat.getStore();
+    return chatId !== undefined && this.maxWaiting > 1 &&
+      this.queue.sizeBy({ chatId }) >= this.maxWaiting - 1;
   }
 
   add<T>(task: () => Promise<T>, onQueued?: QueueWaitListener): Promise<T | void> {
     if (this.isFull) return Promise.reject(new MediaQueueFullError());
 
-    const mustWait = this.pending >= this.queue.concurrency;
-    const jobsAhead = this.pending + this.size;
-    const result = this.queue.add(task);
-    if (mustWait && onQueued) {
-      // A delayed or failed WhatsApp reply must never hold a processing slot.
-      void Promise.resolve().then(() => onQueued(jobsAhead)).catch(() => {});
-    }
-    return result;
+    const chatId = commandChat.getStore() ?? "";
+    const running = this.pending;
+    const onPosition = running >= this.queue.concurrency && onQueued
+      ? (waiting: number) => {
+          // The notification must never block processing or reject the job.
+          void Promise.resolve().then(() => onQueued(running + waiting)).catch(() => {});
+        }
+      : undefined;
+    return this.queue.add(() => commandChat.run(chatId, task), { chatId, onPosition });
   }
 }

@@ -1,0 +1,109 @@
+import PQueue, { type QueueAddOptions } from "p-queue";
+
+interface ChatOptions extends QueueAddOptions {
+  chatId: string;
+  onPosition?: (waitingAhead: number) => void;
+}
+
+type Run = () => Promise<unknown>;
+type Job = { id?: string; run: Run };
+
+// Map insertion order is the turn order. Move the last chat to the back
+// when selecting, so a new chat can go next even during a long burst.
+class Turns {
+  readonly chats = new Map<string, Job[]>();
+  private lastChat?: string;
+
+  take(): Job | undefined {
+    if (this.lastChat !== undefined && this.chats.size > 1) {
+      const previous = this.chats.get(this.lastChat);
+      if (previous) {
+        this.chats.delete(this.lastChat);
+        this.chats.set(this.lastChat, previous);
+      }
+    }
+    const next = this.chats.entries().next().value;
+    if (!next) return undefined;
+    const [chatId, jobs] = next;
+    this.lastChat = chatId;
+    const job = jobs.shift();
+    if (!jobs.length) this.chats.delete(chatId);
+    return job;
+  }
+
+  // Only bounded media queues request a snapshot. Later arrivals can change it.
+  position(target: Job): number {
+    const copy = new Turns();
+    copy.lastChat = this.lastChat;
+    for (const [chatId, jobs] of this.chats) copy.chats.set(chatId, [...jobs]);
+    let ahead = 0;
+    while (copy.chats.size && copy.take() !== target) ahead++;
+    return ahead;
+  }
+}
+
+// p-queue handles concurrency, interval limits and completion. Each priority
+// gets its own rotation so reactions never change the turn for replies.
+class ChatRotation {
+  private readonly levels = new Map<number, Turns>();
+  size = 0;
+
+  enqueue(run: Run, options: Partial<ChatOptions> = {}): void {
+    const { chatId = "", priority = 0, id, onPosition } = options;
+    let turns = this.levels.get(priority);
+    if (!turns) {
+      turns = new Turns();
+      this.levels.set(priority, turns);
+    }
+    const job = { run, id };
+    const jobs = turns.chats.get(chatId);
+    if (jobs) jobs.push(job);
+    else turns.chats.set(chatId, [job]);
+    this.size++;
+    onPosition?.(turns.position(job));
+  }
+
+  dequeue(): Run | undefined {
+    let highest = -Infinity;
+    for (const [priority, turns] of this.levels) {
+      if (turns.chats.size && priority > highest) highest = priority;
+    }
+    const job = this.levels.get(highest)?.take();
+    if (job) this.size--;
+    return job?.run;
+  }
+
+  filter(options: Partial<ChatOptions>): Run[] {
+    const result: Run[] = [];
+    for (const [priority, turns] of this.levels) {
+      if (options.priority !== undefined && priority !== options.priority) continue;
+      for (const [chatId, jobs] of turns.chats) {
+        if (options.chatId === undefined || chatId === options.chatId) {
+          for (const job of jobs) result.push(job.run);
+        }
+      }
+    }
+    return result;
+  }
+
+  setPriority(id: string, priority: number): void {
+    for (const turns of this.levels.values()) {
+      for (const [chatId, jobs] of turns.chats) {
+        const index = jobs.findIndex((job) => job.id === id);
+        if (index < 0) continue;
+        const [job] = jobs.splice(index, 1);
+        if (!jobs.length) turns.chats.delete(chatId);
+        this.size--;
+        this.enqueue(job!.run, { id, priority, chatId });
+        return;
+      }
+    }
+    throw new ReferenceError("Pekerjaan tidak ditemukan.");
+  }
+}
+
+export class ChatQueue extends PQueue<ChatRotation, ChatOptions> {
+  constructor(options: { concurrency: number; interval?: number; intervalCap?: number }) {
+    super({ ...options, queueClass: ChatRotation });
+  }
+}

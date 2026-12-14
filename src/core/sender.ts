@@ -13,7 +13,7 @@ import {
   type WASocket,
 } from "@whiskeysockets/baileys";
 import { LRUCache } from "lru-cache";
-import PQueue from "p-queue";
+import { ChatQueue } from "../services/chat-queue.js";
 import type { Logger } from "pino";
 import type { QueueSnapshot } from "../services/health/health-service.js";
 import { uploadAndBuildSoundSticker } from "../services/media/audio-sticker-proto.js";
@@ -142,13 +142,13 @@ function buildQuotedContextInfo(
 }
 
 export class Sender implements MessageResponder {
-  private readonly textQueue = new PQueue({
+  private readonly textQueue = new ChatQueue({
     concurrency: 1,
     interval: 1_000,
     intervalCap: 3,
   });
 
-  private readonly mediaQueue = new PQueue({
+  private readonly mediaQueue = new ChatQueue({
     concurrency: 1,
     interval: 1_500,
     intervalCap: 2,
@@ -278,7 +278,7 @@ export class Sender implements MessageResponder {
           }
         }
         return id;
-      }, { priority: TEXT_MESSAGE_PRIORITY });
+      }, { chatId, priority: TEXT_MESSAGE_PRIORITY });
 
       if (typeof sentId === "string") {
         lastSentId = sentId;
@@ -328,7 +328,7 @@ export class Sender implements MessageResponder {
           }
         }
         return id;
-      }, { priority: TEXT_MESSAGE_PRIORITY });
+      }, { chatId, priority: TEXT_MESSAGE_PRIORITY });
 
       if (typeof sentId === "string") {
         lastSentId = sentId;
@@ -353,7 +353,7 @@ export class Sender implements MessageResponder {
       if (sent?.key?.id) {
         this.intake.markBotSent(sent.key.id);
       }
-    }, { priority: TEXT_MESSAGE_PRIORITY });
+    }, { chatId, priority: TEXT_MESSAGE_PRIORITY });
   }
 
   public async sendMedia(
@@ -384,7 +384,7 @@ export class Sender implements MessageResponder {
         }
       }
       return id;
-    });
+    }, { chatId });
 
     return typeof sentId === "string" ? sentId : undefined;
   }
@@ -421,7 +421,7 @@ export class Sender implements MessageResponder {
       });
 
       return msgId;
-    });
+    }, { chatId });
 
     return typeof sentId === "string" ? sentId : undefined;
   }
@@ -455,7 +455,7 @@ export class Sender implements MessageResponder {
       if (sent?.key?.id) {
         this.intake.markBotSent(sent.key.id);
       }
-    });
+    }, { chatId });
   }
 
   public async drain(timeoutMs: number = 8_000): Promise<void> {

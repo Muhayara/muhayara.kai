@@ -166,5 +166,10 @@ Seluruh fitur dirancang **100% tanpa eksekusi shell bebas (`exec`)** (murni perh
 
 - Balasan teks dan penghapusan moderasi didahulukan dari reaksi yang masih mengantre. Batas pengiriman tetap berlaku, dan tugas yang sudah berjalan dibiarkan selesai.
 - Stiker foto statis, quote, meme, dan stiker teks memakai satu slot pemrosesan tersendiri. Video, stiker bersuara, konversi balik, dan ekstraksi audio tetap di antrean berat dengan satu slot. Masing-masing menerima hingga lima pekerjaan menunggu. Antrean downloader dan upload WhatsApp tetap berbagi kapasitas per instans bot.
-- Jika satu grup mulai mendominasi antrean, pertimbangkan giliran bergantian antargrup di dalam batas global setiap jenis pekerjaan. Uji di Bot 2 sebelum menambah slot pemrosesan.
 - Uji paralel dua grup di PC dengan konfigurasi Bot 2, database sementara, fixture sintetis, dan simulasi pengiriman WhatsApp. Pada satu perbandingan terkontrol, waktu tunggu balasan `.ping` turun dari 996 ke 86 ms, dan antrean pemrosesan `.s` foto turun dari 1.813 ke <1 ms. Lama pemrosesan `.s` sebanding (55 dan 58 ms).
+
+### Giliran per grup dan chat pribadi
+
+- Setiap antrean pemrosesan media dan downloader memilih chat secara bergantian. Kapasitas per jenis pekerjaan dibagi seluruh chat dalam satu instans. Satu chat bisa menempati maksimal empat dari lima tempat tunggu agar chat lain mendapat kesempatan. Angka pekerjaan di depan menunjukkan posisi saat masuk dan dapat berubah saat chat lain ikut mengantre.
+- Pengiriman teks, reaksi, dan media juga bergiliran per chat pada tingkat prioritas yang sama, mengikuti batas pengiriman sebelumnya. Pesan dari chat berbeda dalam satu batch WhatsApp dapat mulai diproses bersamaan.
+- Uji Bot 2 di PC dengan dua grup simulasi, database sementara, media sintetis dan provider simulasi, dibandingkan dengan commit 025b166. Saat menjalankan lima `.dl` bersama `.sac`, `.s` foto dan `.ping`, urutan mulai unduhan berubah dari A1 A2 A3 B1 B2 menjadi A1 B1 A2 B2 A3. Dalam uji ini B1 menunggu 928 ms (semula 2.736 ms) dan A3 menunggu 3.909 ms (semula 1.833 ms). Puncak unduhan aktif tetap satu.

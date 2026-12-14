@@ -1580,16 +1580,22 @@ export class ConnectionManager {
 
           // Simpan metadata View-Once ke RAM pada tipe "notify" maupun "append" (offline sync / PDO resend)
           // sebelum filter command berjalan, agar mediaKey tidak pernah hilang saat reconnect atau PDO.
+          const chats = new Map<string, RawInboundMessage[]>();
           for (const rawItem of upsert.messages) {
             const rawMsg = rawItem as unknown as RawInboundMessage;
             this.rememberMessageProfileName(rawMsg);
             this.captureInboundViewOnce(rawMsg);
+            if (upsert.type !== "notify") continue;
+            const chatId = rawMsg.key?.remoteJid ?? "";
+            const batch = chats.get(chatId);
+            if (batch) batch.push(rawMsg);
+            else chats.set(chatId, [rawMsg]);
           }
 
-          if (upsert.type !== "notify") return;
+          if (!chats.size) return;
 
-          for (const rawItem of upsert.messages) {
-            const rawMsg = rawItem as unknown as RawInboundMessage;
+          const handleMessage = async (rawMsg: RawInboundMessage): Promise<void> => {
+            if (generation !== this.socketGeneration || this.stopping) return;
             const decision = this.deps.intake.accept({
               upsertType: upsert.type,
               msg: rawMsg,
@@ -1599,7 +1605,7 @@ export class ConnectionManager {
                 { reason: decision.reason, remoteJid: rawMsg.key?.remoteJid, msgId: rawMsg.key?.id },
                 "Pesan masuk dilewati oleh IntakeFilter",
               );
-              continue;
+              return;
             }
 
             this.cacheInboundSoundSticker(rawMsg);
@@ -1624,7 +1630,7 @@ export class ConnectionManager {
                 this.createGroupOperationsForMessage(groupParams),
             });
 
-            if (!ctx) continue;
+            if (!ctx) return;
 
             if (this.deps.env.accessMode !== "self") {
               const hookOutcome = await runPassiveGroupHooks({
@@ -1633,11 +1639,21 @@ export class ConnectionManager {
                 audit: this.deps.audit,
                 logger: this.deps.logger,
               });
-              if (hookOutcome.halted) continue;
+              if (hookOutcome.halted) return;
             }
 
             await this.deps.router.dispatch(ctx);
-          }
+          };
+
+          // Keep order within a batch for drafts and group settings. Other chats
+          // can enter the shared queues while a long command is still running.
+          await Promise.all(Array.from(chats.values(), async (messages) => {
+            for (const message of messages) {
+              await handleMessage(message).catch((err: unknown) => {
+                this.deps.logger.error({ err: String(err) }, "Gagal memproses pesan masuk");
+              });
+            }
+          }));
         })().catch((err: unknown) => {
           this.deps.logger.error({ err: String(err) }, "Error pada handler messages.upsert");
         });

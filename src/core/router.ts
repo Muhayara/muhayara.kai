@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import type { AccessMode } from "../config/env.js";
 import type { AuditService } from "../services/audit/audit-service.js";
 import type { BotDatabase } from "../services/db/store.js";
+import { commandChat } from "../services/media-job-queue.js";
 import type { CommandRegistry } from "./registry.js";
 import type { BotContext } from "./types.js";
 
@@ -190,7 +191,7 @@ export class CommandRouter {
     const startedAt = Date.now();
 
     try {
-      await command.run(ctx, args, rawArgs);
+      await commandChat.run(ctx.chatId, () => command.run(ctx, args, rawArgs));
       const durationMs = Date.now() - startedAt;
       this.store.incrementCommandStat(command.name);
       this.audit?.record({
