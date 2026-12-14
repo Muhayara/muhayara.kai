@@ -1,5 +1,5 @@
 # ============================================================
-# KONFIGURASI - Bluesky Instant Referral Hunter (0% Suspend)
+# KONFIGURASI - Bluesky Instant Referral Hunter
 # ============================================================
 import os
 
@@ -14,8 +14,8 @@ SEARCH_QUERIES = [
 # 2. Batas Umur Postingan Maksimal (dalam menit)
 MAX_POST_AGE_MINUTES = 20
 
-# 3. Interval Polling API Publik Bluesky (detik)
-POLL_INTERVAL = 10
+# Jarak minimum mulai pemindaian saat sumber sehat (detik)
+POLL_INTERVAL = 5
 
 # 4. Pengaturan Kirim Otomatis ke WhatsApp HP
 AUTO_CLAIM = True

@@ -24,8 +24,8 @@ THREADS_BROWSER_DATA = os.path.join(BASE_DIR, "threads_browser_data")
 SAVE_SCREENSHOT = True
 SCREENSHOT_PATH = os.path.join(BASE_DIR, "threads_last_view.png")
 
-# 5. Interval Jeda Antar Siklus (detik) - Seimbang: cukup cepat (~9-11s/scan) tapi aman dari blokir 13-menit Meta!
-POLL_INTERVAL = 6
+# Jarak minimum mulai pemindaian saat sumber sehat (detik)
+POLL_INTERVAL = 3
 
 # 6. Pengaturan Kirim Otomatis ke WhatsApp HP
 AUTO_CLAIM = True

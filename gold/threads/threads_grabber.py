@@ -14,7 +14,7 @@ import os
 import re
 import sys
 import json
-import random
+import time
 import asyncio
 import logging
 import platform
@@ -39,6 +39,7 @@ from config import (
 )
 
 sys.path.insert(0, ROOT_DIR)
+from polling import PollSchedule, retry_seconds
 from whatsapp_notifier import (
     confirmed_links,
     dispatch_referrals,
@@ -182,6 +183,7 @@ def extract_fresh_from_threads_json(obj, now_ts: float, max_age_sec: float, out_
 
                 meta = {
                     "author": author,
+                    "published": taken_at,
                     "post_url": post_url,
                     "post_age": format_age_label(age_sec),
                     "caption": caption.strip(),
@@ -211,7 +213,7 @@ def extract_fresh_from_threads_json(obj, now_ts: float, max_age_sec: float, out_
                 extract_fresh_from_threads_json(item, now_ts, max_age_sec, out_map)
 
 
-def attach_response_sniffer(page):
+def attach_response_sniffer(page, schedule=None):
     async def _on_response(response):
         # Only consume API results for the configured Threads search, never the home feed.
         location = urlparse(page.url)
@@ -221,8 +223,11 @@ def attach_response_sniffer(page):
                 or location.path.rstrip("/") != "/search" or query not in SEARCH_QUERIES
                 or endpoint.scheme != "https"
                 or not (endpoint.hostname or "").endswith((".threads.com", ".threads.net"))
-                or not ("graphql" in endpoint.path or "/api/v1/" in endpoint.path)
-                or response.status != 200):
+                or not ("graphql" in endpoint.path or "/api/v1/" in endpoint.path)):
+            return
+        if response.status in (429, 403) and schedule:
+            schedule.pause(retry_seconds(response.headers.get("retry-after")))
+        if response.status != 200:
             return
         try:
             ctype = response.headers.get("content-type", "")
@@ -509,6 +514,7 @@ async def extract_links_from_threads(page) -> tuple[dict[str, dict], str]:
                         freshItems.push({
                             author: author,
                             post_url: postUrl,
+                            published: dtStr ? Date.parse(dtStr) / 1000 : null,
                             post_age: ageLabel || 'Baru saja',
                             links: links,
                             text: card.innerText || ''
@@ -539,6 +545,7 @@ async def extract_links_from_threads(page) -> tuple[dict[str, dict], str]:
                 raw_lines = raw_lines[1:]
 
             meta = {
+                "published": item.get("published"),
                 "author": item.get("author") or "Pengguna Threads",
                 "post_url": item.get("post_url") or "",
                 "post_age": item.get("post_age") or "Baru saja",
@@ -577,6 +584,10 @@ async def process_discovered_items(items: dict[str, dict], query: str):
     fresh = [url for url in items if url not in seen_referral_urls and url not in pending_urls]
     if not fresh:
         return
+    for url in fresh:
+        published = items[url].get("published")
+        if published:
+            log.info("Umur postingan saat ditemukan %.2f detik", max(0, time.time() - published))
     pending_urls.update(fresh)
     stats["referrals_found"] += len(fresh)
     try:
@@ -599,6 +610,7 @@ async def main():
     os.makedirs(THREADS_BROWSER_DATA, exist_ok=True)
     load_seen_links_from_disk()
     await warm_whatsapp_connection()
+    schedule = PollSchedule(POLL_INTERVAL)
 
     log.info("=" * 62)
     log.info("🧵 THREADS REFERRAL HUNTER (V6.1 ACCURATE RECENT -> WHATSAPP INFO AI)")
@@ -612,7 +624,7 @@ async def main():
     async with async_playwright() as p:
         context = await create_browser_context(p)
         page = context.pages[0] if context.pages else await context.new_page()
-        attach_response_sniffer(page)
+        attach_response_sniffer(page, schedule)
 
         await check_login(page)
 
@@ -626,7 +638,8 @@ async def main():
         try:
             while True:
                 stats["scans"] += 1
-                cycle_extra_sleep = 0.0
+                started = time.monotonic()
+                failed = False
 
                 for query in SEARCH_QUERIES:
                     try:
@@ -639,13 +652,21 @@ async def main():
                                 pass
                             context = await create_browser_context(p)
                             page = context.pages[0] if context.pages else await context.new_page()
-                            attach_response_sniffer(page)
+                            attach_response_sniffer(page, schedule)
 
                         encoded_q = quote(query, safe="")
                         target_url = f"https://www.threads.com/search?q={encoded_q}&serp_type=recent"
-                        await page.goto(target_url, wait_until="domcontentloaded", timeout=25000)
+                        response = await page.goto(target_url, wait_until="domcontentloaded", timeout=25000)
+                        if response and response.status >= 400:
+                            failed = True
+                            if response.status in (429, 403):
+                                schedule.pause(retry_seconds(response.headers.get("retry-after")))
+                            log.warning("Pencarian Threads HTTP %d, pemindaian dijeda.", response.status)
+                            break
 
-                        initial = await extract_initial_items(page)
+                        # Read visible cards before waiting for tab hydration and scrolling.
+                        initial, _ = await extract_links_from_threads(page)
+                        initial = {u: m for u, m in initial.items() if u not in seen_referral_urls}
                         if initial:
                             await process_discovered_items(initial, query)
                         recent_ok = await ensure_recent_filter(page)
@@ -658,7 +679,7 @@ async def main():
                             pass
 
                         current_map, top_age = await extract_links_from_threads(page)
-                        new_items = {u: m for u, m in current_map.items() if u not in seen_referral_urls}
+                        new_items = {u: m for u, m in current_map.items() if u not in seen_referral_urls and u not in initial}
                         if new_items:
                             await process_discovered_items(new_items, query)
                         if top_age == "butuh login":
@@ -673,29 +694,22 @@ async def main():
                         feed_missing = (not recent_ok) or top_age in ("0 post", "kosong", "butuh login")
                         should_restart_ctx = False
                         if feed_missing:
-                            empty_streak += 1
-                            if empty_streak == 2 or empty_streak % 5 == 0:
-                                reason = await detect_threads_block_reason(page)
+                            reason = await detect_threads_block_reason(page)
+                            failed = not (recent_ok and reason == "empty_results")
+                            if reason.startswith(("rate_limit", "login_wall")):
+                                schedule.pause(60)
+                            empty_streak = empty_streak + 1 if failed else 0
+                            if empty_streak == 2 or (empty_streak and empty_streak % 5 == 0):
                                 log.warning(
                                     f"⚠️ Threads feed tertahan ({empty_streak}x berturut-turut) -> {reason}"
                                 )
-                                try:
-                                    retry_loc = page.locator(
-                                        'button:has-text("Try again"), button:has-text("Coba lagi"), '
-                                        'div[role="button"]:has-text("Try again"), div[role="button"]:has-text("Coba lagi")'
-                                    ).first
-                                    if await retry_loc.count() > 0 and await retry_loc.is_visible(timeout=200):
-                                        await retry_loc.click()
-                                except Exception:
-                                    pass
-                                should_restart_ctx = empty_streak >= 6
-                                cycle_extra_sleep = min(20.0, 6.0 + empty_streak * 2.0)
+                                should_restart_ctx = empty_streak >= 6 and reason.startswith(("blank_page", "no_feed_time"))
                         else:
                             if empty_streak >= 2:
                                 log.info(f"✅ Threads feed pulih kembali (teratas: {top_age}) setelah {empty_streak}x gagal!")
                             empty_streak = 0
 
-                        if SAVE_SCREENSHOT and (new_items or stats["scans"] == 1 or stats["scans"] % 5 == 0 or empty_streak == 2):
+                        if SAVE_SCREENSHOT and (initial or new_items or stats["scans"] == 1 or stats["scans"] % 5 == 0 or empty_streak == 2):
                             try:
                                 await page.evaluate("window.scrollTo(0, 0)")
                                 await asyncio.sleep(0.1)
@@ -712,7 +726,7 @@ async def main():
                             await asyncio.sleep(1.0)
                             context = await create_browser_context(p)
                             page = context.pages[0] if context.pages else await context.new_page()
-                            attach_response_sniffer(page)
+                            attach_response_sniffer(page, schedule)
                             empty_streak = 0
 
                         if not new_items and (stats["scans"] == 1 or stats["scans"] % 5 == 0):
@@ -722,6 +736,7 @@ async def main():
                             )
 
                     except Exception as e:
+                        failed = True
                         if "closed" in str(e).lower() or "target" in str(e).lower():
                             try:
                                 if context:
@@ -731,14 +746,14 @@ async def main():
                             try:
                                 context = await create_browser_context(p)
                                 page = context.pages[0] if context.pages else await context.new_page()
-                                attach_response_sniffer(page)
+                                attach_response_sniffer(page, schedule)
                             except Exception as re_err:
                                 log.error(f"Gagal restart browser: {re_err}")
                                 await asyncio.sleep(5)
                         else:
                             log.warning(f"Error saat scan Threads ('{query}'): {e}")
 
-                await asyncio.sleep(POLL_INTERVAL + random.uniform(0.5, 2.0) + cycle_extra_sleep)
+                await schedule.wait(started, failed)
 
         except KeyboardInterrupt:
             log.info("\n🛑 Threads Grabber dihentikan.")

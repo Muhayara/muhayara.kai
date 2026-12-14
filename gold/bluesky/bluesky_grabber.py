@@ -9,7 +9,7 @@ Bluesky Instant Referral Auto-Grabber (Tanpa Login)
 
 import os
 import sys
-import random
+import time
 import asyncio
 import logging
 import platform
@@ -35,6 +35,7 @@ from config import (
     LINKS_FILE,
     LOG_FILE,
 )
+from polling import PollSchedule, retry_seconds
 from whatsapp_notifier import (
     confirmed_links,
     REFERRAL_RE,
@@ -234,6 +235,7 @@ def extract_fresh_from_bsky_response(data: dict, now_utc: datetime, max_age_sec:
         caption = str(record.get("text") or "").strip()
         meta = {
             "author": author_label,
+            "age_seconds": age_sec if record.get("createdAt") else None,
             "post_url": post_url,
             "post_age": format_age_label(age_sec),
             "caption": caption,
@@ -250,6 +252,9 @@ async def process_discovered_items(new_items: dict[str, dict]):
     stats["referrals_found"] += len(new_items)
     if not new_items:
         return
+    for meta in new_items.values():
+        if meta.get("age_seconds") is not None:
+            log.info("Umur postingan saat ditemukan %.2f detik", meta["age_seconds"])
     play_alert()
     results = await dispatch_referrals(new_items) if AUTO_CLAIM else dict.fromkeys(new_items, "found")
     for url, status in results.items():
@@ -267,9 +272,8 @@ async def scan_once(client: httpx.AsyncClient, query: str) -> tuple[dict[str, di
     resp.raise_for_status()
     payload = resp.json()
     if payload.get("error") == 429:
-        wait = str(payload.get("retryAfter") or "")
-        wait_s = int(wait) if wait.isdigit() else 30
-        return {}, 0, f"rate_limit({wait_s}s)", max(15, min(wait_s, 120))
+        wait_s = retry_seconds(payload.get("retryAfter"))
+        return {}, 0, "rate_limit", wait_s
     data = payload["data"]
     posts = data.get("posts") or []
     discovered, top_age = extract_fresh_from_bsky_response(
@@ -284,6 +288,7 @@ async def main():
     os.makedirs(BASE_DIR, exist_ok=True)
     load_seen_links_from_disk()
     await warm_whatsapp_connection()
+    schedule = PollSchedule(POLL_INTERVAL)
 
     log.info("=" * 64)
     log.info("🦋 BLUESKY REFERRAL HUNTER (TANPA LOGIN)")
@@ -298,16 +303,18 @@ async def main():
     try:
         while True:
             stats["scans"] += 1
-            extra_sleep = 0
+            started = time.monotonic()
+            failed = False
             for query in SEARCH_QUERIES:
                 try:
                     discovered, count, top_age, backoff_s = await scan_once(http_client, query)
                     stats["last_posts"] = count
                     stats["last_top_age"] = top_age
                     if backoff_s > 0:
-                        extra_sleep = max(extra_sleep, backoff_s)
+                        schedule.pause(backoff_s)
+                        failed = True
                         log.warning(f"⏳ Bluesky API 429, istirahat {backoff_s}s...")
-                        continue
+                        break
 
                     new_items = {u: m for u, m in discovered.items() if u not in seen_referral_urls}
                     if new_items:
@@ -317,9 +324,10 @@ async def main():
                             f"🔄 Scan #{stats['scans']} Bluesky [{query}] ({count} post | teratas: {top_age}): memantau <={MAX_POST_AGE_MINUTES}m."
                         )
                 except Exception as e:
+                    failed = True
                     log.warning(f"Error scan Bluesky ('{query}'): {e}")
 
-            await asyncio.sleep(POLL_INTERVAL + random.uniform(0.5, 1.5) + extra_sleep)
+            await schedule.wait(started, failed)
     except KeyboardInterrupt:
         log.info("\n🛑 Bluesky Grabber dihentikan.")
     finally:

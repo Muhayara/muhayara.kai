@@ -292,6 +292,7 @@ export async function streamHttpDownload(params: {
 
   const reader = response.body.getReader();
   let written = 0;
+  const output = fs.createWriteStream(params.destPath);
 
   try {
     await pipeline(async function* () {
@@ -305,9 +306,11 @@ export async function streamHttpDownload(params: {
         }
         yield value;
       }
-    }, fs.createWriteStream(params.destPath));
+    }, output);
   } catch (err) {
     await reader.cancel().catch(() => {});
+    // A source error can reject pipeline before the pending file open completes.
+    if (!output.closed) await new Promise<void>(resolve => output.once("close", resolve));
     fs.rmSync(params.destPath, { force: true });
     throw err;
   } finally {

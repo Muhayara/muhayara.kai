@@ -39,11 +39,21 @@ gold/.venv/bin/python -m playwright install chromium
 
 ## Kecepatan dan konfirmasi
 
-Threads memeriksa respons pencarian dan HTML awal sebelum menunggu tampilan
-halaman. Pembacaan DOM tetap berjalan sebagai cadangan. Interval dasar antar
-pemindaian adalah 6 detik di Threads dan 10 detik di Bluesky, ditambah jeda
-acak dan penanganan pembatasan layanan. Waktu sejak unggahan muncul di
-platform bisa lebih lama dari waktu sejak tautan ditemukan.
+Threads membaca respons API, HTML dan kartu yang sudah tampil sebelum menunggu
+tab Recent dan menggulir halaman. Pemindaian kedua menangkap kartu yang
+baru dimuat. Threads dan Bluesky berjalan sebagai proses terpisah.
+
+Saat sumber sehat, jeda awal pemindaian ke awal berikutnya ditargetkan
+3 detik untuk Threads dan 5 detik untuk Bluesky, dengan tambahan acak 0–300 ms.
+Atur `POLL_INTERVAL` di `threads/config.py` atau `bluesky/config.py`.
+Pemindaian tidak bertumpuk. Setelah pemindaian lambat ada jeda minimum 0,5
+detik. Kegagalan beruntun memperpanjang jeda hingga 120 detik. Batas waktu
+`Retry-After` yang lebih panjang tetap dihormati.
+
+Log “Umur postingan saat ditemukan” mengukur selisih jam PC dan waktu terbit
+jika tersedia, sebelum pengiriman ke WhatsApp. Metrik ini mencakup keterlambatan
+indeks platform dan bergantung pada keakuratan waktu terbit serta jam PC.
+Hasil yang ditemukan saat pertama kali memulai pemantau bisa sudah lama terbit.
 
 Saat Gold dikonfigurasi dan WhatsApp tersambung, bot menyiapkan metadata
 serta cache perangkat grup terverifikasi. Persiapan diulang sekitar lima menit

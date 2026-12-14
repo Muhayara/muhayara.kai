@@ -11,6 +11,28 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 import whatsapp_notifier as notifier
+from polling import PollSchedule, retry_seconds
+
+
+class ScheduleTest(unittest.TestCase):
+    def test_scan_duration_and_backoff(self):
+        schedule = PollSchedule(3)
+        with patch("polling.random.uniform", return_value=0), patch("polling.time.monotonic", return_value=10):
+            self.assertEqual(schedule.delay(9), 2)
+            self.assertEqual(schedule.delay(4), 0.5)
+            self.assertEqual(schedule.delay(9, failed=True), 6)
+            self.assertEqual(schedule.delay(9, failed=True), 12)
+            self.assertEqual(schedule.delay(9), 2)
+            self.assertEqual(schedule.failures, 0)
+            schedule.pause(180)
+            schedule.pause(30)
+            self.assertEqual(schedule.delay(9), 180)
+
+    def test_retry_after(self):
+        self.assertEqual(retry_seconds("600"), 600)
+        self.assertEqual(retry_seconds("invalid"), 30)
+        with patch("polling.time.time", return_value=0):
+            self.assertEqual(retry_seconds("Thu, 01 Jan 1970 00:02:00 GMT"), 120)
 
 
 class GoldTest(unittest.IsolatedAsyncioTestCase):
@@ -44,8 +66,12 @@ class GoldTest(unittest.IsolatedAsyncioTestCase):
             state["LINKS_FILE"] = self.history.with_name("source.txt")
             state["play_alert"] = lambda: None
             page = Mock(url="https://www.threads.com/search?q=https%3A%2F%2Fclaude.ai%2Freferral&serp_type=recent")
-            mod["attach_response_sniffer"](page)
+            schedule = PollSchedule(3)
+            mod["attach_response_sniffer"](page, schedule)
             handler = page.on.call_args.args[1]
+            await handler(Mock(url="https://www.threads.com/api/graphql", status=429,
+                               headers={"retry-after": "240"}))
+            self.assertGreater(schedule.blocked_until - time.monotonic(), 238)
             now = time.time()
             body = json.dumps({"posts": [
                 {"taken_at": now, "caption": {"text": self.urls[0]},
