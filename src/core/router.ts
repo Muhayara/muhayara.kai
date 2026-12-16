@@ -5,6 +5,8 @@ import type { Logger } from "pino";
 import type { AccessMode } from "../config/env.js";
 import type { AuditService } from "../services/audit/audit-service.js";
 import type { BotDatabase } from "../services/db/store.js";
+import { draftKey } from "./draft-key.js";
+import { CommandJobs, JobCancelledError } from "../services/command-jobs.js";
 import { commandChat } from "../services/media-job-queue.js";
 import type { CommandRegistry } from "./registry.js";
 import type { BotContext } from "./types.js";
@@ -21,6 +23,7 @@ export interface CommandRouterOptions {
 }
 
 export class CommandRouter {
+  readonly jobs = new CommandJobs();
   readonly perf = new CommandPerf();
   private readonly sortedPrefixes: readonly string[];
   private readonly accessMode: AccessMode;
@@ -195,7 +198,9 @@ export class CommandRouter {
 
     try {
       await this.perf.track(command.name, () =>
-        commandChat.run(ctx.chatId, () => withTempFiles(() => command.run(ctx, args, rawArgs))),
+        this.jobs.run(draftKey(ctx), matchedPrefix + trigger, () =>
+          commandChat.run(ctx.chatId, () => withTempFiles(() => command.run(ctx, args, rawArgs))),
+        ),
       );
       const durationMs = Date.now() - startedAt;
       this.store.incrementCommandStat(command.name);
@@ -213,6 +218,10 @@ export class CommandRouter {
         "Command selesai",
       );
     } catch (err) {
+      if (err instanceof JobCancelledError) {
+        await ctx.react("🚫").catch(() => {});
+        return;
+      }
       const durationMs = Date.now() - startedAt;
       const message = err instanceof Error ? err.message : String(err);
       this.audit?.record({

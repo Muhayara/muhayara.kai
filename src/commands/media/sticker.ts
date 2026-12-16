@@ -1,3 +1,4 @@
+import { JobCancelledError } from "../../services/command-jobs.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import {
@@ -104,6 +105,7 @@ export function createStickerCommand(
           generated.cleanup();
         }
       } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
         markCommandFailure();
         await ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);

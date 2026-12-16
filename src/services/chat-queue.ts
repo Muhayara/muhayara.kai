@@ -44,7 +44,7 @@ class Turns {
 
 // p-queue handles concurrency, interval limits and completion. Each priority
 // gets its own rotation so reactions never change the turn for replies.
-class ChatRotation {
+export class ChatRotation {
   private readonly levels = new Map<number, Turns>();
   size = 0;
 
@@ -86,15 +86,26 @@ class ChatRotation {
     return result;
   }
 
+  remove(chatId: string, run: Run, priority = 0): boolean {
+    const turns = this.levels.get(priority);
+    const jobs = turns?.chats.get(chatId);
+    if (!turns || !jobs) return false;
+    const index = jobs.findIndex(job => job.run === run);
+    if (index < 0) return false;
+    jobs.splice(index, 1);
+    if (!jobs.length) turns.chats.delete(chatId);
+    this.size--;
+    return true;
+  }
+
   setPriority(id: string, priority: number): void {
-    for (const turns of this.levels.values()) {
+    for (const [level, turns] of this.levels) {
       for (const [chatId, jobs] of turns.chats) {
         const index = jobs.findIndex((job) => job.id === id);
         if (index < 0) continue;
-        const [job] = jobs.splice(index, 1);
-        if (!jobs.length) turns.chats.delete(chatId);
-        this.size--;
-        this.enqueue(job!.run, { id, priority, chatId });
+        const run = jobs[index]!.run;
+        this.remove(chatId, run, level);
+        this.enqueue(run, { id, priority, chatId });
         return;
       }
     }

@@ -1,7 +1,6 @@
-import { queuedTask } from "../health/command-perf.js";
+import { MediaJobQueue } from "../media-job-queue.js";
 import fs from "node:fs";
 import { GoogleGenAI } from "@google/genai";
-import PQueue from "p-queue";
 import type { Logger } from "pino";
 import type { AppEnv, GeminiThinkingLevel } from "../../config/env.js";
 import type { AuditService } from "../audit/audit-service.js";
@@ -375,7 +374,7 @@ export interface AskAiResult {
 
 export class AiService {
   private readonly client: InteractionClientLike | null;
-  private readonly chatLocks = new Map<string, PQueue>();
+  private readonly chatLocks = new Map<string, MediaJobQueue>();
   private activeModel: string;
   private thinkingLevel: GeminiThinkingLevel;
   private activeRunning = 0;
@@ -524,10 +523,10 @@ export class AiService {
     };
   }
 
-  private getChatQueue(chatId: string): PQueue {
+  private getChatQueue(chatId: string): MediaJobQueue {
     let q = this.chatLocks.get(chatId);
     if (!q) {
-      q = new PQueue({ concurrency: 1 });
+      q = new MediaJobQueue(1, Infinity, "provider");
       this.chatLocks.set(chatId, q);
     }
     return q;
@@ -551,7 +550,7 @@ export class AiService {
     const queue = this.getChatQueue(params.chatId);
     const startedAt = Date.now();
 
-    const outcome = await queue.add(queuedTask(async (): Promise<AskAiResult> => {
+    return queue.add(async (): Promise<AskAiResult> => {
       this.activeRunning += 1;
       try {
         let imageBase64: string | null = null;
@@ -710,17 +709,11 @@ export class AiService {
       } finally {
         this.activeRunning = Math.max(0, this.activeRunning - 1);
       }
-    }, "provider"));
-
-    if (!outcome) {
-      throw new Error("Antrean AI dibatalkan.");
-    }
-
-    if (queue.size === 0 && queue.pending === 0) {
-      this.chatLocks.delete(params.chatId);
-    }
-
-    return outcome;
+    }).finally(() => {
+      if (!queue.size && !queue.pending && this.chatLocks.get(params.chatId) === queue) {
+        this.chatLocks.delete(params.chatId);
+      }
+    });
   }
 
   /**

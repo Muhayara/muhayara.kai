@@ -1,0 +1,57 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomInt } from "node:crypto";
+
+export class JobCancelledError extends Error {
+  constructor() {
+    super("Pekerjaan dibatalkan.");
+  }
+}
+
+type Job = {
+  owner: string;
+  command: string;
+  cancel?: () => boolean;
+};
+
+const scope = new AsyncLocalStorage<{ registry: CommandJobs; owner: string; command: string }>();
+
+// One registry per router. Only retain the chat/sender key and command label,
+// never message bodies, media paths or provider URLs in the public snapshot.
+export class CommandJobs {
+  private readonly jobs = new Map<string, Job>();
+
+  run<T>(owner: string, command: string, task: () => Promise<T>): Promise<T> {
+    return scope.run({ registry: this, owner, command }, task);
+  }
+
+  static register(cancel: () => boolean) {
+    const context = scope.getStore();
+    if (!context) return;
+    const { registry, owner, command } = context;
+    const job: Job = { owner, command, cancel };
+    let id: string;
+    do { id = String(randomInt(100000, 1000000)); } while (registry.jobs.has(id));
+    registry.jobs.set(id, job);
+    return {
+      id,
+      start() { delete job.cancel; },
+      finish() { registry.jobs.delete(id); },
+    };
+  }
+
+  list(owner: string) {
+    const mine = [];
+    for (const [id, job] of this.jobs) {
+      if (job.owner === owner) mine.push({ id, command: job.command, waiting: !!job.cancel });
+    }
+    return mine;
+  }
+
+  cancel(owner: string, id: string): "missing" | "running" | "cancelled" {
+    const job = this.jobs.get(id);
+    if (!job || job.owner !== owner) return "missing";
+    if (!job.cancel?.()) return "running";
+    this.jobs.delete(id);
+    return "cancelled";
+  }
+}

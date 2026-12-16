@@ -66,6 +66,8 @@ import { createHealthCommand } from "./commands/owner/health.js";
 import { createLogExportCommand } from "./commands/owner/logexport.js";
 import { createLogsCommand } from "./commands/owner/logs.js";
 import { createWhitelistCommand } from "./commands/owner/whitelist.js";
+import { createAntreanCommand } from "./commands/tools/antrean.js";
+import { createBatalCommand } from "./commands/tools/batal.js";
 import { createCalcCommand } from "./commands/tools/calc.js";
 import { createRemindCommand } from "./commands/tools/remind.js";
 import { createTranslateCommand } from "./commands/tools/translate.js";
@@ -324,6 +326,8 @@ async function main(): Promise<void> {
 
   // 5. Personal Productivity & Utility Tools (Slice 4)
   registry.register(createRemindCommand(store, defaultPrefix));
+  registry.register(createAntreanCommand(router.jobs, defaultPrefix));
+  registry.register(createBatalCommand(router.jobs, defaultPrefix));
   registry.register(createCalcCommand(defaultPrefix));
   registry.register(createTranslateCommand(aiService, defaultPrefix));
 

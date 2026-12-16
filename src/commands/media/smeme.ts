@@ -1,3 +1,4 @@
+import { JobCancelledError } from "../../services/command-jobs.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
 
@@ -89,6 +90,7 @@ export function createSmemeCommand(
           generated.cleanup();
         }
       } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
         await ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Sticker Meme:* ${msg}`);

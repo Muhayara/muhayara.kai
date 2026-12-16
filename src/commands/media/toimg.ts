@@ -1,3 +1,4 @@
+import { JobCancelledError } from "../../services/command-jobs.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import type {
   Command,
@@ -124,7 +125,7 @@ export function createToImgCommand(
           stickerPath: downloadedSticker ? downloadedSticker.filePath : "",
           audioPath: downloadedAudio ? downloadedAudio.filePath : null,
           mode,
-          onQueued: (jobsAhead) => ctx.reply(formatQueueWait(jobsAhead)),
+          onQueued: (jobsAhead, id) => ctx.reply(formatQueueWait(jobsAhead, id)),
         });
 
         try {
@@ -173,6 +174,7 @@ export function createToImgCommand(
 
         await ctx.react("✅").catch(() => {});
       } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
         markCommandFailure();
         if (err instanceof MediaQueueFullError) {
           await ctx.reply(err.message);

@@ -1,3 +1,4 @@
+import { JobCancelledError } from "../command-jobs.js";
 import { tempPath, waitForMediaPair } from "../active-temp.js";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -1325,6 +1326,7 @@ export class StickerService {
       return result;
     } catch (err) {
       fs.rmSync(outPath, { force: true });
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.actorId,
@@ -2016,6 +2018,7 @@ export class StickerService {
     } catch (err) {
       fs.rmSync(stickerPath, { force: true });
       fs.rmSync(audioPath, { force: true });
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.actorId,
@@ -2142,6 +2145,7 @@ export class StickerService {
     } catch (err) {
       fs.rmSync(stickerPath, { force: true });
       fs.rmSync(audioPath, { force: true });
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.actorId,
@@ -2213,6 +2217,7 @@ export class StickerService {
       };
     } catch (err) {
       fs.rmSync(outPath, { force: true });
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.actorId,
@@ -2338,6 +2343,7 @@ export class StickerService {
       return result;
     } catch (err) {
       fs.rmSync(outPath, { force: true });
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.actorId,
@@ -2440,6 +2446,7 @@ export class StickerService {
       return result;
     } catch (err) {
       fs.rmSync(outPath, { force: true });
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.actorId,
@@ -2659,6 +2666,7 @@ export class StickerService {
       return result;
     } catch (err) {
       fs.rmSync(outPath, { force: true });
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.actorId,
@@ -2741,6 +2749,7 @@ export class StickerService {
       return result;
     } catch (err) {
       fs.rmSync(outPath, { force: true });
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.actorId,
@@ -2829,6 +2838,7 @@ export class StickerService {
       return result;
     } catch (err) {
       fs.rmSync(outPath, { force: true });
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.actorId,

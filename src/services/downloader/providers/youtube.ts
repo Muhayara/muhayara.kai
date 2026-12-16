@@ -83,8 +83,9 @@ export function friendlyYoutubeError(stderrOrMsg: string): string {
   if (botCheck(lower)) return "YouTube meminta verifikasi anti-bot dari jaringan bot. Coba lagi nanti.";
   if (/age-restricted|confirm your age|age verification/.test(lower)) return "YouTube meminta verifikasi usia untuk video ini.";
   if (lower.includes("private video")) return "Video YouTube ini bersifat privat.";
-  if (lower.includes("timeout")) return "Penyedia YouTube belum merespons. Coba lagi sebentar lagi.";
-  if (lower.includes("429")) return "YouTube membatasi permintaan (HTTP 429). Coba lagi nanti.";
+  if (lower === "cooldown") return "Jalur YouTube sedang dijeda. Coba lagi sebentar lagi.";
+  if (/timeout|timed out/.test(lower)) return "Penyedia YouTube belum merespons. Coba lagi sebentar lagi.";
+  if (/\b429\b|too many requests/.test(lower)) return "YouTube membatasi permintaan (HTTP 429). Coba lagi nanti.";
   if (lower.includes("403")) return "YouTube menolak permintaan (HTTP 403). Coba lagi beberapa saat.";
   if (lower.includes("sign in")) return "YouTube meminta login untuk mengakses video ini.";
   if (lower.includes("requested format")) return "Format yang diminta tidak tersedia. Coba resolusi lain.";
@@ -111,11 +112,15 @@ function pauseFailedRoute(health: ProviderHealth | undefined, route: string, err
   else if (timedOut || botCheck(error)) health?.pause(route);
 }
 
+type YoutubeTargets = Pick<YoutubeVideoInfo, "title" | "url" | "options"> & { readonly unverified: true };
+
 export async function analyzeYoutubeVideo(params: {
+  readonly hasBackup?: boolean;
+  readonly logger?: Logger;
   readonly health?: ProviderHealth;
   readonly url: string;
   readonly cookiesDir: string;
-}): Promise<YoutubeVideoInfo> {
+}): Promise<YoutubeVideoInfo | YoutubeTargets> {
   const url = videoUrl(params.url);
   const cookieArgs = getCookieArgs(params.cookiesDir);
   let rawJson = "";
@@ -126,13 +131,17 @@ export async function analyzeYoutubeVideo(params: {
     for (const useFallback of phaseCookies.length ? [false] : [false, true]) {
       const route = clientRoute(phaseCookies, useFallback);
       if (params.health?.remaining("yt-rate")) { lastErr = "429"; break; }
-      if (params.health?.remaining(route)) { lastErr ||= "timeout"; continue; }
+      if (params.health?.remaining(route)) { lastErr ||= "cooldown"; continue; }
       const args = ["--ignore-config", "--no-playlist", "--dump-single-json", "--skip-download", ...phaseCookies];
       if (useFallback) {
         args.push(...publicClientArgs());
       }
       args.push("--", url);
 
+      if (!hasSystemBinary("yt-dlp")) {
+        lastErr = "Binary `yt-dlp` belum terpasang";
+        break;
+      }
       const res = await runYtDlp(args, 9000);
       if (res.code === 0 && res.stdout.trim().startsWith("{")) {
         rawJson = res.stdout;
@@ -151,7 +160,25 @@ export async function analyzeYoutubeVideo(params: {
   }
 
   if (!rawJson) {
-    throw new Error(friendlyYoutubeError(blocked && !cookieArgs.length ? "bot check" : lastErr));
+    const restricted = /private video|age-restricted|confirm your age|age verification|video (?:unavailable|removed)/i.test(lastErr);
+    const temporary = !restricted && (botCheck(lastErr) ||
+      /timeout|cooldown|timed out|\b(403|429)\b|too many requests|signature solving|nsig extraction|yt-dlp` belum terpasang/i.test(lastErr));
+    const canOffer = temporary && params.hasBackup && /^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}$/.test(url);
+    const reason = friendlyYoutubeError(blocked && !cookieArgs.length ? "bot check" : lastErr);
+    params.logger?.warn({ reason, hasBackup: !!params.hasBackup, offeredTargets: !!canOffer }, "Analisis metadata YouTube gagal");
+    if (!canOffer) throw new Error(reason);
+
+    // No format list from yt-dlp. Do not spend an API request or claim that
+    // these targets exist. The selected download will probe the actual file.
+    return {
+      unverified: true,
+      title: "YouTube",
+      url,
+      options: [
+        ...QUALITY_TARGETS.map(t => ({ key: String(t), label: t + "p", estimatedBytes: null })),
+        { key: "audio", label: "Audio", estimatedBytes: null },
+      ],
+    };
   }
 
   const info = JSON.parse(rawJson) as YtInfoRaw;
@@ -268,7 +295,7 @@ export async function downloadYoutubeMedia(params: {
     for (const useFallback of phaseCookies.length ? [false] : [false, true]) {
       const route = clientRoute(phaseCookies, useFallback);
       if (health?.remaining("yt-rate")) { lastErr = "429"; break; }
-      if (health?.remaining(route)) { lastErr ||= "timeout"; continue; }
+      if (health?.remaining(route)) { lastErr ||= "cooldown"; continue; }
       // Bersihkan sisa percobaan sebelumnya di jobDir
       for (const existing of fs.readdirSync(params.jobDir)) {
         if (existing === "lower.mp4") continue;

@@ -1,3 +1,9 @@
+import { AiService } from "../../src/services/ai/ai-service.js";
+import { createAiCommand } from "../../src/commands/ai/ai.js";
+import { createAntreanCommand } from "../../src/commands/tools/antrean.js";
+import { createBatalCommand } from "../../src/commands/tools/batal.js";
+import { createDlCommand } from "../../src/commands/downloader/dl.js";
+import * as ytDlp from "../../src/services/downloader/ytdlp-runner.js";
 import { draftKey } from "../../src/core/draft-key.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -292,6 +298,183 @@ describe("Chat isolation and temp cleanup", () => {
   function chat(chatId: string, senderId = user, kind: "sticker" | "audio" = "audio") {
     return { ...makeCtx(kind), chatId, isGroup: chatId.endsWith("@g.us"), senderId, senderPn: senderId };
   }
+
+  it("limits queue control to sender + chat, returns slots immediately and preserves turns", async () => {
+    const store = new BotDatabase(":memory:");
+    const registry = new CommandRegistry();
+    const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
+    registry.register(createAntreanCommand(router.jobs));
+    registry.register(createBatalCommand(router.jobs));
+    const queue = new MediaJobQueue(1, 4);
+    const order: string[] = [];
+    let start!: () => void;
+    let finish!: () => void;
+    const first = new Promise<void>(resolve => { start = resolve; });
+    const second = new Promise<void>(resolve => { finish = resolve; });
+    registry.register({
+      name: "work", aliases: ["job"], category: "media", description: "fixture",
+      async run(ctx) {
+        await Promise.resolve();
+        await queue.add(async () => {
+          order.push(ctx.msgId);
+          if (ctx.msgId === "A1") await first;
+          if (ctx.msgId === "B1") await second;
+        });
+      },
+    });
+    const submit = (chatId: string, msgId: string, sender = user) =>
+      router.dispatch({ ...chat(chatId, sender), msgId, text: ".job secret" });
+    const request = async (chatId: string, text: string, sender = user) => {
+      const reply = vi.fn(async (_text: string) => "ok");
+      await router.dispatch({ ...chat(chatId, sender), text, reply });
+      return reply.mock.calls[0]![0];
+    };
+    const tasks = [submit(a, "A1"), submit(a, "A2"), submit(a, "A3", other), submit(b, "B1"), submit(user, "DM1")];
+    try {
+      await vi.waitFor(() => expect(queue.isFull).toBe(true));
+      const list = await request(a, ".antrean");
+      expect(list).not.toContain("secret");
+      expect(list.match(/#/g)).toHaveLength(2);
+      const id = list.match(/#(\d+) • \.job • menunggu/)![1]!;
+      for (const [where, who] of [[a, other], [b, user], [user, user]] as const) {
+        expect(await request(where, ".antrean", who)).not.toContain(id);
+        expect(await request(where, ".batal " + id, who)).toContain("tidak ditemukan");
+      }
+      expect(await request(a, ".batal " + id + " 2")).toContain(".antrean");
+      expect(queue.size).toBe(4);
+      const twice = await Promise.all([request(a, ".batal #" + id), request(a, ".batal " + id)]);
+      expect(twice.filter(t => t.includes("dibatalkan"))).toHaveLength(1);
+      expect(queue.size).toBe(3);
+      expect(queue.isFull).toBe(false);
+      tasks.push(submit(a, "A4"));
+      const next = (await request(b, ".antrean")).match(/#(\d+)/)![1]!;
+      start();
+      await vi.waitFor(() => expect(order).toEqual(["A1", "B1"]));
+      expect(await request(b, ".batal " + next)).toContain("tidak bisa dibatalkan");
+      finish();
+      await Promise.all(tasks);
+      expect(order).toEqual(["A1", "B1", "DM1", "A3", "A4"]);
+      expect(await request(a, ".antrean")).toContain("Tidak ada");
+      expect(router.perf.report(".", "work")).toContain("• 5 • 0");
+    } finally {
+      start();
+      finish();
+      await Promise.all(tasks);
+      store.close();
+    }
+  });
+
+  it("cancels queued .dl and .toimg independently and cleans up without a failure reply", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-cancel-"));
+    const store = new BotDatabase(":memory:");
+    const registry = new CommandRegistry();
+    const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
+    const env = parseEnv({ OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "bot.db"), DOWNLOAD_CONCURRENCY: "1" });
+    const log = pino({ level: "silent" });
+    const service = new DownloaderService(env, store, log);
+    const sticker = new StickerService(env, log);
+    registry.register(createDlCommand(service));
+    registry.register(createToImgCommand(sticker));
+    registry.register(createAntreanCommand(router.jobs));
+    registry.register(createBatalCommand(router.jobs));
+    let release!: () => void;
+    const blocker = new Promise<void>(resolve => { release = resolve; });
+    const queues = [(service as unknown as { queue: MediaJobQueue }).queue,
+      (sticker as unknown as { heavyQueue: MediaJobQueue }).heavyQueue];
+    const tasks = queues.map(queue => queue.add(() => blocker));
+    const cleanup = vi.fn();
+    const original = chat(a, user, "sticker");
+    const reply = vi.fn(async (_text: string) => "ok");
+    try {
+      tasks.push(router.dispatch({ ...original, text: ".dl https://youtu.be/abcdef12345 https://youtu.be/abcdef12346" }));
+      tasks.push(router.dispatch({ ...original, text: ".toimg", downloadMedia: async () => ({ filePath: "fixture", cleanup }) }));
+      await vi.waitFor(() => expect(queues.map(queue => queue.size)).toEqual([1, 1]));
+      await router.dispatch({ ...chat(a), text: ".antrean", reply });
+      const entries = reply.mock.calls[0]![0];
+      for (const command of ["dl", "toimg"]) {
+        const id = entries.split("\n").find(line => line.includes("• ." + command))!.split(" ")[0];
+        expect(original.reply).toHaveBeenCalledWith(expect.stringContaining(id!));
+        await router.dispatch({ ...chat(a), text: ".batal " + id, reply });
+      }
+      await Promise.all(tasks.slice(2));
+      expect(queues.map(queue => queue.size)).toEqual([0, 0]);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(original.sendMedia).not.toHaveBeenCalled();
+      expect(original.react).not.toHaveBeenCalledWith("❌");
+      expect(original.reply).toHaveBeenCalledTimes(2);
+      expect(fs.readdirSync(path.join(root, "tmp"))).toEqual([]);
+    } finally {
+      release();
+      await Promise.all(tasks);
+      store.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels only the waiting AI turn without consuming a provider request", async () => {
+    const store = new BotDatabase(":memory:");
+    const registry = new CommandRegistry();
+    const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
+    let release!: () => void;
+    const blocker = new Promise<void>(resolve => { release = resolve; });
+    const create = vi.fn(async () => {
+      await blocker;
+      return { id: "fixture", output_text: "response" };
+    });
+    const ai = new AiService(parseEnv({ OWNER_NUMBERS: "12345678", GEMINI_API_KEY: "fixture" }),
+      store, pino({ level: "silent" }), undefined, { interactions: { create } });
+    registry.register(createAiCommand(ai));
+    registry.register(createBatalCommand(router.jobs));
+    const waiting = chat(a, other);
+    const first = router.dispatch({ ...chat(a), text: ".ai pertama" });
+    const second = router.dispatch({ ...waiting, text: ".ai kedua" });
+    try {
+      await vi.waitFor(() => expect(ai.getQueueStats().queued).toBe(1));
+      const id = router.jobs.list(draftKey(waiting))[0]!.id;
+      await router.dispatch({ ...chat(a, other), text: ".batal " + id });
+      await second;
+      expect(waiting.reply).not.toHaveBeenCalled();
+      expect(ai.getQueueStats()).toMatchObject({ running: 1, queued: 0 });
+    } finally {
+      release();
+      await Promise.all([first, second]);
+      store.close();
+    }
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(ai.getQueueStats()).toMatchObject({ running: 0, queued: 0 });
+  });
+
+  it("offers unverified targets on metadata timeout only with a backup and keeps the 1080p choice", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-lookup-"));
+    const store = new BotDatabase(":memory:");
+    const binary = vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
+    const lookup = vi.spyOn(ytDlp, "runYtDlp").mockResolvedValue({ code: null, timedOut: true, stderr: "", stdout: "" });
+    try {
+      const env = parseEnv({ OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "bot.db"), COOKIES_DIR: root });
+      const service = (keys: string[]) => new DownloaderService({ ...env, jerexdApiKeys: keys }, store, pino({ level: "silent" }));
+      const url = "https://youtu.be/abcdef12345";
+      await expect(service([]).analyzeYoutube(url)).rejects.toThrow("belum merespons");
+      const backup = service(["fixture"]);
+      const yt = createYtCommand(backup);
+      const ctx = chat(a);
+      const download = vi.spyOn(backup, "download").mockResolvedValue({ files: [], errors: ["fixture"], async cleanup() {} });
+      await yt.run(ctx, [url], url);
+      expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("Ketersediaan belum pasti"));
+      expect(download).not.toHaveBeenCalled();
+      lookup.mockClear();
+      await yt.run(ctx, [url], url);
+      expect(lookup).not.toHaveBeenCalled();
+      await yt.run(ctx, ["4"], "4");
+      expect(download).toHaveBeenCalledWith(expect.objectContaining({ url, quality: "1080" }));
+      lookup.mockResolvedValue({ code: 1, timedOut: false, stderr: "Private video", stdout: "" });
+      await expect(service(["fixture"]).analyzeYoutube(url)).rejects.toThrow("privat");
+    } finally {
+      binary.mockRestore();
+      lookup.mockRestore();
+      store.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("keeps DM aliases together but isolates outgoing DMs and group members", () => {
     const lid = "101@lid";

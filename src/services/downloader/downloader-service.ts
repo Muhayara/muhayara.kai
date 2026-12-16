@@ -1,3 +1,4 @@
+import { JobCancelledError } from "../command-jobs.js";
 import { measure } from "../health/command-perf.js";
 import { protectDraft, releaseDraft, tempPath } from "../active-temp.js";
 import crypto from "node:crypto";
@@ -25,7 +26,6 @@ import type {
   DownloadedMediaFile,
   DownloadOutcome,
   DownloadPlatform,
-  YoutubeVideoInfo,
 } from "./types.js";
 import { isAllowedPlatformUrl } from "./url-guard.js";
 
@@ -134,11 +134,13 @@ export class DownloaderService {
     this.store.incrementDownloadStat(userId, "yt");
   }
 
-  public async analyzeYoutube(url: string): Promise<YoutubeVideoInfo> {
+  public async analyzeYoutube(url: string) {
     if (!isAllowedPlatformUrl(url, "yt")) {
       throw new Error("URL tidak valid untuk YouTube.");
     }
     return measure("provider", () => analyzeYoutubeVideo({
+      hasBackup: this.jerexdPool.hasKeys,
+      logger: this.logger,
       health: this.jerexdPool.health,
       url,
       cookiesDir: this.env.cookiesDir,
@@ -342,6 +344,7 @@ export class DownloaderService {
       };
     } catch (err) {
       await cleanup();
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.userId,
@@ -434,6 +437,7 @@ export class DownloaderService {
       };
     } catch (err) {
       await cleanup();
+      if (err instanceof JobCancelledError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       return { files: [], trackMeta: null, errors: [msg], cleanup };
     }

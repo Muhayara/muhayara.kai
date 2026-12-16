@@ -1,3 +1,4 @@
+import { JobCancelledError } from "../../services/command-jobs.js";
 import type {
   Command,
   DownloadedInboundMedia,
@@ -143,6 +144,7 @@ export function createWmCommand(
           rewritten.cleanup();
         }
       } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
         await ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Watermark Stiker:* ${msg}`);

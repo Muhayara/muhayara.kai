@@ -141,6 +141,19 @@ export function createYtCommand(
           options: info.options.map((o) => ({ key: o.key, label: o.label })),
         });
 
+        if ("unverified" in info) {
+          await ctx.reply([
+            "*YouTube* • Daftar kualitas belum bisa diperiksa.",
+            "Pilih target untuk dicoba dengan bantuan penyedia cadangan. Ketersediaan belum pasti.",
+            ...info.options.map((opt, idx) => `${idx + 1}. *${opt.label}*`),
+            "0. Batal",
+            "",
+            `Ketik \`${defaultPrefix}yt 4\` untuk mencoba 1080p. Pilihan berlaku 10 menit.`,
+          ].join("\n"));
+          await ctx.react("📋").catch(() => {});
+          return;
+        }
+
         const optionLines = info.options.map(
           (opt, idx) =>
             `${idx + 1}. *${opt.label}* (${formatSizeEst(opt.estimatedBytes, downloader.maxWhatsappMb)})`,

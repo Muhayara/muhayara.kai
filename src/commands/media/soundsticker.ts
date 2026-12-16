@@ -1,3 +1,4 @@
+import { JobCancelledError } from "../../services/command-jobs.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import { draftKey } from "../../core/draft-key.js";
 import { protectDraft, releaseDraft, waitForMediaPair } from "../../services/active-temp.js";
@@ -76,6 +77,7 @@ function toVisualKind(m: InboundMediaDescriptor): "sticker" | "image" | "video" 
 }
 
 async function replySoundStickerError(ctx: BotContext, err: unknown): Promise<void> {
+  if (err instanceof JobCancelledError) throw err;
   markCommandFailure();
   if (err instanceof MediaQueueFullError) {
     await ctx.reply(err.message);
@@ -144,7 +146,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         return;
       }
 
-      const onQueued = (jobsAhead: number) => ctx.reply(formatQueueWait(jobsAhead));
+      const onQueued = (jobsAhead: number, id?: string) => ctx.reply(formatQueueWait(jobsAhead, id));
 
       const direct = ctx.media ?? null;
       const quoted = ctx.quoted?.media ?? null;

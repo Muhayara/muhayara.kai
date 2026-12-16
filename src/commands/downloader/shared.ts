@@ -135,7 +135,7 @@ export async function runAndDeliverDownload(params: {
     platform,
     url,
     quality,
-    ...(params.notifyQueue ? { onQueued: (jobsAhead) => ctx.reply(formatQueueWait(jobsAhead)) } : {}),
+    ...(params.notifyQueue ? { onQueued: (jobsAhead, id) => ctx.reply(formatQueueWait(jobsAhead, id)) } : {}),
   });
 
   try {

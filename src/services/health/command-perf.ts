@@ -1,3 +1,4 @@
+import { JobCancelledError } from "../command-jobs.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 const labels = {
@@ -56,19 +57,23 @@ export class CommandPerf {
   private readonly history = new Map<string, Sample[]>();
 
   async track<T>(name: string, task: () => Promise<T>): Promise<T> {
+    let cancelled = false;
     const sample: Sample = { total: 0, failed: false, stages: {} };
     const started = performance.now();
     try {
       return await current.run(sample, task);
     } catch (err) {
+      cancelled = err instanceof JobCancelledError;
       sample.failed = true;
       throw err;
     } finally {
-      const rows = this.history.get(name) ?? [];
-      // Detach any late, fire-and-forget notifications.
-      rows.push({ ...sample, total: performance.now() - started, stages: { ...sample.stages } });
-      if (rows.length > LIMIT) rows.shift();
-      this.history.set(name, rows);
+      if (!cancelled) {
+        const rows = this.history.get(name) ?? [];
+        // Detach any late, fire-and-forget notifications.
+        rows.push({ ...sample, total: performance.now() - started, stages: { ...sample.stages } });
+        if (rows.length > LIMIT) rows.shift();
+        this.history.set(name, rows);
+      }
     }
   }
 

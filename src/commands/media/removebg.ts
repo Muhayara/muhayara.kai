@@ -1,3 +1,4 @@
+import { JobCancelledError } from "../../services/command-jobs.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
@@ -97,6 +98,7 @@ export function createRemoveBgCommand(
           nobg.cleanup();
         }
       } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
         await ctx.react("❌").catch(() => {});
         await ctx.reply(`❌ *RemoveBG:* ${err instanceof Error ? err.message : String(err)}`);
       } finally {
