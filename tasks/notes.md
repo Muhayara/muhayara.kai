@@ -156,6 +156,17 @@ Prioritas 1 sampai 6 sudah diterapkan serta diuji lokal. Gold hanya dijalankan m
 
 Kerjakan satu tahap per commit setelah dipilih. Gunakan fixture sintetis dan database sementara untuk regresi. Jalankan tes terkait, typecheck, seluruh Vitest, build, dan cek status Git sebelum setiap commit kode. CI, `.trim`, pengingat berulang, dan pencarian audio foto Instagram tetap di luar rencana.
 
+### Rencana berikutnya setelah prioritas 1–6
+
+Tinjauan statis atas commit `721d63f`. Semua poin di bawah masih usulan. Uji satu perubahan per commit di Bot 2 dengan SQLite sementara dan pengirim simulasi. Tidak ada deploy otomatis.
+
+7. **Periksa ulang izin pengingat sebelum mengirim.** `SchedulerService.processDueReminders` membaca hingga 20 pengingat sekaligus. Grup bisa keluar dari whitelist atau pengingat bisa dibatalkan saat baris sebelumnya masih dikirim. Periksa kembali status dan izin tujuan menjelang pengiriman, termasuk setelah menunggu antrean Sender. Jangan menimpa pembatalan dengan status selesai. Uji pencabutan izin, pembatalan di tengah batch, grup yang tetap aktif dan DM. Target nol pengiriman ke grup yang izinnya sudah dicabut sebelum kirim dimulai.
+8. **Selaraskan hasil kirim, statistik dan audit.** `DownloaderService` menaikkan statistik unduhan biasa dan `.play` sebelum `ctx.sendMedia`. `Sender` dapat mengembalikan nilai kosong ketika socket tidak aktif. Bedakan berkas siap, pengiriman diterima, gagal dan sebagian. Usulan untuk `.mystats` adalah menghitung satu tautan sekali setelah seluruh media yang dijanjikan berhasil dikirim. Sepakati arti sukses sebelum mengubah statistik publik. Uji koneksi putus, album parsial, pengiriman ulang sebagai dokumen dan konfirmasi kualitas YouTube. Jangan samakan ID lokal dengan ACK server atau tampilan di HP.
+9. **Kurangi waktu tunggu reaksi awal.** `.ai`, `.tr`, `.yt <link>`, `.play`, `.hd` dan `.removebg` menunggu reaksi sebelum pekerjaan utama. Ukur dari `receivedAtMonotonicMs` hingga respons utama pertama lewat Sender. Jalankan reaksi awal bersamaan dengan proses dan cegah reaksi lama menimpa hasil akhir. Pertahankan batas kirim. Bandingkan median dan P95 sebelum dan sesudah dengan minimal 30 sampel per skenario, sendiri dan dua grup sibuk. Pastikan tingkat sukses dan latensi `.ping` tidak memburuk.
+10. **Batasi pencarian metadata YouTube.** `analyzeYoutube` dapat menjalankan yt-dlp di luar antrean unduhan. Batasi proses bersamaan dan gabungkan permintaan identik yang sedang berjalan berdasarkan ID video. Pisahkan pilihan per pengguna dan chat. Uji 10 permintaan serentak, video berbeda, pembatalan satu pemohon dan timeout. Satu pencarian bersama tidak boleh membatalkan milik pengguna lain atau menyimpan kegagalan sebagai hasil.
+11. **Tambahkan `.health provider` khusus Owner.** Tampilkan ringkasan per platform dan jalur, termasuk jumlah percobaan, alasan kegagalan, waktu respons, perpindahan ke cadangan dan sisa jeda. Gunakan data terbatas dari permintaan yang sudah terjadi. Uji timeout, 429 dan pemulihan tanpa permintaan tambahan. Jangan simpan URL, isi pesan, identitas atau kunci API.
+12. **Usulan fitur `.mediainfo` untuk bahan edit.** Balas video atau audio untuk melihat resolusi, rasio tampilan, durasi, FPS, codec, ukuran dan keberadaan audio lewat ffprobe. Gunakan antrean dan batas ukuran yang ada. Uji video 9:16, video dengan rotasi, video bisu, audio saja dan berkas rusak. Jangan tampilkan jalur berkas atau tag pribadi. Bersihkan berkas saat selesai, gagal atau dibatalkan.
+
 ---
 
 ## ⏸️ Ditunda Sesuai Arahan User (Deferred)
