@@ -1,3 +1,4 @@
+import { draftKey } from "../../core/draft-key.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -49,7 +50,7 @@ function resolveFileSizeBytes(file: DownloadedMediaFile): number {
   }
 }
 
-async function sendSingleDownloadedFile(
+export async function sendSingleDownloadedFile(
   ctx: BotContext,
   file: DownloadedMediaFile,
 ): Promise<void> {
@@ -116,6 +117,7 @@ export async function runAndDeliverDownload(params: {
   readonly url: string;
   readonly quality?: string;
   readonly notifyQueue?: boolean;
+  readonly youtubePrefix?: string;
 }): Promise<false | void> {
   const { ctx, downloader, platform, url, quality } = params;
   const label = PLATFORM_LABELS[platform];
@@ -140,6 +142,22 @@ export async function runAndDeliverDownload(params: {
     if (outcome.queueFull) {
       markCommandFailure();
       await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+      return false;
+    }
+    if (outcome.youtubeAlternative) {
+      const { file, height } = outcome.youtubeAlternative;
+      const key = draftKey(ctx);
+      const prefix = params.youtubePrefix ?? ".";
+      if (!downloader.offerYoutubeVideo(key, url, file, height)) {
+        markCommandFailure();
+        await ctx.reply(`1080p belum tersedia. Video ${height}p melebihi batas penyimpanan sementara.`);
+        return false;
+      }
+      await ctx.reply([
+        `1080p belum tersedia. Video *${height}p* dengan audio sudah siap.`,
+        `Ketik \`${prefix}yt 1\` untuk mengirim ${height}p atau \`${prefix}yt 0\` untuk membatalkan.`,
+        "Pilihan berlaku 10 menit di chat ini.",
+      ].join("\n"));
       return false;
     }
     if (outcome.files.length === 0) {

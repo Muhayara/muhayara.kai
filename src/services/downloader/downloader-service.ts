@@ -1,5 +1,5 @@
 import { measure } from "../health/command-perf.js";
-import { tempPath } from "../active-temp.js";
+import { protectDraft, releaseDraft, tempPath } from "../active-temp.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,7 +29,22 @@ import type {
 } from "./types.js";
 import { isAllowedPlatformUrl } from "./url-guard.js";
 
+interface SavedVideo {
+  readonly file: DownloadedMediaFile;
+  consumed?: boolean;
+}
+
+function discardVideo(video: SavedVideo): void {
+  releaseDraft(video.file.filePath);
+  try {
+    fs.rmSync(video.file.filePath, { force: true });
+  } catch {
+    // Leave locked files for the normal temp sweeper.
+  }
+}
+
 export interface PendingYoutubeChoice {
+  readonly saved?: SavedVideo;
   readonly url: string;
   readonly title: string;
   readonly options: ReadonlyArray<{ readonly key: string; readonly label: string }>;
@@ -43,6 +58,12 @@ export class DownloaderService {
 
   private readonly pendingYtByChatSender = new LRUCache<string, PendingYoutubeChoice>({
     max: 500,
+    maxSize: 256 * 1024 * 1024,
+    sizeCalculation: choice => choice.saved?.file.sizeBytes ?? 1,
+    ttlAutopurge: true,
+    dispose: choice => {
+      if (choice.saved && !choice.saved.consumed) discardVideo(choice.saved);
+    },
     ttl: 1000 * 60 * 10, // 10 menit seperti di muhayara_kai_bot
   });
 
@@ -87,11 +108,38 @@ export class DownloaderService {
     this.pendingYtByChatSender.delete(key);
   }
 
+  public offerYoutubeVideo(key: string, url: string, file: DownloadedMediaFile, height: number): boolean {
+    const sizeBytes = fs.statSync(file.filePath).size;
+    if (!sizeBytes || sizeBytes > this.pendingYtByChatSender.maxSize) return false;
+    // Move only the verified result out of the job that is about to be cleaned.
+    const filePath = tempPath(this.tmpRoot, `yt_offer_${crypto.randomUUID()}.mp4`);
+    fs.renameSync(file.filePath, filePath);
+    protectDraft(filePath);
+    this.setPendingYoutubeChoice(key, {
+      url, title: "YouTube", options: [{ key: String(height), label: `${height}p` }],
+      saved: { file: { ...file, filePath, sizeBytes } },
+    });
+    return true;
+  }
+
+  public takeYoutubeVideo(key: string) {
+    const saved = this.getPendingYoutubeChoice(key)?.saved;
+    if (!saved) return;
+    saved.consumed = true;
+    this.clearPendingYoutubeChoice(key);
+    return { file: saved.file, cleanup: () => discardVideo(saved) };
+  }
+
+  public recordYoutubeDelivery(userId: string): void {
+    this.store.incrementDownloadStat(userId, "yt");
+  }
+
   public async analyzeYoutube(url: string): Promise<YoutubeVideoInfo> {
     if (!isAllowedPlatformUrl(url, "yt")) {
       throw new Error("URL tidak valid untuk YouTube.");
     }
     return measure("provider", () => analyzeYoutubeVideo({
+      health: this.jerexdPool.health,
       url,
       cookiesDir: this.env.cookiesDir,
     }));
@@ -159,6 +207,7 @@ export class DownloaderService {
     };
 
     try {
+      let offeredHeight: number | undefined;
       const job = await this.queueDownload(jobDir, async (): Promise<{
         files: DownloadedMediaFile[];
         errors: string[];
@@ -166,6 +215,7 @@ export class DownloaderService {
         switch (params.platform) {
           case "x":
             return downloadTwitterMedia({
+              health: this.jerexdPool.health,
               url: params.url,
               jobDir,
               maxBytes: this.maxMediaBytes,
@@ -173,6 +223,7 @@ export class DownloaderService {
             });
           case "ig":
             return downloadInstagramMedia({
+              health: this.jerexdPool.health,
               url: params.url,
               jobDir,
               maxBytes: this.maxMediaBytes,
@@ -183,6 +234,7 @@ export class DownloaderService {
             });
           case "reddit":
             return downloadRedditMedia({
+              health: this.jerexdPool.health,
               url: params.url,
               jobDir,
               maxBytes: this.maxMediaBytes,
@@ -191,8 +243,8 @@ export class DownloaderService {
               proxySecret: this.env.redditProxySecret,
               logger: this.logger,
             });
-          case "yt":
-            return downloadYoutubeMedia({
+          case "yt": {
+            const youtube = await downloadYoutubeMedia({
               url: params.url,
               quality: params.quality ?? "720",
               jobDir,
@@ -201,8 +253,13 @@ export class DownloaderService {
               jerexdPool: this.jerexdPool,
               logger: this.logger,
             });
+            if (!youtube.alternative) return youtube;
+            offeredHeight = youtube.alternative.height;
+            return { files: [youtube.alternative.file], errors: [] };
+          }
           case "tiktok":
             return downloadTikTokMedia({
+              health: this.jerexdPool.health,
               url: params.url,
               quality: params.quality,
               jobDir,
@@ -218,6 +275,7 @@ export class DownloaderService {
           case "spotify":
           case "soundcloud":
             return downloadExtendedPlatformMedia({
+              health: this.jerexdPool.health,
               platform: params.platform,
               url: params.url,
               jobDir,
@@ -237,6 +295,13 @@ export class DownloaderService {
       const finalFiles = normalized.files;
       const finalErrors = [...result.errors, ...normalized.droppedReasons];
       const durationMs = Date.now() - startedAt;
+
+      if (offeredHeight && finalFiles[0]) {
+        return {
+          files: [], errors: [], cleanup,
+          youtubeAlternative: { file: finalFiles[0], height: offeredHeight },
+        };
+      }
 
       if (finalFiles.length > 0) {
         this.store.incrementDownloadStat(params.userId, params.platform);

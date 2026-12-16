@@ -143,7 +143,7 @@ _Seluruh rencana Slice 1 hingga Slice 5 beserta perluasan 11-Platform Downloader
 
 ### Prioritas berikutnya untuk Bot 2 di laptop
 
-Prioritas 1 sampai 3 sudah diterapkan serta diuji lokal. Prioritas 4 sampai 6 masih berupa usulan. Gold hanya dijalankan manual saat dibutuhkan. Tidak ada deploy, perubahan Bot 1, atau eksekusi Bot 3.
+Prioritas 1 sampai 4 sudah diterapkan serta diuji lokal. Prioritas 5 dan 6 masih berupa usulan. Gold hanya dijalankan manual saat dibutuhkan. Tidak ada deploy, perubahan Bot 1, atau eksekusi Bot 3.
 
 1. **Pisahkan draf dan pilihan per percakapan.** Penyimpanan di `soundsticker.ts` dan `yt.ts` kini memakai pasangan chat dan pengirim dengan identitas PN/LID yang konsisten. Pertahankan penggunaan bersama draf oleh `.ssound` dan `.sac` di chat yang sama. Uji satu orang di DM dan dua grup, serta dua orang dalam satu grup. Memilih, membatalkan, kedaluwarsa, dan memulihkan draf saat antrean penuh hanya boleh memengaruhi konteks asal.
 2. **Lindungi berkas aktif dari pembersihan.** `.health clean all` memakai batas usia nol dan penyapu kini mengecualikan draf aktif serta berkas unduhan, konversi, dan unggahan yang masih diperlukan. Uji di direktori sementara dengan pekerjaan aktif dan berkas terlantar. Pastikan berkas aktif tetap terbaca sampai selesai, lalu dibersihkan saat sukses, gagal, atau kedaluwarsa.
@@ -242,3 +242,19 @@ Seluruh fitur dirancang **100% tanpa eksekusi shell bebas (`exec`)** (murni perh
 
 - YouTube kini membedakan permintaan verifikasi anti-bot, login dan batas usia. Urutan unduhan memakai yt-dlp publik, klien publik alternatif bila relevan dengan dukungan Node dan FFmpeg, JereXD, lalu cookies jika tersedia. Hasil 1080p diperiksa dengan ffprobe. Jika hanya tersedia resolusi lebih rendah, bot memberi tahu pengguna.
 - Uji terpisah pada video contoh tanpa cookies, dengan pengiriman disimulasikan. Jalur utama menghasilkan H.264 1920×1080 dan AAC dalam 4,86 detik. Setelah penolakan pertama disimulasikan, jalur publik alternatif mengunduh 1080p asli dalam 6,70 detik. JereXD hanya memberikan 640×360 untuk permintaan 1080p. Permintaan 360p lewat API setelah dua kegagalan simulasi selesai dalam 4,63 detik. Sampel tunggal per skenario, tanpa pengujian VPS.
+
+### Downloader adaptif dan persetujuan kualitas YouTube
+
+- Pemantauan lokal per instans melewati rute yang timeout selama 30 detik dan rute HTTP 5xx selama 15 detik. HTTP 429 memakai Retry-After jika tersedia atau 60 detik. Status kunci JereXD terpisah dan kunci yang masih dibatasi tidak dicoba. Waktu lookup API dibatasi per rute, bersama untuk semua kunci pada rute itu. Tidak ada penyimpanan URL atau kunci di penghitung waktu.
+- Batas awal unduhan YouTube melalui yt-dlp adalah 8 detik untuk jalur pertama dan 12 detik untuk alternatif. Setelah progres byte pertama, batas total sebelumnya tetap berlaku. Transfer HTTP melalui streamHttpDownload dibatalkan setelah 10 detik tanpa data. Cookies tetap terakhir. Provider tunggal tanpa alternatif tetap dapat gagal.
+- Saat 1080p tidak didapat tetapi ada hasil lebih rendah dengan audio, tawarkan hasil terbaik yang terverifikasi. Tunggu `.yt 1` atau `.yt 0` dari pengirim di chat asal. File tersimpan sementara di disk hingga 10 menit dengan anggaran bersama 256 MiB. File dapat tergeser lebih awal jika batas tercapai. File aktif terlindungi dari `.health clean all` dan dibersihkan setelah dibatalkan, kedaluwarsa, diganti atau selesai dikirim. Perbaiki penyapuan file nonaktif yang waktu modifikasinya lebih presisi daripada jam JavaScript.
+- Perbandingan dengan 69a6791 di konfigurasi Bot 2 dengan SQLite sementara dan WhatsApp simulasi. Setiap baris berisi median / P95 dari `.health perf`. Uji .dl memakai empat tautan sintetis yang sama, respons FX lambat 4,6 detik atau HTTP 429 setelah 300 ms, lalu VX 80 ms. Semua fixture berhasil. Sampel kecil dan P95 adalah nilai maksimum dalam setiap baris.
+
+| Skenario | Sebelum | Sesudah |
+|---|---|---|
+| .dl lambat, 4 kali | 4,69 / 4,73 detik | 84 ms / 3,12 detik |
+| .dl HTTP 429, 4 kali | 384 / 385 ms | 84 / 383 ms |
+| .yt 1080 asli, 3 kali | 4,65 / 4,71 detik | 4,94 / 5,35 detik |
+
+- Manfaat terbesar terjadi pada percobaan berikutnya selama jeda. Jalur YouTube normal belum terbukti lebih cepat. Tautan pengguna memberikan H.264 1920×1080 dan AAC selama enam percobaan asli tanpa cookies. Penolakan jaringan pada screenshot tidak terulang secara alami di PC. Ketika kedua penolakan disimulasikan, API JereXD asli mengembalikan 640×360 dengan audio. Tidak ada video sebelum konfirmasi dan satu video diteruskan sesudah `.yt 1`. Laporan perf menghitung penawaran dan konfirmasi sebagai dua eksekusi. Tidak ada pesan nyata, deploy, atau akses Bot 3.
+- Verifikasi lokal mencakup 130 tes Vitest, typecheck, build, audit rahasia, dan uji batas awal yt-dlp memakai proses sintetis yang macet atau aktif.

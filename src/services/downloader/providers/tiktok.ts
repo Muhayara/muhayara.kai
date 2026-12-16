@@ -1,3 +1,4 @@
+import { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
@@ -9,14 +10,13 @@ import {
   assertSafePublicUrl,
   DEFAULT_HTTP_HEADERS,
   FileTooLargeError,
-  readProviderJson,
   streamHttpDownload,
 } from "../url-guard.js";
 import { listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
 
 const TIKWM_API_URL = "https://www.tikwm.com/api/";
 const MAX_SLIDESHOW_IMAGES = 15;
-const TIKWM_API_TIMEOUT_MS = 4_500;
+const TIKWM_API_TIMEOUT_MS = 3_500;
 const JEREXD_API_BUDGET_MS = 7_000;
 const CDN_TIMEOUT_MS = 15_000;
 const CDN_BATCH_BUDGET_MS = 35_000;
@@ -118,11 +118,12 @@ export function extractTikWmMediaItems(
   return { title, items: [], truncatedCount: 0 };
 }
 
-async function fetchTikWmMedia(url: string, mode: "auto" | "audio"): Promise<ReturnType<typeof extractTikWmMediaItems>> {
+async function fetchTikWmMedia(health: ProviderHealth, url: string, mode: "auto" | "audio"): Promise<ReturnType<typeof extractTikWmMediaItems>> {
+  health.check("tikwm");
   await assertSafePublicUrl(TIKWM_API_URL);
   const body = new URLSearchParams({ url, hd: "1" });
 
-  const resp = await fetch(TIKWM_API_URL, {
+  const json = await health.json("tikwm", TIKWM_API_TIMEOUT_MS, signal => fetch(TIKWM_API_URL, {
     method: "POST",
     headers: {
       ...DEFAULT_HTTP_HEADERS,
@@ -131,11 +132,9 @@ async function fetchTikWmMedia(url: string, mode: "auto" | "audio"): Promise<Ret
     },
     body: body.toString(),
     redirect: "manual",
-    signal: AbortSignal.timeout(TIKWM_API_TIMEOUT_MS),
-  });
-
-  if (!resp.ok) throw new Error(`TikWM HTTP ${resp.status}`);
-  return extractTikWmMediaItems(await readProviderJson(resp), mode);
+    signal,
+  }));
+  return extractTikWmMediaItems(json, mode);
 }
 
 async function downloadTikWmMedia(params: {
@@ -326,6 +325,7 @@ async function downloadCompatibleTikTokVideo(params: {
 }
 
 export async function downloadTikTokMedia(params: {
+  readonly health?: ProviderHealth;
   readonly url: string;
   readonly quality?: string;
   readonly jobDir: string;
@@ -362,7 +362,7 @@ export async function downloadTikTokMedia(params: {
   }
 
   try {
-    const media = await fetchTikWmMedia(params.url, mode);
+    const media = await fetchTikWmMedia(params.health ?? new ProviderHealth(), params.url, mode);
     if (media.durationSeconds !== undefined && media.durationSeconds >= LONG_VIDEO_SECONDS) {
       triedCompatibleVideo = true;
       const compatible = await downloadCompatibleTikTokVideo({

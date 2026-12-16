@@ -31,7 +31,7 @@ export interface SpawnResult {
   readonly timedOut: boolean;
 }
 
-export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000): Promise<SpawnResult> {
+export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000, startMs?: number): Promise<SpawnResult> {
   if (!hasSystemBinary("yt-dlp")) {
     return Promise.reject(
       new Error(
@@ -41,7 +41,12 @@ export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000): 
   }
 
   return new Promise((resolve, reject) => {
-    const child = spawn("yt-dlp", ["--no-exec", "--no-warnings", "--no-color", ...args], {
+    // Stop a stalled lookup early, but keep the original limit for an active transfer/merge.
+    const progress = startMs ? [
+      "--progress", "--newline", "--progress-template", "download:WA_BYTES=%(progress.downloaded_bytes)s",
+      "--retries", "1", "--extractor-retries", "1",
+    ] : [];
+    const child = spawn("yt-dlp", ["--no-exec", "--no-warnings", "--no-color", ...progress, ...args], {
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -50,24 +55,39 @@ export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000): 
     let timedOut = false;
     let forceKill: NodeJS.Timeout | undefined;
 
-    const timer = setTimeout(() => {
+    const stop = () => {
+      if (timedOut) return;
       timedOut = true;
       child.kill("SIGTERM");
       forceKill = setTimeout(() => {
         child.kill("SIGKILL");
       }, 3_000).unref();
-    }, timeoutMs);
+    };
+    const timer = setTimeout(stop, timeoutMs);
+    let startup = startMs ? setTimeout(stop, startMs) : undefined;
+    let tail = "";
+    const observe = (chunk: string) => {
+      if (!startup) return;
+      tail += chunk;
+      if (/WA_BYTES=[1-9]/.test(tail)) {
+        clearTimeout(startup);
+        startup = undefined;
+      }
+      tail = tail.slice(-20);
+    };
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
 
     child.stdout.on("data", (chunk: string) => {
+      observe(chunk);
       if (stdout.length < 5 * 1024 * 1024) {
         stdout += chunk;
       }
     });
 
     child.stderr.on("data", (chunk: string) => {
+      observe(chunk);
       if (stderr.length < 128 * 1024) {
         stderr += chunk;
       }
@@ -75,12 +95,14 @@ export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000): 
 
     child.on("error", (err) => {
       clearTimeout(timer);
+      clearTimeout(startup);
       clearTimeout(forceKill);
       reject(err);
     });
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(startup);
       clearTimeout(forceKill);
       resolve({ code, stdout, stderr, timedOut });
     });

@@ -4,7 +4,7 @@ import { draftKey } from "../../core/draft-key.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { normalizeYoutubeQualityArg } from "../../services/downloader/providers/youtube.js";
-import { extractTargetUrls, runAndDeliverDownload } from "./shared.js";
+import { extractTargetUrls, runAndDeliverDownload, sendSingleDownloadedFile } from "./shared.js";
 
 function formatClock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -68,6 +68,18 @@ export function createYtCommand(
           return;
         }
 
+        const saved = downloader.takeYoutubeVideo(key);
+        if (saved) {
+          try {
+            await sendSingleDownloadedFile(ctx, saved.file);
+            downloader.recordYoutubeDelivery(ctx.senderId);
+            await ctx.react("✅").catch(() => {});
+          } finally {
+            saved.cleanup();
+          }
+          return;
+        }
+
         if (downloader.isQueueFull) {
           markCommandFailure();
           await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
@@ -80,6 +92,7 @@ export function createYtCommand(
           platform: "yt",
           url: pending.url,
           quality: chosen.key,
+          youtubePrefix: defaultPrefix,
         });
         return;
       }
@@ -102,13 +115,15 @@ export function createYtCommand(
 
       if (directQuality) {
         for (const url of urls) {
-          await runAndDeliverDownload({
+          const accepted = await runAndDeliverDownload({
             ctx,
             downloader,
             platform: "yt",
             url,
             quality: directQuality,
+            youtubePrefix: defaultPrefix,
           });
+          if (accepted === false) break;
         }
         return;
       }

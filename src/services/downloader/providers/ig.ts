@@ -1,3 +1,4 @@
+import { ProviderHealth } from "../provider-health.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -586,22 +587,21 @@ async function downloadWithIgCdnFallback(params: {
 }
 
 async function fetchRapidApiJson(
+  health: ProviderHealth,
   endpointUrl: string,
   host: string,
   rapidApiKey: string,
   timeoutMs: number = 12_000,
 ): Promise<unknown> {
-  const resp = await fetch(endpointUrl, {
+  return health.json(host, Math.min(timeoutMs, 4500), signal => fetch(endpointUrl, {
     headers: {
       ...DEFAULT_HTTP_HEADERS,
       "x-rapidapi-key": rapidApiKey,
       "x-rapidapi-host": host,
     },
     redirect: "error",
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!resp.ok) return null;
-  return readProviderJson(resp);
+    signal,
+  }));
 }
 
 async function attachMusicToDownloadedImages(params: {
@@ -689,6 +689,7 @@ async function attachMusicToDownloadedImages(params: {
 }
 
 export async function downloadInstagramMedia(params: {
+  readonly health?: ProviderHealth;
   readonly url: string;
   readonly jobDir: string;
   readonly maxBytes: number;
@@ -801,6 +802,7 @@ export async function downloadInstagramMedia(params: {
         run: async () => {
           const timeoutMs = files.length > 0 ? AUDIO_ENRICH_TIMEOUT_MS : 12_000;
           const json = await fetchRapidApiJson(
+            params.health ?? new ProviderHealth(),
             `https://${RAPIDAPI_HOST_PRIMARY}/post?url=${encoded}`,
             RAPIDAPI_HOST_PRIMARY,
             params.rapidApiKey,
@@ -824,6 +826,7 @@ export async function downloadInstagramMedia(params: {
         audioEnrich: false,
         run: async () => {
           const json = await fetchRapidApiJson(
+            params.health ?? new ProviderHealth(),
             `https://${RAPIDAPI_HOST_FALLBACK}/convert?url=${encoded}`,
             RAPIDAPI_HOST_FALLBACK,
             params.rapidApiKey,
@@ -845,6 +848,7 @@ export async function downloadInstagramMedia(params: {
         audioEnrich: false,
         run: async () => {
           const json = await fetchRapidApiJson(
+            params.health ?? new ProviderHealth(),
             `https://${RAPIDAPI_HOST_TERTIARY}/instagram/?url=${encoded}`,
             RAPIDAPI_HOST_TERTIARY,
             params.rapidApiKey,

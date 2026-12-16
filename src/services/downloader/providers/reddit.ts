@@ -1,3 +1,4 @@
+import { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
@@ -7,7 +8,6 @@ import {
   DEFAULT_HTTP_HEADERS,
   FileTooLargeError,
   hostnameMatches,
-  readProviderJson,
   safeFetchFollowingRedirects,
   streamHttpDownload,
 } from "../url-guard.js";
@@ -134,6 +134,7 @@ function loadRedditCookieHeader(cookiesDir: string): string | null {
 }
 
 async function fetchRedditListingJson(params: {
+  readonly health: ProviderHealth;
   readonly cleanUrl: string;
   readonly cookieHeader?: string;
   readonly proxyUrl: string;
@@ -145,26 +146,18 @@ async function fetchRedditListingJson(params: {
     : { "User-Agent": "linux:muhayara.kai.wabot:v1.0", Accept: "application/json" };
 
   try {
-    const { response: page, finalUrl } = await safeFetchFollowingRedirects(params.cleanUrl, {
-      headers,
-      timeoutMs: 15_000,
-      allowedRedirectDomains: REDDIT_HOSTS,
-    });
-    await page.body?.cancel().catch(() => {});
-    const resolvedClean = finalUrl.split("?")[0]?.replace(/\/+$/, "") ?? finalUrl;
-    const targetBase = cookieHeader
-      ? resolvedClean
-      : resolvedClean.replace(/^https?:\/\/[^/]+/i, "https://old.reddit.com");
-    const jsonUrl = `${targetBase}/.json?raw_json=1`;
-
-    const { response } = await safeFetchFollowingRedirects(jsonUrl, {
-      headers,
-      timeoutMs: 15_000,
-      allowedRedirectDomains: REDDIT_HOSTS,
-    });
-    if (response.ok) {
-      return await readProviderJson(response, 4 * 1024 * 1024);
-    }
+    const route = cookieHeader ? "reddit-auth" : "reddit";
+    return await params.health.json(route, 5000, async signal => {
+      const options = { headers, signal, allowedRedirectDomains: REDDIT_HOSTS };
+      const { response: page, finalUrl } = await safeFetchFollowingRedirects(params.cleanUrl, options);
+      params.health.checkResponse(route, page);
+      await page.body?.cancel().catch(() => {});
+      const resolvedClean = finalUrl.split("?")[0]?.replace(/\/+$/, "") ?? finalUrl;
+      const targetBase = cookieHeader
+        ? resolvedClean
+        : resolvedClean.replace(/^https?:\/\/[^/]+/i, "https://old.reddit.com");
+      return (await safeFetchFollowingRedirects(`${targetBase}/.json?raw_json=1`, options)).response;
+    }, 4 * 1024 * 1024);
   } catch {
     // Try next strategy
   }
@@ -181,14 +174,11 @@ async function fetchRedditListingJson(params: {
       if (proxyTarget.protocol !== "https:") return null;
       proxyTarget.searchParams.set("url", params.cleanUrl);
       await assertSafePublicUrl(proxyTarget.toString());
-      const resp = await fetch(proxyTarget.toString(), {
+      return await params.health.json("reddit-proxy", 5000, signal => fetch(proxyTarget.toString(), {
         headers: params.proxySecret ? { "X-Proxy-Secret": params.proxySecret } : {},
         redirect: "error",
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (resp.ok) {
-        return await readProviderJson(resp, 4 * 1024 * 1024);
-      }
+        signal,
+      }), 4 * 1024 * 1024);
     } catch {
       // Ignore proxy failure
     }
@@ -210,6 +200,7 @@ function hasMp4MagicBytes(filePath: string): boolean {
 }
 
 export async function downloadRedditMedia(params: {
+  readonly health?: ProviderHealth;
   readonly url: string;
   readonly jobDir: string;
   readonly maxBytes: number;
@@ -331,7 +322,7 @@ export async function downloadRedditMedia(params: {
     return null;
   }
 
-  const lookup = { cleanUrl, proxyUrl: params.proxyUrl, proxySecret: params.proxySecret };
+  const lookup = { health: params.health ?? new ProviderHealth(), cleanUrl, proxyUrl: params.proxyUrl, proxySecret: params.proxySecret };
   const publicResult = await downloadListing(await fetchRedditListingJson(lookup));
   if (publicResult) return publicResult;
 

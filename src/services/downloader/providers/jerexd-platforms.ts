@@ -1,3 +1,4 @@
+import { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
@@ -34,6 +35,9 @@ async function downloadGenericCandidateBatch(params: {
         ...DEFAULT_HTTP_HEADERS,
         ...(params.referer ? { Referer: params.referer } : {}),
       },
+    }).catch((err: unknown) => {
+      if (err instanceof FileTooLargeError) throw err;
+      return false;
     });
     if (ok && fs.existsSync(dest)) {
       const sizeBytes = fs.statSync(dest).size;
@@ -58,6 +62,7 @@ async function fallbackYtDlpGeneric(params: {
   readonly jobDir: string;
   readonly maxBytes: number;
   readonly audioOnly?: boolean;
+  readonly startMs?: number;
 }): Promise<DownloadedMediaFile[]> {
   if (!hasSystemBinary("yt-dlp")) return [];
 
@@ -89,11 +94,12 @@ async function fallbackYtDlpGeneric(params: {
 
   args.push("--", params.target);
 
-  const res = await runYtDlp(args, 95_000);
+  const res = await runYtDlp(args, 95_000, params.startMs);
   if (res.timedOut) {
     throw new Error("Unduhan melebihi batas waktu (timeout).");
   }
 
+  if (res.code !== 0 && /\b429\b|too many requests/i.test(res.stderr)) throw new Error("HTTP 429");
   const diskFiles = listDownloadedFiles(params.jobDir);
   const results: DownloadedMediaFile[] = [];
 
@@ -122,6 +128,7 @@ async function fallbackYtDlpGeneric(params: {
 }
 
 export async function downloadExtendedPlatformMedia(params: {
+  readonly health?: ProviderHealth;
   readonly platform: "fb" | "threads" | "pin" | "capcut" | "spotify" | "soundcloud";
   readonly url: string;
   readonly jobDir: string;
@@ -132,6 +139,7 @@ export async function downloadExtendedPlatformMedia(params: {
   const { platform, url, jobDir, maxBytes, jerexdPool, logger } = params;
   const ytDlpFirst = platform === "capcut" || platform === "fb";
   const downloadWithYtDlp = () => fallbackYtDlpGeneric({
+    startMs: ytDlpFirst && jerexdPool?.hasKeys ? 8000 : undefined,
     prefix: platform,
     target: url,
     jobDir,
@@ -140,9 +148,12 @@ export async function downloadExtendedPlatformMedia(params: {
   });
 
   try {
-    if (ytDlpFirst) {
+    if (ytDlpFirst && !(jerexdPool?.hasKeys && params.health?.remaining(platform))) {
       const files = await downloadWithYtDlp().catch((err: unknown) => {
         if (err instanceof FileTooLargeError) throw err;
+        if (err instanceof Error && /429|timeout/.test(err.message)) {
+          params.health?.pause(platform, err.message.includes("429") ? 60_000 : 30_000);
+        }
         logger?.debug({ platform }, "yt-dlp gagal, mencoba JereXD");
         return [];
       });

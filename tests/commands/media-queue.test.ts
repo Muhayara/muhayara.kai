@@ -361,6 +361,46 @@ describe("Chat isolation and temp cleanup", () => {
     }
   });
 
+  it("offers a verified lower resolution in its original chat and delivers only on confirmation", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-offer-"));
+    const store = new BotDatabase(":memory:");
+    try {
+      const service = new DownloaderService(parseEnv({ OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "bot.db") }), store, pino({ level: "silent" }));
+      const yt = createYtCommand(service);
+      const ctx = chat(a);
+      const source = path.join(root, "fixture.mp4");
+      const url = "https://youtu.be/abcdef12345";
+      const download = vi.spyOn(service, "download").mockImplementation(async () => {
+        fs.writeFileSync(source, "video");
+        return {
+          youtubeAlternative: { height: 360, file: { kind: "video", filePath: source } },
+          files: [], errors: [], async cleanup() { fs.rmSync(source, { force: true }); },
+        };
+      });
+      await yt.run(ctx, ["1080", url], "1080 " + url);
+      expect(ctx.sendMedia).not.toHaveBeenCalled();
+      expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("360p"));
+      const saved = service.getPendingYoutubeChoice(draftKey(ctx))?.saved?.file.filePath;
+      expect(saved).toBeTruthy();
+      const outsider = chat(b);
+      await yt.run(outsider, ["1"], "1");
+      expect(outsider.sendMedia).not.toHaveBeenCalled();
+      expect(cleanStaleTempFiles(path.join(root, "tmp"), 0).deletedFiles).toBe(0);
+      expect(fs.existsSync(saved!)).toBe(true);
+      await Promise.all([yt.run(ctx, ["1"], "1"), yt.run(ctx, ["1"], "1")]);
+      expect(ctx.sendMedia).toHaveBeenCalledTimes(1);
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(saved!)).toBe(false);
+      await yt.run(ctx, ["1080", url], "1080 " + url);
+      await yt.run(ctx, ["0"], "0");
+      expect(fs.readdirSync(path.join(root, "tmp"))).toEqual([]);
+      expect(ctx.sendMedia).toHaveBeenCalledTimes(1);
+    } finally {
+      store.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("expires a draft without removing another chat's file", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-expire-"));
     const drafts = createSoundStickerDraftStore();

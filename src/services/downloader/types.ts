@@ -38,6 +38,7 @@ export interface DownloadOutcome {
   readonly files: readonly DownloadedMediaFile[];
   readonly errors: readonly string[];
   readonly queueFull?: boolean;
+  readonly youtubeAlternative?: { readonly file: DownloadedMediaFile; readonly height: number };
   cleanup(): Promise<void>;
 }
 

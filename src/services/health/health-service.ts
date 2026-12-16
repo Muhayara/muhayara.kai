@@ -321,7 +321,8 @@ export function cleanStaleTempFiles(
       } else {
         try {
           const st = fs.statSync(fullPath);
-          if (nowMs - st.mtimeMs >= maxAgeMs) {
+          // A fresh mtime may have sub-millisecond precision beyond Date.now().
+          if (maxAgeMs === 0 || nowMs - st.mtimeMs >= maxAgeMs) {
             fs.rmSync(fullPath, { force: true });
             deletedFiles += 1;
             freedBytes += st.size;

@@ -261,10 +261,20 @@ type DownloadRequest = {
 };
 
 export function streamHttpDownload(params: DownloadRequest): Promise<boolean> {
-  return measure("transfer", () => downloadToDisk(params));
+  return measure("transfer", async () => {
+    // Limit inactivity, not total time spent receiving a large file.
+    const idle = new AbortController();
+    const timer = setTimeout(() => idle.abort(new DOMException("Transfer terhenti", "TimeoutError")), 10_000);
+    const signal = params.signal ? AbortSignal.any([params.signal, idle.signal]) : idle.signal;
+    try {
+      return await downloadToDisk({ ...params, signal }, () => timer.refresh());
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 }
 
-async function downloadToDisk(params: DownloadRequest): Promise<boolean> {
+async function downloadToDisk(params: DownloadRequest, onProgress: () => void): Promise<boolean> {
   fs.mkdirSync(path.dirname(params.destPath), { recursive: true });
   const { response } = await safeFetchFollowingRedirects(params.url, {
     headers: params.headers ?? DEFAULT_HTTP_HEADERS,
@@ -307,6 +317,7 @@ async function downloadToDisk(params: DownloadRequest): Promise<boolean> {
         const { done, value } = await reader.read();
         if (done) return;
 
+        if (value.byteLength) onProgress();
         written += value.byteLength;
         if (written > params.maxBytes) {
           throw new FileTooLargeError(`> ${Math.floor(params.maxBytes / (1024 * 1024))} MB`);

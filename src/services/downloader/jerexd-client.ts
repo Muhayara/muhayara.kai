@@ -1,10 +1,10 @@
+import { ProviderHealth, retryDelay } from "./provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
 import { DEFAULT_HTTP_HEADERS, readProviderJson, streamHttpDownload } from "./url-guard.js";
 
 const JEREXD_BASE_URL = "https://api.jerexd.my.id";
-const RATE_LIMIT_COOLDOWN_MS = 60_000; // 1 menit saat kena HTTP 429
 const AUTH_QUOTA_COOLDOWN_MS = 10 * 60_000; // 10 menit saat HTTP 401/403 (limit akun habis)
 
 export interface JereXdIgItem {
@@ -204,6 +204,7 @@ function extractImageUrlFromJsonPayload(payload: unknown): string | null {
 }
 
 export class JereXdKeyPool {
+  readonly health = new ProviderHealth();
   private readonly keys: readonly string[];
   private readonly cooldownUntilMs = new Map<number, number>();
   private nextCursor = 0;
@@ -224,6 +225,12 @@ export class JereXdKeyPool {
     return this.keys.length > 0;
   }
 
+  private rateLimited(idx: number, res: Response): void {
+    const until = Date.now() + retryDelay(res.headers.get("retry-after"));
+    this.cooldownUntilMs.set(idx, Math.max(this.cooldownUntilMs.get(idx) ?? 0, until));
+    void res.body?.cancel().catch(() => {});
+  }
+
   private getOrderedCandidateIndices(nowMs: number = Date.now()): number[] {
     const n = this.keys.length;
     if (n === 0) return [];
@@ -232,25 +239,14 @@ export class JereXdKeyPool {
     this.nextCursor = (start + 1) % n;
 
     const active: number[] = [];
-    const cooling: number[] = [];
 
     for (let offset = 0; offset < n; offset++) {
       const idx = (start + offset) % n;
       const until = this.cooldownUntilMs.get(idx) ?? 0;
       if (nowMs >= until) {
         active.push(idx);
-      } else {
-        cooling.push(idx);
       }
     }
-
-    if (active.length === 0 && cooling.length > 0) {
-      cooling.sort(
-        (a, b) => (this.cooldownUntilMs.get(a) ?? 0) - (this.cooldownUntilMs.get(b) ?? 0),
-      );
-      return [cooling[0]!];
-    }
-
     return active;
   }
 
@@ -274,24 +270,36 @@ export class JereXdKeyPool {
   }): Promise<{ readonly json: unknown; readonly meta: JereXdResponseMeta }> {
     const candidates = this.getOrderedCandidateIndices();
     if (candidates.length === 0) {
+      if (this.hasKeys) throw new Error("Semua akun JereXD sedang dalam masa tunggu.");
       throw new Error("Tidak ada API Key JereXD yang terkonfigurasi.");
     }
 
     const method = params.method ?? "GET";
-    const timeoutMs = params.timeoutMs ?? 22_000;
+    // One budget for the whole route, including key failover and reading JSON.
+    const maxMs = /\/(?:ytmp4|play|spotify)$/.test(params.path) ? 10_000 : 5_000;
+    return this.health.lookup(params.path, Math.min(params.timeoutMs ?? maxMs, maxMs), async timeout => {
+      const signal = params.signal ? AbortSignal.any([timeout, params.signal]) : timeout;
+      return this.requestCandidates(params.path, method, params.query, params.body, candidates, signal);
+    });
+  }
+
+  private async requestCandidates(
+    route: string, method: "GET" | "POST", query: Readonly<Record<string, string>> | undefined,
+    body: Readonly<Record<string, unknown>> | undefined, candidates: number[], signal: AbortSignal,
+  ): Promise<{ readonly json: unknown; readonly meta: JereXdResponseMeta }> {
     let lastError: Error | null = null;
 
     for (const idx of candidates) {
-      params.signal?.throwIfAborted();
+      signal.throwIfAborted();
+      if ((this.cooldownUntilMs.get(idx) ?? 0) > Date.now()) continue;
       const apiKey = this.keys[idx]!;
       const qs = new URLSearchParams({
-        ...(params.query ?? {}),
+        ...(query ?? {}),
         apikey: apiKey,
       });
-      const fullUrl = `${this.baseUrl}${params.path}?${qs.toString()}`;
+      const fullUrl = `${this.baseUrl}${route}?${qs.toString()}`;
 
       try {
-        const timeout = AbortSignal.timeout(timeoutMs);
         const res = await fetch(fullUrl, {
           method,
           headers: {
@@ -299,17 +307,17 @@ export class JereXdKeyPool {
             Accept: "application/json",
             ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
           },
-          ...(method === "POST" && params.body ? { body: JSON.stringify(params.body) } : {}),
+          ...(method === "POST" && body ? { body: JSON.stringify(body) } : {}),
           redirect: "error",
-          signal: params.signal ? AbortSignal.any([timeout, params.signal]) : timeout,
+          signal,
         });
 
         const meta = this.parseRateLimitHeaders(res, idx);
 
         if (res.status === 429) {
-          this.cooldownUntilMs.set(idx, Date.now() + RATE_LIMIT_COOLDOWN_MS);
+          this.rateLimited(idx, res);
           this.logger?.warn(
-            { keySlot: idx + 1, path: params.path },
+            { keySlot: idx + 1, path: route },
             "JereXD API Key terkena rate-limit (429), beralih otomatis ke akun berikutnya...",
           );
           lastError = new Error(`JereXD HTTP 429 pada key #${idx + 1}`);
@@ -317,35 +325,42 @@ export class JereXdKeyPool {
         }
 
         if (res.status === 401 || res.status === 403) {
+          void res.body?.cancel().catch(() => {});
           this.cooldownUntilMs.set(idx, Date.now() + AUTH_QUOTA_COOLDOWN_MS);
           this.logger?.warn(
-            { keySlot: idx + 1, status: res.status, path: params.path },
+            { keySlot: idx + 1, status: res.status, path: route },
             "JereXD API Key ditolak / kuota habis (401/403), failover ke akun berikutnya...",
           );
           lastError = new Error(`JereXD HTTP ${res.status} pada key #${idx + 1}`);
           continue;
         }
 
+        this.health.checkResponse(route, res);
         if (!res.ok) {
-          lastError = new Error(`JereXD HTTP ${res.status} pada ${params.path}`);
-          if (res.status === 502 || res.status === 503 || res.status === 504) {
-            continue;
-          }
+          lastError = new Error(`JereXD HTTP ${res.status} pada ${route}`);
+          void res.body?.cancel().catch(() => {});
           break;
         }
 
         const json = await readProviderJson(res);
+        const status = asRecord(json)?.statusCode;
+        if (status === 429 || status === "429") {
+          this.rateLimited(idx, res);
+          lastError = new Error("JereXD HTTP 429");
+          continue;
+        }
         return { json, meta };
       } catch (err) {
+        if (this.health.remaining(route) || signal.aborted || (err instanceof Error && err.name === "TimeoutError")) throw err;
         lastError = err instanceof Error ? err : new Error(String(err));
         this.logger?.debug(
-          { keySlot: idx + 1, path: params.path, err: lastError.message },
+          { keySlot: idx + 1, path: route, type: lastError.name },
           "Request JereXD gagal, mencoba key cadangan bila tersedia...",
         );
       }
     }
 
-    throw lastError ?? new Error(`Gagal menghubungi JereXD pada ${params.path}`);
+    throw lastError ?? new Error(`Gagal menghubungi JereXD pada ${route}`);
   }
 
   /**
@@ -362,6 +377,7 @@ export class JereXdKeyPool {
   }): Promise<{ readonly filePath: string; readonly meta: JereXdResponseMeta }> {
     const candidates = this.getOrderedCandidateIndices();
     if (candidates.length === 0) {
+      if (this.hasKeys) throw new Error("Semua akun JereXD sedang dalam masa tunggu.");
       throw new Error("API Key JereXD belum diisi di `.env` (tambahkan `jere_xd1` / `JEREXD_API_KEYS`).");
     }
 
@@ -399,11 +415,12 @@ export class JereXdKeyPool {
         const meta = this.parseRateLimitHeaders(res, idx);
 
         if (res.status === 429) {
-          this.cooldownUntilMs.set(idx, Date.now() + RATE_LIMIT_COOLDOWN_MS);
+          this.rateLimited(idx, res);
           lastError = new Error(`JereXD HTTP 429 pada key #${idx + 1}`);
           continue;
         }
         if (res.status === 401 || res.status === 403) {
+          void res.body?.cancel().catch(() => {});
           this.cooldownUntilMs.set(idx, Date.now() + AUTH_QUOTA_COOLDOWN_MS);
           lastError = new Error(`JereXD HTTP ${res.status} pada key #${idx + 1}`);
           continue;

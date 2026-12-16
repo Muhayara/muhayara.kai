@@ -1,3 +1,4 @@
+import type { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
@@ -82,6 +83,7 @@ export function friendlyYoutubeError(stderrOrMsg: string): string {
   if (botCheck(lower)) return "YouTube meminta verifikasi anti-bot dari jaringan bot. Coba lagi nanti.";
   if (/age-restricted|confirm your age|age verification/.test(lower)) return "YouTube meminta verifikasi usia untuk video ini.";
   if (lower.includes("private video")) return "Video YouTube ini bersifat privat.";
+  if (lower.includes("timeout")) return "Penyedia YouTube belum merespons. Coba lagi sebentar lagi.";
   if (lower.includes("429")) return "YouTube membatasi permintaan (HTTP 429). Coba lagi nanti.";
   if (lower.includes("403")) return "YouTube menolak permintaan (HTTP 403). Coba lagi beberapa saat.";
   if (lower.includes("sign in")) return "YouTube meminta login untuk mengakses video ini.";
@@ -100,7 +102,17 @@ function getCookieArgs(cookiesDir: string): string[] {
   return fs.existsSync(cookiePath) ? ["--cookies", cookiePath] : [];
 }
 
+function clientRoute(cookies: readonly string[], fallback: boolean): string {
+  return cookies.length ? "yt-auth" : fallback ? "yt-alt" : "yt-public";
+}
+
+function pauseFailedRoute(health: ProviderHealth | undefined, route: string, error: string, timedOut: boolean) {
+  if (/\b429\b|too many requests/i.test(error)) health?.pause("yt-rate", 60_000);
+  else if (timedOut || botCheck(error)) health?.pause(route);
+}
+
 export async function analyzeYoutubeVideo(params: {
+  readonly health?: ProviderHealth;
   readonly url: string;
   readonly cookiesDir: string;
 }): Promise<YoutubeVideoInfo> {
@@ -112,20 +124,24 @@ export async function analyzeYoutubeVideo(params: {
 
   for (const phaseCookies of cookieArgs.length ? [[], cookieArgs] : [[]]) {
     for (const useFallback of phaseCookies.length ? [false] : [false, true]) {
+      const route = clientRoute(phaseCookies, useFallback);
+      if (params.health?.remaining("yt-rate")) { lastErr = "429"; break; }
+      if (params.health?.remaining(route)) { lastErr ||= "timeout"; continue; }
       const args = ["--ignore-config", "--no-playlist", "--dump-single-json", "--skip-download", ...phaseCookies];
       if (useFallback) {
         args.push(...publicClientArgs());
       }
       args.push("--", url);
 
-      const res = await runYtDlp(args, 45_000);
+      const res = await runYtDlp(args, 9000);
       if (res.code === 0 && res.stdout.trim().startsWith("{")) {
         rawJson = res.stdout;
         break;
       }
-      lastErr = res.stderr || "extract failed";
+      lastErr = res.timedOut ? "timeout" : res.stderr || "extract failed";
+      pauseFailedRoute(params.health, route, lastErr, res.timedOut);
       blocked ||= botCheck(lastErr);
-      if (!useFallback && retryPublicClient(lastErr)) {
+      if (!useFallback && (res.timedOut || retryPublicClient(lastErr))) {
         continue;
       }
       break;
@@ -220,12 +236,15 @@ export async function downloadYoutubeMedia(params: {
 }): Promise<{
   files: DownloadedMediaFile[];
   errors: string[];
+  alternative?: { file: DownloadedMediaFile; height: number };
 }> {
   const url = videoUrl(params.url);
   const cookieArgs = getCookieArgs(params.cookiesDir);
   const hasFfmpeg = hasSystemBinary("ffmpeg");
   const isAudio = params.quality === "audio";
   let lastErr = "";
+  const health = params.jerexdPool?.health;
+  const reserve = path.join(params.jobDir, "lower.mp4");
   let bestLower = 0;
   let blocked = false;
 
@@ -236,7 +255,10 @@ export async function downloadYoutubeMedia(params: {
     if (Number(probe?.format?.duration) > MAX_DURATION_SEC) return false;
     const actual = Math.min(video.width, video.height);
     if (params.quality === "1080" && actual < 1080) {
-      bestLower = Math.max(bestLower, actual);
+      if (actual > bestLower && probe?.streams?.some(s => s.codec_type === "audio")) {
+        fs.renameSync(file, reserve);
+        bestLower = actual;
+      }
       return false;
     }
     return true;
@@ -244,8 +266,12 @@ export async function downloadYoutubeMedia(params: {
 
   async function tryYtDlp(phaseCookies: readonly string[]): Promise<{ files: DownloadedMediaFile[]; errors: string[] } | null> {
     for (const useFallback of phaseCookies.length ? [false] : [false, true]) {
+      const route = clientRoute(phaseCookies, useFallback);
+      if (health?.remaining("yt-rate")) { lastErr = "429"; break; }
+      if (health?.remaining(route)) { lastErr ||= "timeout"; continue; }
       // Bersihkan sisa percobaan sebelumnya di jobDir
       for (const existing of fs.readdirSync(params.jobDir)) {
+        if (existing === "lower.mp4") continue;
         fs.rmSync(path.join(params.jobDir, existing), { recursive: true, force: true });
       }
 
@@ -294,9 +320,9 @@ export async function downloadYoutubeMedia(params: {
       args.push("--", url);
 
       try {
-        const res = await runYtDlp(args, 360_000);
-        const files = listDownloadedFiles(params.jobDir);
-        if (res.code === 0 && files.length > 0) {
+        const res = await runYtDlp(args, 360_000, useFallback ? 12_000 : 8000);
+        const files = listDownloadedFiles(params.jobDir).filter(file => file !== reserve);
+        if (!res.timedOut && res.code === 0 && files.length > 0) {
           // Ambil file hasil utama (terbesar jika ada file pendamping)
           const sortedBySize = [...files].sort(
             (a, b) => fs.statSync(b).size - fs.statSync(a).size,
@@ -336,9 +362,13 @@ export async function downloadYoutubeMedia(params: {
           };
         }
 
-        lastErr = res.stderr || "yt-dlp gagal";
+        lastErr = res.timedOut ? "timeout" : res.stderr || "yt-dlp gagal";
+        pauseFailedRoute(health, route, lastErr, res.timedOut);
         blocked ||= botCheck(lastErr);
-        if (!useFallback && retryPublicClient(lastErr)) {
+        params.logger?.debug({
+          route, timedOut: res.timedOut, botCheck: botCheck(lastErr), rateLimited: !!health?.remaining("yt-rate"),
+        }, "Jalur YouTube gagal");
+        if (!useFallback && (res.timedOut || retryPublicClient(lastErr))) {
           continue;
         }
         break;
@@ -383,7 +413,11 @@ export async function downloadYoutubeMedia(params: {
           }
         }
       } else {
-        const mp4Res = await params.jerexdPool.fetchYoutubeMp4(url, params.quality);
+        let mp4Res = await params.jerexdPool.fetchYoutubeMp4(url, params.quality);
+        // Some providers return an empty list for unsupported HD requests.
+        if (!mp4Res.items.length && params.quality === "1080" && !bestLower) {
+          mp4Res = await params.jerexdPool.fetchYoutubeMp4(url, "360");
+        }
         if (mp4Res.items[0]) {
           const dest = path.join(params.jobDir, "yt_jerexd.mp4");
           const ok = await streamHttpDownload({
@@ -418,6 +452,12 @@ export async function downloadYoutubeMedia(params: {
 
   return {
     files: [],
+    ...(bestLower ? {
+      alternative: {
+        height: bestLower,
+        file: { filePath: reserve, kind: "video" as const, fileName: `youtube_${bestLower}p.mp4` },
+      },
+    } : {}),
     errors: [bestLower
       ? `1080p belum tersedia dari sumber yang berhasil diakses. Resolusi tertinggi yang diterima ${bestLower}p. Coba kualitas lebih rendah.`
       : friendlyYoutubeError(blocked && !cookieArgs.length ? "bot check" : lastErr)],
