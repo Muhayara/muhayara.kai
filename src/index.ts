@@ -54,6 +54,7 @@ import {
 } from "./commands/media/soundsticker.js";
 import { createSoundStickerCropCommand } from "./commands/media/soundstickerc.js";
 import { createStickerCommand } from "./commands/media/sticker.js";
+import { createMediaInfoCommand } from "./commands/media/mediainfo.js";
 import { createToImgCommand } from "./commands/media/toimg.js";
 import { createToMp3Command } from "./commands/media/tomp3.js";
 import { createToVnCommand } from "./commands/media/tovn.js";
@@ -287,6 +288,7 @@ async function main(): Promise<void> {
   registry.register(createTtpCommand(stickerService, defaultPrefix));
   registry.register(createQcCommand(stickerService, defaultPrefix));
   registry.register(createQcTimpaCommand(stickerService, defaultPrefix));
+  registry.register(createMediaInfoCommand(stickerService, defaultPrefix));
   registry.register(createToImgCommand(stickerService, defaultPrefix));
   registry.register(createToMp3Command(stickerService, defaultPrefix));
   registry.register(createToVnCommand(stickerService, defaultPrefix));

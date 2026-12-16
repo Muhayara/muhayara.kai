@@ -1,3 +1,4 @@
+import { inspectMediaFile } from "./media-info.js";
 import { JobCancelledError } from "../command-jobs.js";
 import { tempPath, waitForMediaPair } from "../active-temp.js";
 import { spawn } from "node:child_process";
@@ -677,6 +678,14 @@ export class StickerService {
   ) {
     this.tmpRoot = path.resolve(path.dirname(path.resolve(env.dbPath)), "tmp");
     fs.mkdirSync(this.tmpRoot, { recursive: true });
+  }
+
+  public get isLightQueueFull(): boolean {
+    return this.lightQueue.isFull;
+  }
+
+  public inspectMedia(filePath: string, onQueued?: QueueWaitListener): Promise<string> {
+    return this.lightQueue.add(() => inspectMediaFile(filePath), onQueued);
   }
 
   public get isQueueFull(): boolean {

@@ -1,5 +1,7 @@
 import type { ViewOnceMediaDescriptor } from "../services/media/view-once.js";
 
+export const DEFAULT_MAX_INBOUND_MEDIA_BYTES = 35 * 1024 * 1024;
+
 export type Permission = "everyone" | "whitelist" | "admin" | "owner";
 export type Category = "general" | "owner" | "tools" | "ai" | "media" | "downloader" | "group";
 

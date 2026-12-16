@@ -21,6 +21,7 @@ import { ChatQueue } from "../services/chat-queue.js";
 import type { Logger } from "pino";
 import type { QueueSnapshot } from "../services/health/health-service.js";
 import { uploadAndBuildSoundSticker } from "../services/media/audio-sticker-proto.js";
+import { DEFAULT_MAX_INBOUND_MEDIA_BYTES } from "./types.js";
 import type { IntakeFilter } from "./intake.js";
 import type {
   DownloadedInboundMedia,
@@ -34,7 +35,6 @@ import type {
 
 const TEXT_MESSAGE_PRIORITY = 1;
 const MAX_TEXT_CHUNK = 3_800;
-const DEFAULT_MAX_INBOUND_MEDIA_BYTES = 35 * 1024 * 1024; // 35 MB guard for inbound media
 
 // Subscribe before upload so even an immediate ACK is observed. Start the
 // timeout after upload and release the media slot while awaiting the server.

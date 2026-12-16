@@ -25,6 +25,7 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
     - `.ttp <teks>`: stiker teks transparan 512×512.
     - `.qc [putih|gelap] <teks>`: stiker bubble chat WhatsApp otentik (lebar dinamis, jam sebaris, ekor bubble, foto profil WA asli, dan nama profil WA `pushName`/`notify`).
   - **AI Ultra HD & Penghapus Background (`.hd`, `.removebg`):** penjernih `2x` / `4x` Ultra HD (`.hd`, `.hd 4`) dan hapus background menjadi PNG transparan (`.removebg`) atau langsung Stiker WA transparan (`.removebg s`).
+  - **Info media (`.mediainfo`)** — Balas video, audio, voice note atau dokumen video/audio hingga 35 MB. Laporan menampilkan durasi, ukuran, bitrate total, codec dan detail audio. Untuk video, bot juga membaca resolusi tampilan, rotasi, rasio dan FPS. Tanda `—` berarti data tidak tersedia. Pengukuran berlaku untuk file yang diterima WhatsApp.
   - **Konversi Balik Cerdas (`.toimg`):** stiker statis → PNG, stiker animasi → GIF (dengan pemangkasan margin transparan otomatis), Sound Sticker → video MP4 bersuara inline (`.toimg webm` untuk WebM transparan, `.toimg mp3` untuk audio).
   - **Pembuka Media View-Once / 1x Lihat (`.rvo`, `.vo`, `.buka`, `.rvo dm`):** lengkap dengan cache metadata RAM anti-*stripped mediaKey* untuk Foto, Video, dan Voice Note 1x lihat.
 - **Moderasi & Utilitas Grup Whitelist Seimbang (`.groupinfo`, `.antilink`, `.welcome`, `.goodbye`, `.mute`, `.group`, `.hidetag`, `.tagall`, `.addmember`, `.kick`, `.linkgrup`, `.revokelink`, `.promote`, `.demote`, `.del`):**
