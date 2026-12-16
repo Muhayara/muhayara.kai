@@ -1,3 +1,4 @@
+import { beginProvider, providerSkipped } from "./provider-metrics.js";
 import { ProviderHealth, retryDelay } from "./provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -225,6 +226,11 @@ export class JereXdKeyPool {
     return this.keys.length > 0;
   }
 
+  public cooldowns(): number[] {
+    const now = Date.now();
+    return [...this.cooldownUntilMs.values()].map(until => until - now).filter(ms => ms > 0);
+  }
+
   private rateLimited(idx: number, res: Response): void {
     const until = Date.now() + retryDelay(res.headers.get("retry-after"));
     this.cooldownUntilMs.set(idx, Math.max(this.cooldownUntilMs.get(idx) ?? 0, until));
@@ -270,6 +276,7 @@ export class JereXdKeyPool {
   }): Promise<{ readonly json: unknown; readonly meta: JereXdResponseMeta }> {
     const candidates = this.getOrderedCandidateIndices();
     if (candidates.length === 0) {
+      if (this.hasKeys) providerSkipped();
       if (this.hasKeys) throw new Error("Semua akun JereXD sedang dalam masa tunggu.");
       throw new Error("Tidak ada API Key JereXD yang terkonfigurasi.");
     }
@@ -299,6 +306,8 @@ export class JereXdKeyPool {
       });
       const fullUrl = `${this.baseUrl}${route}?${qs.toString()}`;
 
+      const finish = beginProvider(route);
+      lastError = null;
       try {
         const res = await fetch(fullUrl, {
           method,
@@ -351,12 +360,14 @@ export class JereXdKeyPool {
         }
         return { json, meta };
       } catch (err) {
-        if (this.health.remaining(route) || signal.aborted || (err instanceof Error && err.name === "TimeoutError")) throw err;
         lastError = err instanceof Error ? err : new Error(String(err));
+        if (this.health.remaining(route) || signal.aborted || (err instanceof Error && err.name === "TimeoutError")) throw err;
         this.logger?.debug(
           { keySlot: idx + 1, path: route, type: lastError.name },
           "Request JereXD gagal, mencoba key cadangan bila tersedia...",
         );
+      } finally {
+        finish?.(signal.aborted ? "timeout" : lastError ?? undefined);
       }
     }
 

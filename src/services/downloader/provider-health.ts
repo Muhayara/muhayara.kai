@@ -1,3 +1,4 @@
+import { beginProvider, providerSkipped } from "./provider-metrics.js";
 import { readProviderJson } from "./url-guard.js";
 
 // All keys are internal provider/route names. Never include a URL, API key or chat.
@@ -19,17 +20,23 @@ export class ProviderHealth {
   }
 
   check(name: string): void {
-    if (this.remaining(name)) throw new Error("Provider sedang dalam masa tunggu.");
+    if (this.remaining(name)) {
+      providerSkipped();
+      throw new Error("Provider sedang dalam masa tunggu.");
+    }
   }
 
   async lookup<T>(name: string, limit: number, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
     this.check(name);
     const signal = AbortSignal.timeout(limit);
+    const finish = name.startsWith("/api/") ? undefined : beginProvider(name);
     try {
       const result = await read(signal);
       signal.throwIfAborted();
+      finish?.();
       return result;
     } catch (error) {
+      finish?.(signal.aborted ? "timeout" : error);
       if (signal.aborted || (error instanceof Error && error.name === "TimeoutError")) this.pause(name);
       throw error;
     }

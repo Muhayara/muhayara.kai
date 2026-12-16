@@ -1,3 +1,4 @@
+import { ProviderMetrics, noProviderResult } from "./provider-metrics.js";
 import { JobCancelledError } from "../command-jobs.js";
 import { measure } from "../health/command-perf.js";
 import { protectDraft, releaseDraft, tempPath } from "../active-temp.js";
@@ -150,25 +151,36 @@ export class DownloaderService {
     });
   }
 
+  private readonly metrics = new ProviderMetrics();
+
+  public providerReport(): string {
+    return this.metrics.report(this.jerexdPool.health, this.jerexdPool.cooldowns(), this.jerexdPool.size);
+  }
+
   public async analyzeYoutube(url: string, onWaiting?: (id: string) => unknown) {
     const canonical = canonicalYoutubeUrl(url);
-    const info = await this.metadata.lookup(canonical, () => analyzeYoutubeVideo({
+    const info = await this.metadata.lookup(canonical, () => this.metrics.run("metadata", () => analyzeYoutubeVideo({
       hasBackup: this.jerexdPool.hasKeys,
       logger: this.logger,
       health: this.jerexdPool.health,
       url: canonical,
       cookiesDir: this.env.cookiesDir,
-    }), onWaiting);
+    })), onWaiting);
     return { ...info, url };
   }
 
   private queueDownload<T extends { readonly files: readonly DownloadedMediaFile[] }>(
     jobDir: string,
+    platform: DownloadPlatform | "play",
     fetchFiles: () => Promise<T>,
     onQueued?: QueueWaitListener,
   ) {
     return this.queue.add(async () => {
-      const result = await measure("provider", fetchFiles);
+      const result = await measure("provider", () => this.metrics.run(platform, async () => {
+        const response = await fetchFiles();
+        if (!response.files.length) noProviderResult();
+        return response;
+      }));
       const normalized = result.files.length
         ? await measure("media", () => normalizeDownloadedFilesForWhatsApp({
             files: result.files,
@@ -225,7 +237,7 @@ export class DownloaderService {
 
     try {
       let offeredHeight: number | undefined;
-      const job = await this.queueDownload(jobDir, async (): Promise<{
+      const job = await this.queueDownload(jobDir, params.platform, async (): Promise<{
         files: DownloadedMediaFile[];
         errors: string[];
       }> => {
@@ -388,7 +400,7 @@ export class DownloaderService {
     };
 
     try {
-      const job = await this.queueDownload(jobDir, () =>
+      const job = await this.queueDownload(jobDir, "play", () =>
         searchAndDownloadSong({
           query: params.query,
           jobDir,

@@ -1,3 +1,4 @@
+import { measuredYtDlp, providerSkipped } from "../provider-metrics.js";
 import type { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +11,7 @@ import type {
 } from "../types.js";
 import { probeMediaFile } from "../media-normalizer.js";
 import { isAllowedPlatformUrl, streamHttpDownload } from "../url-guard.js";
-import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
+import { hasSystemBinary, listDownloadedFiles } from "../ytdlp-runner.js";
 
 const MAX_DURATION_SEC = 3 * 3600; // 3 hours max (aligned with muhayara_kai_bot)
 const QUALITY_TARGETS = [360, 480, 720, 1080] as const;
@@ -130,8 +131,8 @@ export async function analyzeYoutubeVideo(params: {
   for (const phaseCookies of cookieArgs.length ? [[], cookieArgs] : [[]]) {
     for (const useFallback of phaseCookies.length ? [false] : [false, true]) {
       const route = clientRoute(phaseCookies, useFallback);
-      if (params.health?.remaining("yt-rate")) { lastErr = "429"; break; }
-      if (params.health?.remaining(route)) { lastErr ||= "cooldown"; continue; }
+      if (params.health?.remaining("yt-rate")) { providerSkipped(); lastErr = "429"; break; }
+      if (params.health?.remaining(route)) { providerSkipped(); lastErr ||= "cooldown"; continue; }
       const args = ["--ignore-config", "--no-playlist", "--dump-single-json", "--skip-download", ...phaseCookies];
       if (useFallback) {
         args.push(...publicClientArgs());
@@ -142,7 +143,7 @@ export async function analyzeYoutubeVideo(params: {
         lastErr = "Binary `yt-dlp` belum terpasang";
         break;
       }
-      const res = await runYtDlp(args, 9000);
+      const res = await measuredYtDlp(route, args, 9000);
       if (res.code === 0 && res.stdout.trim().startsWith("{")) {
         rawJson = res.stdout;
         break;
@@ -294,8 +295,8 @@ export async function downloadYoutubeMedia(params: {
   async function tryYtDlp(phaseCookies: readonly string[]): Promise<{ files: DownloadedMediaFile[]; errors: string[] } | null> {
     for (const useFallback of phaseCookies.length ? [false] : [false, true]) {
       const route = clientRoute(phaseCookies, useFallback);
-      if (health?.remaining("yt-rate")) { lastErr = "429"; break; }
-      if (health?.remaining(route)) { lastErr ||= "cooldown"; continue; }
+      if (health?.remaining("yt-rate")) { providerSkipped(); lastErr = "429"; break; }
+      if (health?.remaining(route)) { providerSkipped(); lastErr ||= "cooldown"; continue; }
       // Bersihkan sisa percobaan sebelumnya di jobDir
       for (const existing of fs.readdirSync(params.jobDir)) {
         if (existing === "lower.mp4") continue;
@@ -347,7 +348,7 @@ export async function downloadYoutubeMedia(params: {
       args.push("--", url);
 
       try {
-        const res = await runYtDlp(args, 360_000, useFallback ? 12_000 : 8000);
+        const res = await measuredYtDlp(route, args, 360_000, useFallback ? 12_000 : 8000);
         const files = listDownloadedFiles(params.jobDir).filter(file => file !== reserve);
         if (!res.timedOut && res.code === 0 && files.length > 0) {
           // Ambil file hasil utama (terbesar jika ada file pendamping)

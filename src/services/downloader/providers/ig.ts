@@ -1,3 +1,4 @@
+import { measuredYtDlp, beginProvider, supplementOnly } from "../provider-metrics.js";
 import { ProviderHealth } from "../provider-health.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -8,7 +9,7 @@ import { isMetaDashOnlyTrackUrl, type JereXdKeyPool } from "../jerexd-client.js"
 import { LOCAL_MEDIA_INPUT_ARGS, probeMediaFile } from "../media-normalizer.js";
 import type { DownloadedMediaFile } from "../types.js";
 import { DEFAULT_HTTP_HEADERS, FileTooLargeError, readProviderJson, streamHttpDownload } from "../url-guard.js";
-import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
+import { hasSystemBinary, listDownloadedFiles } from "../ytdlp-runner.js";
 
 const ANYCAST_CDN_HOST = "scontent.cdninstagram.com";
 const IG_BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -397,20 +398,31 @@ async function fetchInstagramV1MediaInfoWithCookies(
   const parsedCookies = parseNetscapeInstagramCookies(fs.readFileSync(cookieFilePath, "utf8"));
   if (!parsedCookies?.hasSession) return null;
 
-  const resp = await fetch(`https://www.instagram.com/api/v1/media/${mediaId}/info/`, {
-    headers: {
-      ...DEFAULT_HTTP_HEADERS,
-      Accept: "application/json, text/plain, */*",
-      Cookie: parsedCookies.cookieHeader,
-      "X-IG-App-ID": IG_WEB_APP_ID,
-      ...(parsedCookies.csrfToken ? { "X-CSRFToken": parsedCookies.csrfToken } : {}),
-      Referer: "https://www.instagram.com/",
-    },
-    redirect: "error",
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!resp.ok) return null;
-  return readProviderJson(resp);
+  const finish = beginProvider("ig-v1");
+  try {
+    const resp = await fetch(`https://www.instagram.com/api/v1/media/${mediaId}/info/`, {
+      headers: {
+        ...DEFAULT_HTTP_HEADERS,
+        Accept: "application/json, text/plain, */*",
+        Cookie: parsedCookies.cookieHeader,
+        "X-IG-App-ID": IG_WEB_APP_ID,
+        ...(parsedCookies.csrfToken ? { "X-CSRFToken": parsedCookies.csrfToken } : {}),
+        Referer: "https://www.instagram.com/",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!resp.ok) {
+      finish?.(`HTTP ${resp.status}`);
+      return null;
+    }
+    const result = await readProviderJson(resp);
+    finish?.();
+    return result;
+  } catch (error) {
+    finish?.(error);
+    throw error;
+  }
 }
 
 function runFfmpegArgs(args: readonly string[], timeoutMs: number = 45_000): Promise<boolean> {
@@ -763,6 +775,7 @@ export async function downloadInstagramMedia(params: {
     if (!files.length) return false;
     if (files.some((file) => file.kind === "video")) return true;
 
+    supplementOnly();
     if (savedMusic && !triedAudio.has(savedMusic.audioUrl)) {
       triedAudio.add(savedMusic.audioUrl);
       await attachMusicToDownloadedImages({
@@ -904,7 +917,7 @@ export async function downloadInstagramMedia(params: {
       }
       args.push("--", params.url);
 
-      await runYtDlp(args, 90_000);
+      await measuredYtDlp(withCookies ? "cookies" : "yt-dlp", args, 90_000);
       const downloadedPaths = listDownloadedFiles(outputDir);
       if (downloadedPaths.length > 0) {
         return downloadedPaths.map((fp) => ({

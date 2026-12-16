@@ -1,3 +1,4 @@
+import { measuredYtDlp } from "../provider-metrics.js";
 import { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -11,7 +12,7 @@ import {
   safeFetchFollowingRedirects,
   streamHttpDownload,
 } from "../url-guard.js";
-import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
+import { hasSystemBinary, listDownloadedFiles } from "../ytdlp-runner.js";
 
 const REDDIT_HOSTS = ["reddit.com", "redd.it"] as const;
 const EXTERNAL_MEDIA_DOMAINS = [
@@ -224,7 +225,7 @@ export async function downloadRedditMedia(params: {
 
         if (extracted.externalUrl && hasSystemBinary("yt-dlp")) {
           const extTpl = path.join(params.jobDir, "reddit_ext_%(autonumber)s.%(ext)s");
-          await runYtDlp(
+          await measuredYtDlp("attachment",
             [
               "--ignore-config",
             "--max-filesize",
@@ -264,7 +265,7 @@ export async function downloadRedditMedia(params: {
             ) {
               const dashDir = path.join(params.jobDir, `dash_${idx + 1}`);
               fs.mkdirSync(dashDir, { recursive: true });
-              await runYtDlp(
+              await measuredYtDlp("attachment",
                 [
                   "-S",
                   "vcodec:h264,acodec:aac,ext:mp4:m4a",
@@ -329,7 +330,7 @@ export async function downloadRedditMedia(params: {
   // Fallback yt-dlp langsung
   if (hasSystemBinary("yt-dlp")) {
     const outTpl = path.join(params.jobDir, "reddit_fb_%(autonumber)s.%(ext)s");
-    await runYtDlp(
+    await measuredYtDlp("yt-dlp",
       [
         "--ignore-config",
         "--max-filesize",

@@ -82,6 +82,17 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     return ctx;
   }
 
+  it("only builds the provider report for the owner, including health aliases", async () => {
+    const report = vi.fn(() => "Provider downloader");
+    registry.register(createHealthCommand({} as HealthService, undefined, ".", router.perf, undefined, report));
+    const guest = makeCtx("10000001@s.whatsapp.net", ".hc provider");
+    await router.dispatch({ ...guest, isWhitelisted: true });
+    expect(report).not.toHaveBeenCalled();
+    await router.dispatch(makeCtx(ownerNumber + "@s.whatsapp.net", ".health provider"));
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(replies.at(-1)?.text).toBe("Provider downloader");
+  });
+
   it("restricts perf details to the owner and resolves aliases without echoing input", async () => {
     registry.register(createHealthCommand({} as HealthService, undefined, ".", router.perf, alias => registry.get(alias)?.name));
     const owner = ownerNumber + "@s.whatsapp.net";

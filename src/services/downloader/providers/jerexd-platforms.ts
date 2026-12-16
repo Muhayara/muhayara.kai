@@ -1,3 +1,4 @@
+import { measuredYtDlp, providerSkipped } from "../provider-metrics.js";
 import { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -5,7 +6,7 @@ import type { Logger } from "pino";
 import type { JereXdGenericMediaItem, JereXdKeyPool } from "../jerexd-client.js";
 import type { DownloadedMediaFile } from "../types.js";
 import { DEFAULT_HTTP_HEADERS, FileTooLargeError, streamHttpDownload } from "../url-guard.js";
-import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
+import { hasSystemBinary, listDownloadedFiles } from "../ytdlp-runner.js";
 
 function sanitizeAudioFileName(rawTitle: string): string {
   const cleaned = rawTitle
@@ -94,7 +95,8 @@ async function fallbackYtDlpGeneric(params: {
 
   args.push("--", params.target);
 
-  const res = await runYtDlp(args, 95_000, params.startMs);
+  const route = params.prefix === "fb" || params.prefix === "capcut" ? params.prefix : "yt-dlp";
+  const res = await measuredYtDlp(route, args, 95_000, params.startMs);
   if (res.timedOut) {
     throw new Error("Unduhan melebihi batas waktu (timeout).");
   }
@@ -148,7 +150,9 @@ export async function downloadExtendedPlatformMedia(params: {
   });
 
   try {
-    if (ytDlpFirst && !(jerexdPool?.hasKeys && params.health?.remaining(platform))) {
+    const paused = ytDlpFirst && jerexdPool?.hasKeys && params.health?.remaining(platform);
+    if (paused) providerSkipped();
+    if (ytDlpFirst && !paused) {
       const files = await downloadWithYtDlp().catch((err: unknown) => {
         if (err instanceof FileTooLargeError) throw err;
         if (err instanceof Error && /429|timeout/.test(err.message)) {
@@ -332,7 +336,7 @@ export async function searchAndDownloadSong(params: {
     try {
       const maxMb = Math.max(5, Math.floor(params.maxBytes / (1024 * 1024)));
       const outTpl = path.join(params.jobDir, "play_ytdlp_%(title).60s.%(ext)s");
-      const res = await runYtDlp(
+      const res = await measuredYtDlp("yt-dlp",
         [
           "--ignore-config",
           "--no-playlist",

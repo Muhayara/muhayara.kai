@@ -259,7 +259,8 @@ async function main(): Promise<void> {
   }
   registry.register(createLogsCommand(audit, defaultPrefix));
   registry.register(createLogExportCommand(audit, tmpRoot, defaultPrefix));
-  registry.register(createHealthCommand(healthService, audit, defaultPrefix, router.perf, trigger => registry.get(trigger)?.name));
+  registry.register(createHealthCommand(healthService, audit, defaultPrefix, router.perf,
+    trigger => registry.get(trigger)?.name, () => downloader.providerReport()));
 
   // 2. Multi-Platform Downloader Commands (11 Platforms + Instant Song Play)
   registry.register(createDlCommand(downloader));

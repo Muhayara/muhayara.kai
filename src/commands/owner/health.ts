@@ -13,17 +13,23 @@ export function createHealthCommand(
   defaultPrefix: string = ".",
   perf?: CommandPerf,
   resolveCommand?: (trigger: string) => string | undefined,
+  providerReport?: () => string,
 ): Command {
   return {
     name: "health",
     aliases: ["hc", "cekbot", "doctor"],
     category: "owner",
     description: "Pemeriksaan kesehatan operasional menyeluruh semua subsistem bot & pembersih temp.",
-    usage: "health [clean | perf [perintah]]",
+    usage: "health [clean | perf [perintah] | provider]",
     permission: "owner",
     cooldownMs: 0,
     async run(ctx, args) {
       const sub = (args[0] ?? "").trim().toLowerCase();
+
+      if (sub === "provider") {
+        await ctx.reply(providerReport?.() ?? "Laporan provider belum tersedia.");
+        return;
+      }
 
       if (sub === "perf") {
         const trigger = args[1]?.toLowerCase().replace(/^\./, "");

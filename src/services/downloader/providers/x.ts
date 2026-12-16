@@ -1,10 +1,11 @@
+import { measuredYtDlp } from "../provider-metrics.js";
 import { ProviderHealth } from "../provider-health.js";
 import path from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { DownloadedMediaFile } from "../types.js";
 import { FileTooLargeError, streamHttpDownload } from "../url-guard.js";
-import { hasSystemBinary, listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
+import { hasSystemBinary, listDownloadedFiles } from "../ytdlp-runner.js";
 
 const FXTWITTER_API = "https://api.fxtwitter.com";
 const VXTWITTER_API = "https://api.vxtwitter.com";
@@ -175,7 +176,7 @@ export async function downloadTwitterMedia(params: {
   if (hasSystemBinary("yt-dlp")) {
     try {
       const outTpl = path.join(params.jobDir, `x_${tweetId}_%(autonumber)s.%(ext)s`);
-      await runYtDlp(
+      await measuredYtDlp("yt-dlp",
         [
           "--no-playlist",
           "--max-filesize",

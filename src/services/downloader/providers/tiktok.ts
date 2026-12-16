@@ -1,3 +1,4 @@
+import { measuredYtDlp } from "../provider-metrics.js";
 import { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +13,7 @@ import {
   FileTooLargeError,
   streamHttpDownload,
 } from "../url-guard.js";
-import { listDownloadedFiles, runYtDlp } from "../ytdlp-runner.js";
+import { listDownloadedFiles } from "../ytdlp-runner.js";
 
 const TIKWM_API_URL = "https://www.tikwm.com/api/";
 const MAX_SLIDESHOW_IMAGES = 15;
@@ -250,7 +251,9 @@ async function fallbackYtDlpTikTok(params: {
 
   args.push("--", params.url);
 
-  const res = await runYtDlp(args, params.minCompatibleDimension === undefined ? 120_000 : 15_000);
+  const compatibleOnly = params.minCompatibleDimension !== undefined;
+  const route = compatibleOnly ? "compatible" : params.cookiePath ? "cookies" : "yt-dlp";
+  const res = await measuredYtDlp(route, args, compatibleOnly ? 15_000 : 120_000);
   if (res.timedOut) {
     throw new Error("Unduhan TikTok melebihi batas waktu (timeout).");
   }
