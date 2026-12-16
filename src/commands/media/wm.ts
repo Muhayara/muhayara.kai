@@ -126,7 +126,7 @@ export function createWmCommand(
             });
             await ctx.react("🔊").catch(() => {});
           } else if (rewritten.hasSoundSha256 && !downloadedAudio) {
-            await ctx.react("❌").catch(() => {});
+            void ctx.react("❌").catch(() => {});
             await ctx.reply(
               "⚠️ Ini adalah *Sound Sticker*, tetapi audio aslinya tidak ikut terkirim pada pesan kutipan lama ini. Silakan kirim ulang stiker bersuara tersebut terlebih dulu lalu *reply* dengan `" +
                 `${defaultPrefix}wm` +
@@ -145,7 +145,7 @@ export function createWmCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Watermark Stiker:* ${msg}`);
       } finally {

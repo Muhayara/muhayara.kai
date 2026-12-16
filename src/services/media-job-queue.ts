@@ -1,4 +1,4 @@
-import { queuedTask } from "./health/command-perf.js";
+import { outsideCommandPerf, queuedTask } from "./health/command-perf.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { CommandJobs, JobCancelledError } from "./command-jobs.js";
 import { ChatRotation } from "./chat-queue.js";
@@ -80,7 +80,9 @@ export class MediaJobQueue {
         ? (waiting: number) => {
             // Never wait on WhatsApp or reject a job because its notice failed.
             const ahead = running + waiting;
-            void Promise.resolve().then(() => ticket ? onQueued(ahead, ticket.id) : onQueued(ahead)).catch(() => {});
+            void outsideCommandPerf(() => Promise.resolve()
+              .then(() => ticket ? onQueued(ahead, ticket.id) : onQueued(ahead))
+              .catch(() => {}));
           }
         : undefined;
       this.queue.enqueue(run, { chatId, onPosition });

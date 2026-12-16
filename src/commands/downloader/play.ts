@@ -27,7 +27,7 @@ export function createPlayCommand(
         return;
       }
 
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
       const outcome = await downloader.playSong({
         userId: ctx.senderId,
         query,
@@ -35,7 +35,7 @@ export function createPlayCommand(
 
       try {
         if (outcome.files.length === 0) {
-          await ctx.react("❌").catch(() => {});
+          void ctx.react("❌").catch(() => {});
           await ctx.reply(`❌ *Play:* ${outcome.errors[0] ?? "Gagal mengunduh lagu."}`);
           return;
         }

@@ -65,7 +65,7 @@ export function createAiCommand(ai: AiService, defaultPrefix: string = "."): Com
       const finalPrompt =
         cleanedPrompt || "Jelaskan secara ringkas, akurat, dan jelas isi gambar ini dalam bahasa Indonesia.";
 
-      await ctx.react("🧠").catch(() => {});
+      void ctx.react("🧠").catch(() => {});
 
       let downloadedVision: { filePath: string; cleanup(): void } | null = null;
       try {
@@ -91,7 +91,7 @@ export function createAiCommand(ai: AiService, defaultPrefix: string = "."): Com
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
         markCommandFailure();
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *AI Error:* ${msg}`);
       } finally {

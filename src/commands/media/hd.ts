@@ -46,7 +46,7 @@ export function createHdCommand(
       }
 
       const scale: "2" | "4" = args[0]?.trim() === "4" || args[0]?.trim().toLowerCase() === "4x" ? "4" : "2";
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
 
       const downloaded = await ctx.downloadMedia(target, 15 * 1024 * 1024);
       let convertedPng: { readonly filePath: string; cleanup(): void } | null = null;
@@ -80,7 +80,7 @@ export function createHdCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         await ctx.reply(`❌ *AI HD:* ${err instanceof Error ? err.message : String(err)}`);
       } finally {
         convertedPng?.cleanup();

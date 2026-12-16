@@ -53,7 +53,7 @@ export function createHealthCommand(
         return;
       }
 
-      await ctx.react("🩺").catch(() => {});
+      void ctx.react("🩺").catch(() => {});
       const r = await health.checkAll();
 
       const verdictHeader =

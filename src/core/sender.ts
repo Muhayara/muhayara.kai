@@ -1,4 +1,4 @@
-import { markCommandFailure, queuedTask } from "../services/health/command-perf.js";
+import { markCommandFailure, markFirstResponse, queuedTask } from "../services/health/command-perf.js";
 import { tempPath } from "../services/active-temp.js";
 import crypto from "node:crypto";
 import { once } from "node:events";
@@ -349,6 +349,7 @@ export class Sender implements MessageResponder {
       }, "send"), { chatId, priority: TEXT_MESSAGE_PRIORITY });
 
       if (typeof sentId === "string") {
+        markFirstResponse();
         lastSentId = sentId;
       }
     }
@@ -403,6 +404,7 @@ export class Sender implements MessageResponder {
 
       if (canSend && !sentId) return undefined;
       if (typeof sentId === "string") {
+        markFirstResponse();
         lastSentId = sentId;
       }
     }
@@ -469,6 +471,7 @@ export class Sender implements MessageResponder {
       markCommandFailure();
       return undefined;
     }
+    markFirstResponse();
     return submitted.id;
   }
 
@@ -507,6 +510,7 @@ export class Sender implements MessageResponder {
       return msgId;
     }, "send"), { chatId });
 
+    if (sentId) markFirstResponse();
     return typeof sentId === "string" ? sentId : undefined;
   }
 
@@ -522,6 +526,9 @@ export class Sender implements MessageResponder {
   }
 
   public async react(chatId: string, key: RawMessageKey, emoji: string): Promise<void> {
+    // Let text submitted in this turn claim an idle slot first. All reactions
+    // yield once, preserving their FIFO order within the same chat.
+    await Promise.resolve();
     await this.textQueue.add(async () => {
       const sock = this.getSocket();
       if (!sock || !key.id) return;

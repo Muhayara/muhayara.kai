@@ -9,9 +9,20 @@ const labels = {
   send: "Kirim WhatsApp",
 };
 type Phase = keyof typeof labels;
-type Sample = { total: number; failed: boolean; stages: Partial<Record<Phase, number>> };
+type Sample = { received: number; first?: number; total: number; failed: boolean; stages: Partial<Record<Phase, number>> };
 const current = new AsyncLocalStorage<Sample>();
 const LIMIT = 100;
+
+// Reactions and queue notices are not answers. Measure only the first
+// successful text/media submission, including time before router dispatch.
+export function markFirstResponse(): void {
+  const sample = current.getStore();
+  if (sample && sample.first === undefined) sample.first = performance.now() - sample.received;
+}
+
+export function outsideCommandPerf<T>(task: () => T): T {
+  return current.exit(task);
+}
 
 export function markCommandFailure(): void {
   const sample = current.getStore();
@@ -56,10 +67,10 @@ export class CommandPerf {
   // Only registered command names are keys. No user, chat, URL or payload.
   private readonly history = new Map<string, Sample[]>();
 
-  async track<T>(name: string, task: () => Promise<T>): Promise<T> {
+  async track<T>(name: string, task: () => Promise<T>, receivedAt?: number): Promise<T> {
     let cancelled = false;
-    const sample: Sample = { total: 0, failed: false, stages: {} };
     const started = performance.now();
+    const sample: Sample = { received: receivedAt ?? started, total: 0, failed: false, stages: {} };
     try {
       return await current.run(sample, task);
     } catch (err) {
@@ -87,6 +98,8 @@ export class CommandPerf {
       if (name && cmd !== name) continue;
       lines.push(`*${prefix}${cmd}* ${percentiles(rows.map(r => r.total))} • ${rows.length} • ${rows.filter(r => r.failed).length}`);
       if (!name) continue;
+      const first = rows.flatMap(row => row.first ?? []);
+      if (first.length) lines.push(`Balasan pertama sejak pesan masuk · ${percentiles(first)} (${first.length})`);
       for (const stage of Object.keys(labels) as Phase[]) {
         const values = rows.flatMap(r => r.stages[stage] ?? []);
         if (values.length) lines.push(`${labels[stage]} · ${percentiles(values)} (${values.length})`);
@@ -95,7 +108,7 @@ export class CommandPerf {
     if (lines.length === 3) return "Belum ada sampel untuk laporan ini.";
     lines.push(name ? "Tahap bisa tumpang tindih. Angka dalam kurung adalah jumlah sampel tahap."
       : `Detail per perintah · ${prefix}health perf dl`);
-    lines.push("Durasi sejak perintah mulai diproses sampai selesai. Waktu tampil di HP tidak diukur.");
+    lines.push("Total dihitung dari awal proses perintah hingga selesai. Waktu tampil di HP tidak diukur.");
     return lines.join("\n");
   }
 }

@@ -40,7 +40,7 @@ export function createLogExportCommand(
       const fileName = `audit_${sub}_${stamp}.csv`;
       const destPath = tempPath(tmpRoot, `export_${token}_${fileName}`);
 
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
 
       try {
         const { rowCount, totalMatched } = audit.exportCsvToFile({
@@ -51,7 +51,7 @@ export function createLogExportCommand(
 
         if (rowCount === 0) {
           fs.rmSync(destPath, { force: true });
-          await ctx.react("📭").catch(() => {});
+          void ctx.react("📭").catch(() => {});
           await ctx.reply(`📭 Tidak ada baris audit log untuk filter *${preset.label}*.`);
           return;
         }

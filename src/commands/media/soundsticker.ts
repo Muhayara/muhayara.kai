@@ -84,7 +84,7 @@ async function replySoundStickerError(ctx: BotContext, err: unknown): Promise<vo
     return;
   }
 
-  await ctx.react("❌").catch(() => {});
+  void ctx.react("❌").catch(() => {});
   const message = err instanceof Error ? err.message : String(err);
   await ctx.reply(`❌ *Sound Sticker:* ${message}`);
 }

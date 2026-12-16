@@ -86,7 +86,7 @@ export function createToVnCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Konversi Voice Note:* ${msg}`);
       } finally {

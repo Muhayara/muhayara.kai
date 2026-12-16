@@ -32,11 +32,11 @@ export function createSpotifyCommand(
         return;
       }
 
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
       const outcome = await downloader.playSong({ userId: ctx.senderId, query });
       try {
         if (outcome.files.length === 0) {
-          await ctx.react("❌").catch(() => {});
+          void ctx.react("❌").catch(() => {});
           await ctx.reply(`❌ *Spotify/Play:* ${outcome.errors[0] ?? "Lagu tidak ditemukan."}`);
           return;
         }

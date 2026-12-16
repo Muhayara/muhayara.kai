@@ -131,7 +131,7 @@ export function createYtCommand(
       const targetUrl = urls[0];
       if (!targetUrl) return;
 
-      await ctx.react("🔍").catch(() => {});
+      void ctx.react("🔍").catch(() => {});
       try {
         const info = await downloader.analyzeYoutube(targetUrl);
         downloader.setPendingYoutubeChoice(key, {
@@ -173,7 +173,7 @@ export function createYtCommand(
         await ctx.react("✅").catch(() => {});
       } catch (err) {
         markCommandFailure();
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *YouTube:* ${msg}`);
       }

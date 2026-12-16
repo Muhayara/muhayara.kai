@@ -201,6 +201,7 @@ export class CommandRouter {
         this.jobs.run(draftKey(ctx), matchedPrefix + trigger, () =>
           commandChat.run(ctx.chatId, () => withTempFiles(() => command.run(ctx, args, rawArgs))),
         ),
+        ctx.receivedAtMonotonicMs,
       );
       const durationMs = Date.now() - startedAt;
       this.store.incrementCommandStat(command.name);

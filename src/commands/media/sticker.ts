@@ -107,7 +107,7 @@ export function createStickerCommand(
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
         markCommandFailure();
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Sticker Maker:* ${msg}`);
       } finally {

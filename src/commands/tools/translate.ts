@@ -82,7 +82,7 @@ export function createTranslateCommand(aiService: AiService, defaultPrefix: stri
         return;
       }
 
-      await ctx.react("🌐").catch(() => {});
+      void ctx.react("🌐").catch(() => {});
       try {
         const translated = await aiService.translateStateless({
           actorId: ctx.senderId,
@@ -92,7 +92,7 @@ export function createTranslateCommand(aiService: AiService, defaultPrefix: stri
         });
         await ctx.reply(`🌐 *Terjemahan (${targetLang}):*\n${translated}`);
       } catch (err) {
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         await ctx.reply(`❌ *Translate:* ${err instanceof Error ? err.message : String(err)}`);
       }
     },

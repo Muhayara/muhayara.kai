@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { CommandPerf, markCommandFailure, measure } from "../../src/services/health/command-perf.js";
+import { CommandPerf, markCommandFailure, markFirstResponse, measure } from "../../src/services/health/command-perf.js";
 import { MediaJobQueue } from "../../src/services/media-job-queue.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -45,4 +45,30 @@ it("binds queued work to its own command and ignores late detached events", asyn
   late();
   await delayed;
   expect(perf.report(".", "ping")).not.toContain("Kirim WhatsApp");
+});
+
+it("measures the first answer from intake and excludes the queue notice and later replies", async () => {
+  const perf = new CommandPerf();
+  let now = 30;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const queue = new MediaJobQueue(1);
+  let release!: () => void;
+  const busy = queue.add(() => new Promise<void>(resolve => { release = resolve; }));
+  await perf.track("dl", async () => {
+    const work = queue.add(async () => {
+      now = 180;
+      markFirstResponse();
+      now = 210;
+      markFirstResponse();
+    }, () => {
+      markFirstResponse();
+      release();
+    });
+    await work;
+    now = 330;
+  }, 10);
+  await busy;
+  const report = perf.report(".", "dl");
+  expect(report).toContain("Balasan pertama sejak pesan masuk · 170 ms / 170 ms (1)");
+  expect(report).toContain("*.dl* 300 ms / 300 ms • 1 • 0");
 });

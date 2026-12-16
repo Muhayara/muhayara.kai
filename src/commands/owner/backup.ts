@@ -70,7 +70,7 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
         return;
       }
 
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
       const startedAt = Date.now();
 
       try {
@@ -87,7 +87,7 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
             severity: "warning",
             detail: { code: 2, localOk: true, driveOk: false, durationMs: Date.now() - startedAt },
           });
-          await ctx.react("⚠️").catch(() => {});
+          void ctx.react("⚠️").catch(() => {});
           await ctx.reply(
             [
               `⚠️ *Backup Parsial* (${durationSec}s)`,
@@ -110,7 +110,7 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
             severity: "error",
             detail: { code: res.code, durationMs: Date.now() - startedAt },
           });
-          await ctx.react("❌").catch(() => {});
+          void ctx.react("❌").catch(() => {});
           await ctx.reply(`❌ *Backup Gagal* (kode ${res.code ?? "timeout"}):\n${res.output || "Tidak ada output."}`);
           return;
         }
@@ -125,7 +125,7 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
           severity: "info",
           detail: { localOk: true, driveUploaded, durationMs: Date.now() - startedAt },
         });
-        await ctx.react("✅").catch(() => {});
+        void ctx.react("✅").catch(() => {});
         await ctx.reply(
           [
             `💾 *Backup Database Selesai* (${durationSec}s)`,
@@ -136,7 +136,7 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
           ].join("\n"),
         );
       } catch (err) {
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Backup error:* ${msg}`);
       }

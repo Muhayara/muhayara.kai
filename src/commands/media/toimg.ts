@@ -180,7 +180,7 @@ export function createToImgCommand(
           await ctx.reply(err.message);
           return;
         }
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Konversi Stiker Gagal:* ${msg}`);
       } finally {

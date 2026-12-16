@@ -49,7 +49,7 @@ export function createRemoveBgCommand(
       const sub = (args[0] ?? "").trim().toLowerCase();
       const asSticker = sub === "s" || sub === "stiker" || sub === "sticker";
 
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
       const downloaded = await ctx.downloadMedia(target, 15 * 1024 * 1024);
       let convertedPng: { readonly filePath: string; cleanup(): void } | null = null;
 
@@ -99,7 +99,7 @@ export function createRemoveBgCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         await ctx.reply(`❌ *RemoveBG:* ${err instanceof Error ? err.message : String(err)}`);
       } finally {
         convertedPng?.cleanup();

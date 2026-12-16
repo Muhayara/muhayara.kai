@@ -90,7 +90,7 @@ export async function deliverFiles(
   }
   if (confirmed !== files.length) {
     markCommandFailure();
-    await ctx.react("❌").catch(() => {});
+    void ctx.react("❌").catch(() => {});
     await ctx.reply(`WhatsApp mengonfirmasi ${confirmed} dari ${files.length} media. Statistik belum bertambah.`);
     return false;
   }
@@ -154,7 +154,7 @@ export async function runAndDeliverDownload(params: {
     }
     if (outcome.files.length === 0) {
       markCommandFailure();
-      await ctx.react("❌").catch(() => {});
+      void ctx.react("❌").catch(() => {});
       const errDetail = outcome.errors[0] ?? `Gagal mengunduh media dari ${label}.`;
       await ctx.reply(`❌ *${label}:* ${errDetail}`);
       return;

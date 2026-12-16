@@ -49,7 +49,7 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
 
       const quotedStanzaId = ctx.quoted?.stanzaId ?? null;
       if (!targetVo.hasDownloadKeys && quotedStanzaId && options.requestViewOnceResend) {
-        await ctx.react("🔄").catch(() => {});
+        void ctx.react("🔄").catch(() => {});
         const recovered = await options.requestViewOnceResend({
           chatId: ctx.chatId,
           stanzaId: quotedStanzaId,
@@ -61,7 +61,7 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
       }
 
       if (!targetVo.hasDownloadKeys) {
-        await ctx.react("⚠️").catch(() => {});
+        void ctx.react("⚠️").catch(() => {});
         const webRestricted = Boolean(options.wasWebRestrictedStub?.(quotedStanzaId));
         const reason = webRestricted
           ? "Server pusat WhatsApp memfilter kunci enkripsi (`view_once_unavailable_fanout`) untuk pesan 1x lihat ini pada perangkat tertaut berbasis Web/Desktop."
@@ -83,7 +83,7 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
         : (ctx.senderPn ?? ctx.senderId);
 
       const startedAt = Date.now();
-      await ctx.react("⏳").catch(() => {});
+      void ctx.react("⏳").catch(() => {});
 
       const downloaded = await ctx.downloadMedia(
         viewOnceToInboundMedia(targetVo),
@@ -156,7 +156,7 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
           },
         });
       } catch (err) {
-        await ctx.react("❌").catch(() => {});
+        void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         options.audit?.record({
           actorId: ctx.senderId,

@@ -64,6 +64,37 @@ function makeCtx(kind: "sticker" | "video" | "audio") {
 }
 
 describe("Media queue admission", () => {
+  it("lets a simultaneous reply start first and preserves reaction order", async () => {
+    const order: string[] = [];
+    const socket = {
+      async sendMessage(_chat: string, content: { text?: string; react?: { text: string } }) {
+        order.push(content.text ?? content.react!.text);
+        return { key: { id: "sent" } };
+      },
+    } as unknown as WASocket;
+    const sender = new Sender(() => socket, new IntakeFilter({ dmOnly: false }), pino({ level: "silent" }), os.tmpdir());
+    await Promise.all([
+      sender.react("a@g.us", { id: "one" }, "start"),
+      sender.react("a@g.us", { id: "one" }, "finish"),
+      sender.reply("b@g.us", "Pong!"),
+    ]);
+    expect(order).toEqual(["Pong!", "start", "finish"]);
+  });
+
+  it("starts AI before WhatsApp finishes the initial reaction and tolerates reaction failure", async () => {
+    let reject!: (reason: Error) => void;
+    const reaction = new Promise<void>((_, fail) => { reject = fail; });
+    const ask = vi.fn(async () => ({ answer: "answer" }));
+    const command = createAiCommand({ isConfigured: true, ask } as unknown as AiService);
+    const ctx = { ...makeCtx("audio"), react: vi.fn(async () => {}).mockReturnValueOnce(reaction) };
+    const job = command.run(ctx, ["hello"], "hello");
+    expect(ask).toHaveBeenCalledOnce();
+    reject(new Error("offline"));
+    await job;
+    expect(ctx.reply).toHaveBeenCalledWith("answer");
+    expect(ctx.react).toHaveBeenLastCalledWith("✅");
+  });
+
   it("sends a waiting text reply ahead of pending reactions from either group", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-sender-"));
     let finishActive!: () => void;
@@ -80,6 +111,8 @@ describe("Media queue admission", () => {
       const a = "1@g.us";
       const b = "2@g.us";
       const first = sender.react(a, { id: "first" }, "start");
+      await Promise.resolve();
+      expect(order).toEqual([`${a} start`]);
       const second = sender.react(a, { id: "first" }, "finish");
       const reply = sender.reply(b, "Pong!");
       finishActive();
