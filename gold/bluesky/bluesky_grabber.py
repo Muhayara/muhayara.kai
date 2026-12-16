@@ -36,13 +36,17 @@ from config import (
     LOG_FILE,
 )
 from polling import PollSchedule, retry_seconds
+from preflight import run_worker
 from whatsapp_notifier import (
     confirmed_links,
     REFERRAL_RE,
     normalize_referral_url,
     dispatch_referrals,
     warm_whatsapp_connection,
+    health_message,
+    reconnect_after_sleep,
     client,
+    close_client,
 )
 
 if sys.platform == "win32":
@@ -287,7 +291,10 @@ async def scan_once(client: httpx.AsyncClient, query: str) -> tuple[dict[str, di
 async def main():
     os.makedirs(BASE_DIR, exist_ok=True)
     load_seen_links_from_disk()
-    await warm_whatsapp_connection()
+    status = await warm_whatsapp_connection()
+    if status != "ready":
+        log.error(health_message(status))
+        raise SystemExit(1)
     schedule = PollSchedule(POLL_INTERVAL)
 
     log.info("=" * 64)
@@ -299,15 +306,16 @@ async def main():
     log.info("📲 Output Aktif        : WhatsApp Info AI")
     log.info("=" * 64)
 
-    http_client = client()
     try:
         while True:
+            if schedule.resumed():
+                await reconnect_after_sleep()
             stats["scans"] += 1
             started = time.monotonic()
             failed = False
             for query in SEARCH_QUERIES:
                 try:
-                    discovered, count, top_age, backoff_s = await scan_once(http_client, query)
+                    discovered, count, top_age, backoff_s = await scan_once(client(), query)
                     stats["last_posts"] = count
                     stats["last_top_age"] = top_age
                     if backoff_s > 0:
@@ -333,8 +341,8 @@ async def main():
     finally:
         uptime = datetime.now() - stats["start_time"]
         log.info(f"📊 Final Stats: {stats} | Uptime: {uptime}")
-        await http_client.aclose()
+        await close_client()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    run_worker("bluesky", main)

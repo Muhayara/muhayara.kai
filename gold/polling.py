@@ -22,6 +22,18 @@ class PollSchedule:
         self.failures = 0
         self.blocked_until = 0
 
+        self.sleep_offset = self._sleep_offset()
+
+    @staticmethod
+    def _sleep_offset():
+        # Linux CLOCK_BOOTTIME includes suspend, monotonic time does not.
+        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+
+    def resumed(self):
+        previous = self.sleep_offset
+        self.sleep_offset = self._sleep_offset()
+        return self.sleep_offset - previous > 1
+
     def pause(self, seconds):
         self.blocked_until = max(self.blocked_until, time.monotonic() + seconds)
 

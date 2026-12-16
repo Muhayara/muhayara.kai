@@ -4,7 +4,10 @@ import shutil
 from urllib.parse import urlparse
 
 from playwright.async_api import TimeoutError as BrowserTimeout
-from config import THREADS_BROWSER_DATA
+if __package__:
+    from .config import THREADS_BROWSER_DATA
+else:
+    from config import THREADS_BROWSER_DATA
 
 CHROMIUM_PROFILE = Path(THREADS_BROWSER_DATA)
 BRAVE_PROFILE = CHROMIUM_PROFILE.with_name("threads_brave_browser_data")

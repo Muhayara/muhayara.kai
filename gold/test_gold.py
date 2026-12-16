@@ -1,5 +1,11 @@
 """Offline regression tests. Run from the repo root with gold/.venv/bin/python gold/test_gold.py."""
 import asyncio
+from contextlib import redirect_stdout
+import io
+import socket
+import threading
+import httpx
+import preflight
 import json
 import time
 import logging
@@ -12,6 +18,123 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import whatsapp_notifier as notifier
 from polling import PollSchedule, retry_seconds
+
+
+class PreflightTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sources = {}
+        for name in ("threads", "bluesky"):
+            directory = self.root / name
+            directory.mkdir()
+            self.sources[name] = directory / "worker.py"
+        self.enterContext(patch.object(preflight, "SOURCES", self.sources))
+        self.enterContext(patch.object(notifier, "GOLD_SOCKET", str(self.root / "notify.sock")))
+        self.output = self.enterContext(redirect_stdout(io.StringIO()))
+
+    def test_preview_uses_only_get_and_rejects_an_invalid_destination_or_preview(self):
+        requests = []
+        health = "ready"
+        text = "*Referral Claude*\nhttps://claude.ai/referral/GoldTest_1234"
+
+        def handle(request):
+            requests.append((request.method, request.url.path))
+            data = {"status": health} if request.url.path == "/health" else {"text": text}
+            return httpx.Response(200, json=data)
+
+        def client():
+            return httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(handle))
+
+        with patch.object(preflight, "socket_problem", return_value=None), \
+                patch.object(notifier, "client", side_effect=client), \
+                patch.object(preflight, "supervise") as start:
+            self.assertEqual(preflight.launch(["bluesky"], preview=True), 0)
+            self.assertEqual(requests, [("GET", "/health"), ("GET", "/preview")])
+            text = "unexpected preview"
+            self.assertEqual(preflight.launch(["bluesky"], preview=True), 1)
+            self.assertNotIn(text, self.output.getvalue())
+            for health in ["offline", "group_unavailable", None, "invalid"]:
+                requests.clear()
+                self.assertEqual(preflight.launch(["bluesky"]), 1)
+                self.assertEqual(requests, [("GET", "/health")])
+            start.assert_not_called()
+
+    def test_socket_must_be_private_and_not_a_file(self):
+        endpoint = Path(notifier.GOLD_SOCKET)
+        self.assertIn("belum tersedia", preflight.socket_problem())
+        endpoint.touch(mode=0o600)
+        self.assertIn("0700", preflight.socket_problem())
+        endpoint.unlink()
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(endpoint))
+            endpoint.chmod(0o600)
+            self.assertIsNone(preflight.socket_problem())
+            self.root.chmod(0o755)
+            self.assertIsNotNone(preflight.socket_problem())
+
+    def test_profile_and_concurrent_start_are_checked_only_for_selected_sources(self):
+        profile = self.root / "profile"
+        with patch("threads.browser_session.monitor_profile", return_value=profile), \
+                patch.object(preflight, "check_bridge", AsyncMock(return_value=True)), \
+                patch.object(preflight, "supervise", return_value=0) as start:
+            self.assertEqual(preflight.launch(["threads"]), 1)
+            (profile / "Default").mkdir(parents=True)
+            lock = profile / "SingletonLock"
+            lock.symlink_to("missing-target")
+            self.assertEqual(preflight.launch(["threads", "bluesky"]), 1)
+            self.assertTrue(lock.is_symlink())
+            start.assert_not_called()
+            self.assertEqual(preflight.launch(["bluesky"]), 0)
+            lock.unlink()
+            with preflight.source_lock(self.sources["threads"]):
+                self.assertEqual(preflight.launch(["threads", "bluesky"]), 1)
+                self.assertEqual(preflight.launch(["bluesky"]), 0)
+            self.assertEqual(preflight.launch(["threads", "bluesky"]), 0)
+            self.assertEqual(start.call_count, 3)
+
+    def test_ctrl_c_stops_both_workers_and_releases_the_locks(self):
+        for script in self.sources.values():
+            script.write_text("""
+import signal
+from pathlib import Path
+root = Path(__file__).parent
+try:
+    (root / "started").touch()
+    signal.pause()
+except KeyboardInterrupt:
+    (root / "stopped").touch()
+""")
+        def interrupt_when_started(_):
+            for _ in range(250):
+                if all((p.parent / "started").exists() for p in self.sources.values()):
+                    raise KeyboardInterrupt
+                threading.Event().wait(0.01)
+            self.fail("workers did not start")
+
+        with patch.object(preflight, "profile_problem", return_value=None), \
+                patch.object(preflight, "check_bridge", AsyncMock(return_value=True)), \
+                patch.object(preflight, "time", Mock(sleep=interrupt_when_started, monotonic=time.monotonic)):
+            with self.assertRaises(KeyboardInterrupt):
+                preflight.launch(["threads", "bluesky"])
+        for script in self.sources.values():
+            with preflight.source_lock(script):
+                self.assertTrue((script.parent / "stopped").exists())
+
+    def test_wake_rechecks_until_ready_and_does_not_send(self):
+        with patch.object(PollSchedule, "_sleep_offset", side_effect=[1, 1, 301, 301]):
+            schedule = PollSchedule(3)
+            self.assertFalse(schedule.resumed())
+            self.assertTrue(schedule.resumed())
+            self.assertFalse(schedule.resumed())
+        health = AsyncMock(side_effect=["offline", "group_unavailable", "ready"])
+        with patch.object(notifier, "warm_whatsapp_connection", health), \
+                patch.object(notifier, "close_client", AsyncMock()) as close, \
+                patch.object(notifier, "client") as client, patch.object(asyncio, "sleep", AsyncMock()) as wait:
+            asyncio.run(notifier.reconnect_after_sleep())
+            close.assert_awaited_once()
+            self.assertEqual(health.await_count, 3)
+            self.assertEqual([item.args[0] for item in wait.await_args_list], [2, 4])
+            client.assert_not_called()
 
 
 class ScheduleTest(unittest.TestCase):

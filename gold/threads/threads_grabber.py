@@ -40,10 +40,13 @@ from config import (
 
 sys.path.insert(0, ROOT_DIR)
 from polling import PollSchedule, retry_seconds
+from preflight import run_worker
 from whatsapp_notifier import (
     confirmed_links,
     dispatch_referrals,
     warm_whatsapp_connection,
+    health_message,
+    reconnect_after_sleep,
     send_whatsapp_status_notice,
 )
 
@@ -309,10 +312,12 @@ async def check_login(page):
     try:
         if await verify_login(page):
             log.info("Sesi Threads terverifikasi.")
+            return True
         else:
             log.warning("Sesi Threads belum terverifikasi. Gunakan menu 7 untuk login.")
     except Exception as exc:
         log.warning("Pemeriksaan sesi gagal (%s).", type(exc).__name__)
+    return False
 
 
 _RECENT_TAB_JS = """({labels, clickIfInactive}) => {
@@ -647,9 +652,11 @@ async def process_discovered_items(items: dict[str, dict], query: str):
 
 
 async def main():
-    monitor_profile().mkdir(mode=0o700, parents=True, exist_ok=True)
     load_seen_links_from_disk()
-    await warm_whatsapp_connection()
+    status = await warm_whatsapp_connection()
+    if status != "ready":
+        log.error(health_message(status))
+        raise SystemExit(1)
     schedule = PollSchedule(POLL_INTERVAL)
 
     log.info("=" * 62)
@@ -666,7 +673,9 @@ async def main():
         page = context.pages[0] if context.pages else await context.new_page()
         attach_response_sniffer(page, schedule)
 
-        await check_login(page)
+        if not await check_login(page):
+            await context.close()
+            raise SystemExit(1)
 
         log.info("\n👀 Monitoring pencarian Recent Threads aktif 24/7!")
         log.info("   Tekan Ctrl+C untuk berhenti.\n")
@@ -677,6 +686,10 @@ async def main():
 
         try:
             while True:
+                if schedule.resumed():
+                    await reconnect_after_sleep()
+                    if not await check_login(page):
+                        raise SystemExit(1)
                 stats["scans"] += 1
                 started = time.monotonic()
                 failed = False
@@ -815,4 +828,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    run_worker("threads", main)

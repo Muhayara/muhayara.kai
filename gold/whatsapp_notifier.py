@@ -56,13 +56,44 @@ def client():
     return _client
 
 
+async def close_client():
+    global _client
+    current, _client = _client, None
+    if current is not None:
+        await current.aclose()
+
+
+def health_message(status):
+    return {
+        "offline": "WhatsApp Bot 2 belum terhubung. Tunggu koneksi bot.",
+        "group_unavailable": "Info AI di Muhayara Corp belum terverifikasi. Periksa keanggotaan dan konfigurasi grup.",
+        "timeout": "Bot 2 belum merespons. Coba lagi setelah koneksi pulih.",
+    }.get(status, "Socket bot tidak merespons dengan benar. Periksa Bot 2 dan GOLD_SOCKET.")
+
+
 async def warm_whatsapp_connection():
     try:
-        response = await client().get("/health")
-        return response.json()["status"]
-    except (httpx.HTTPError, ValueError, KeyError):
-        log.warning("Socket WhatsApp belum siap. Periksa GOLD_SOCKET dan koneksi bot.")
-        return "offline"
+        async with asyncio.timeout(6):
+            response = await client().get("/health")
+            response.raise_for_status()
+            status = response.json()["status"]
+            if status in ("ready", "offline", "group_unavailable"):
+                return status
+    except (TimeoutError, httpx.TimeoutException):
+        return "timeout"
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        pass
+    return "unavailable"
+
+
+async def reconnect_after_sleep():
+    await close_client()
+    delay = 2
+    while (status := await warm_whatsapp_connection()) != "ready":
+        log.warning("%s Pemeriksaan ulang dalam %d detik.", health_message(status), delay)
+        await asyncio.sleep(delay)
+        delay = min(30, delay * 2)
+    log.info("WhatsApp dan grup siap setelah laptop aktif kembali.")
 
 
 async def send_whatsapp_status_notice(notice: str) -> bool:
@@ -113,18 +144,22 @@ async def dispatch_referrals(urls) -> dict[str, str]:
     return results
 
 
-async def interactive_test():
-    status = await warm_whatsapp_connection()
-    if status != "ready":
-        print("WhatsApp belum terhubung atau grup Info AI belum terverifikasi.")
-        return
+async def show_preview():
     try:
-        response = await client().get("/preview")
-        print("Pratinjau lokal • Muhayara Corp / Info AI")
-        print(response.json()["text"])
-    except (httpx.HTTPError, ValueError, KeyError):
-        print("Gagal mengambil pratinjau.")
+        async with asyncio.timeout(4):
+            response = await client().get("/preview")
+            response.raise_for_status()
+            text = response.json()["text"]
+            if text == "*Referral Claude*\nhttps://claude.ai/referral/GoldTest_1234":
+                print("Pratinjau lokal • Muhayara Corp / Info AI")
+                print(text)
+                return True
+    except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+        pass
+    print("[GAGAL] Pratinjau lokal tidak tersedia atau formatnya tidak sesuai.")
+    return False
 
 
 if __name__ == "__main__":
-    asyncio.run(interactive_test())
+    from preflight import launch, SOURCES
+    raise SystemExit(launch(list(SOURCES), preview=True))

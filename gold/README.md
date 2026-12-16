@@ -29,8 +29,8 @@ gold/.venv/bin/python -m playwright install chromium
    socket yang sama untuk dua instans bot. Biarkan `GOLD_SOCKET` kosong untuk
    menonaktifkan integrasi.
 2. Mulai Bot 2 dengan `pnpm dev` di PC. Di terminal kedua jalankan
-   `bash gold/menu.sh`. Menu 6 memeriksa koneksi dan menampilkan pratinjau
-   lokal tanpa mengirim ke grup.
+   `bash gold/menu.sh`. Menu 6 memeriksa kesiapan kedua sumber dan menampilkan
+   pratinjau lokal tanpa memulai pemantauan atau mengirim pesan.
 3. Hentikan pemantau Threads sebelum memilih 7. Jika Brave terpasang, Gold
    membuka Brave biasa dengan profil khusus. Login Instagram di tab Instagram,
    kemudian pilih Lanjutkan dengan Instagram di tab Threads. Bila tab Threads
@@ -42,6 +42,25 @@ gold/.venv/bin/python -m playwright install chromium
 4. Menu 1 memulai kedua sumber. Pilih 2 untuk Threads saja atau 3 untuk
    Bluesky saja. Saat pemantauan berjalan, temuan baru dapat memicu pesan
    nyata ke grup. Gunakan Ctrl+C untuk berhenti.
+
+## Pemeriksaan sebelum mulai
+
+Menu 1–3 menjalankan pemeriksaan otomatis untuk sumber yang dipilih. Kamu
+bisa langsung memilih sumber tanpa membuka menu 6 terlebih dahulu. Pemeriksaan
+memastikan socket privat milik pengguna bot, WhatsApp terhubung, dan grup
+Info AI terhubung ke komunitas Muhayara Corp. Bot memverifikasi tujuan lewat
+`GET /health`. Menu 6 juga mengambil contoh pesan lewat `GET /preview`.
+
+Gold mengunci tiap sumber selama pemantauan. Jika sumber sudah aktif,
+hentikan dengan Ctrl+C di terminal asal. Untuk Threads, pemeriksaan lokal
+memastikan profil tersedia dan bebas dipakai. Status login diperiksa saat
+browser pemantau terbuka, sebelum pemindaian pertama. Jika login gagal,
+gunakan menu 7. Menu 3 bisa digunakan tanpa profil Threads.
+
+Setelah laptop bangun dari tidur, pemantau memeriksa ulang koneksi dan
+tujuan grup sebelum putaran berikutnya. Jika bot belum siap, Gold mencoba
+lagi setelah 2 detik lalu memperpanjang jeda hingga 30 detik. Threads juga
+memeriksa ulang sesi. Gold hanya berjalan saat dimulai secara manual.
 
 ## Kecepatan dan konfirmasi
 
@@ -90,7 +109,7 @@ log, tangkapan layar, lingkungan Python dan konfigurasi rahasia tetap lokal.
 ## Menambah sumber
 
 Tambahkan pemantau dalam subfolder sendiri lalu daftarkan skrip di daftar
-`SOURCES` pada `menu.sh`. Gunakan `dispatch_referrals` dari
+`SOURCES` pada `preflight.py` dan opsi pemanggilnya di `menu.sh`. Gunakan `dispatch_referrals` dari
 `whatsapp_notifier.py` untuk mengirim daftar URL kanonis dan tunggu hasil per
 tautan. Tandai selesai hanya saat menerima `notified` atau `duplicate`.
 Sumber tidak boleh menentukan penerima. Untuk permintaan API baru, gunakan
