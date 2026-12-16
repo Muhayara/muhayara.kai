@@ -10,6 +10,7 @@ import type { Logger } from "pino";
 import sharp, { type WebpOptions } from "sharp";
 import type { AppEnv } from "../../config/env.js";
 import type { AuditService } from "../audit/audit-service.js";
+import { LOCAL_MEDIA_INPUT_ARGS } from "../downloader/media-normalizer.js";
 import { hasSystemBinary } from "../downloader/ytdlp-runner.js";
 import type { QueueSnapshot } from "../health/health-service.js";
 import { MediaJobQueue, type QueueWaitListener } from "../media-job-queue.js";
@@ -106,14 +107,15 @@ export interface MediaProbeSummary {
   readonly audioDurationSec: number;
 }
 
-export async function probeMediaFile(filePath: string): Promise<MediaProbeSummary> {
+export async function probeMediaFile(filePath: string, localVideo = false): Promise<MediaProbeSummary> {
   const res = await runMediaProcess(
     "ffprobe",
     [
       "-v",
       "error",
+      ...(localVideo ? LOCAL_MEDIA_INPUT_ARGS : []),
       "-show_entries",
-      "format=duration:stream=codec_type,codec_name,width,height,duration,avg_frame_rate:stream_tags=alpha_mode",
+      "format=duration:stream=codec_type,codec_name,width,height,duration,avg_frame_rate:stream_tags=alpha_mode:stream_disposition=attached_pic",
       "-of",
       "json",
       filePath,
@@ -127,6 +129,7 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
 
   const parsed = JSON.parse(res.stdout || "{}") as {
     streams?: Array<{
+      disposition?: { attached_pic?: number };
       codec_type?: string;
       codec_name?: string;
       avg_frame_rate?: string;
@@ -149,7 +152,7 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeSummar
 
   for (const s of parsed.streams ?? []) {
     const sDur = Number(s.duration ?? 0);
-    if (s.codec_type === "video") {
+    if (s.codec_type === "video" && !s.disposition?.attached_pic) {
       if (!hasVideo) {
         const [numerator, denominator] = (s.avg_frame_rate ?? "").split("/").map(Number);
         const fps = (numerator ?? 0) / (denominator ?? 1);
@@ -730,13 +733,14 @@ export class StickerService {
     return 24;
   }
 
-  public async hasAudioStream(filePath: string): Promise<boolean> {
-    try {
-      const probe = await probeMediaFile(filePath);
-      return probe.hasAudio;
-    } catch {
-      return false;
-    }
+  public probeSoundVideo(filePath: string, onQueued?: QueueWaitListener): Promise<MediaProbeSummary> {
+    return this.lightQueue.add(async () => {
+      const probe = await probeMediaFile(filePath, true);
+      if (!probe.hasVideo || !probe.width || !probe.height) {
+        throw new Error("File tidak memiliki trek video yang dapat dibaca.");
+      }
+      return probe;
+    }, onQueued);
   }
 
   private async renderStaticWebpViaSharp(
@@ -976,6 +980,7 @@ export class StickerService {
     soundVideo?: MediaProbeSummary,
     maxBytesOverride?: number,
     maxFpsOverride?: number,
+    resolution?: number,
   ): Promise<number> {
     const effectiveMaxBytes = Math.max(
       100 * 1024,
@@ -1021,7 +1026,12 @@ export class StickerService {
     const seen = new Set<string>();
     const pushProfile = (fps: number, q: number, detail: number): void => {
       const clampedFps = Math.max(1, Math.min(effectiveMaxFps, fps));
-      const key = `${clampedFps}:${detail}`;
+      // Keep the WA canvas at 512. Only reduce the requested detail on size fallback.
+      if (resolution !== undefined) {
+        const target = Math.max(16, Math.min(512, Math.floor(resolution / 2) * 2));
+        detail = profiles.length ? Math.min(detail, target) : target;
+      }
+      const key = resolution === undefined ? `${clampedFps}:${detail}` : `${clampedFps}:${detail}:${q}`;
       if (seen.has(key)) return;
       seen.add(key);
       profiles.push({ fps: clampedFps, q, dur: maxSeconds, detail });
@@ -1047,7 +1057,7 @@ export class StickerService {
       for (let i = 0; i < profiles.length; i++) {
         const p = profiles[i]!;
         const sourceFps = soundVideo?.videoFps || p.fps;
-        const filter = buildStickerVideoFilter(cropMode, Math.min(p.fps, sourceFps), p.detail);
+        const filter = buildStickerVideoFilter(cropMode, Math.min(p.fps, sourceFps), p.detail, resolution === undefined ? 128 : 16);
         const res = await runMediaProcess(
           "ffmpeg",
           [
@@ -1921,6 +1931,8 @@ export class StickerService {
   public async createSoundStickerFromVideo(params: {
     readonly actorId: string;
     readonly videoPath: string;
+    readonly videoProbe?: MediaProbeSummary;
+    readonly resolution?: number;
     readonly packMeta?: StickerExifMetadata;
     readonly cropMode?: StickerCropMode;
     readonly maxDurationSec?: number;
@@ -1949,7 +1961,7 @@ export class StickerService {
 
     try {
       const result = await this.heavyQueue.add(async (): Promise<GeneratedSoundStickerResult> => {
-        const probe = await probeMediaFile(params.videoPath);
+        const probe = params.videoProbe ?? await probeMediaFile(params.videoPath, true);
         if (!probe.hasVideo) {
           throw new Error("File tidak memiliki stream visual untuk dijadikan stiker.");
         }
@@ -1975,6 +1987,7 @@ export class StickerService {
             probe,
             effectiveMaxBytes,
             effectiveMaxFps,
+            params.resolution,
           ),
           this.transcodeAudioToOpus(
             params.videoPath,
@@ -2087,7 +2100,7 @@ export class StickerService {
               fs.writeFileSync(stickerPath, rawWebp);
             }
           } else if (params.visualKind === "video") {
-            const probe = await probeMediaFile(params.visualPath);
+            const probe = await probeMediaFile(params.visualPath, true);
             await this.renderAnimatedWebpWithExif(
               params.visualPath,
               stickerPath,
@@ -2097,6 +2110,7 @@ export class StickerService {
               probe,
               effectiveMaxBytes,
               effectiveMaxFps,
+              params.resolution,
             );
           } else {
             await this.renderStaticWebpWithExif(params.visualPath, stickerPath, meta, cropMode, {

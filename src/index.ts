@@ -205,8 +205,7 @@ async function main(): Promise<void> {
     canSendToGroup: (jid) => isSelfMode
       ? !envBlacklistedGroupSet.has(jid) && !store.isGroupBlacklisted(jid)
       : store.isGroupWhitelisted(jid),
-    sendReminder: ({ chatId, text, mentions, canSend }) =>
-      connection.sender.replyWithMentions(chatId, text, mentions ?? [], undefined, canSend),
+    sendReminder: params => connection.sender.sendReminder(params),
   });
   const healthService = new HealthService({
     env,

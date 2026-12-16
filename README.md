@@ -25,6 +25,7 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
     - `.ttp <teks>`: stiker teks transparan 512×512.
     - `.qc [putih|gelap] <teks>`: stiker bubble chat WhatsApp otentik (lebar dinamis, jam sebaris, ekor bubble, foto profil WA asli, dan nama profil WA `pushName`/`notify`).
   - **AI Ultra HD & Penghapus Background (`.hd`, `.removebg`):** penjernih `2x` / `4x` Ultra HD (`.hd`, `.hd 4`) dan hapus background menjadi PNG transparan (`.removebg`) atau langsung Stiker WA transparan (`.removebg s`).
+  - **Detail video stiker suara** — `.sac 64p 15fps` memulai pemrosesan pada detail 64 piksel dan maksimal 15 FPS. Kanvas akhir tetap 512 × 512. Video tanpa suara dapat digabung dengan audio pada langkah kedua. Video yang gagal diperiksa tidak disimpan sebagai draf.
   - **Info media (`.mediainfo`)** — Balas video, audio, voice note atau dokumen video/audio hingga 35 MB. Laporan menampilkan durasi, ukuran, bitrate total, codec dan detail audio. Untuk video, bot juga membaca resolusi tampilan, rotasi, rasio dan FPS. Tanda `—` berarti data tidak tersedia. Pengukuran berlaku untuk file yang diterima WhatsApp.
   - **Konversi Balik Cerdas (`.toimg`):** stiker statis → PNG, stiker animasi → GIF (dengan pemangkasan margin transparan otomatis), Sound Sticker → video MP4 bersuara inline (`.toimg webm` untuk WebM transparan, `.toimg mp3` untuk audio).
   - **Pembuka Media View-Once / 1x Lihat (`.rvo`, `.vo`, `.buka`, `.rvo dm`):** lengkap dengan cache metadata RAM anti-*stripped mediaKey* untuk Foto, Video, dan Voice Note 1x lihat.
@@ -32,7 +33,8 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
   - Perlindungan **Anti-Link WA**, sapaan masuk & keluar grup (`.welcome` ↔ `.goodbye`), mode senyap member biasa (`.mute`), izin kirim pesan (`.group admin` / `.group semua` / `.group close` / `.group open`) dan edit info grup (`.group lock/unlock`), `.hidetag` & `.tagall`, manajemen anggota & tautan seimbang, serta hapus pesan (`.del`).
 - **AI Assistant, Vision & Utilitas Produktivitas (`.ai`, `.aimodel`, `.remind`, `.calc`, `.tr`):**
   - Berbasis `@google/genai` (`Interactions API` `v1`), mendukung percakapan berlanjut, analisa foto/gambar, dan pergantian model live (`.aimodel`).
-  - **Pengingat Persisten WIB (`.remind`)**, **Kalkulator Ilmiah Aman (`.calc`)** tanpa `eval`, dan **Penerjemah Instan (`.tr`)**.
+  - **Pengingat persisten WIB** — Contoh `.remind 1jam30menit Rapat` atau `.remind 07:30 Sarapan`. Tanggal spesifik harus valid. Bot menandai pengingat selesai setelah server WhatsApp mengonfirmasi ID pesan. Jika koneksi terputus sebelum pengiriman dimulai, pengingat tetap menunggu. Jika WhatsApp menolak pesan, bot dapat mencoba lagi selama masa toleransi 15 menit. Jika konfirmasi hilang setelah pengiriman dimulai, status `unconfirmed` dicatat tanpa pengiriman ulang otomatis untuk menghindari duplikat.
+  - **Kalkulator Ilmiah Aman (`.calc`)** tanpa `eval`, dan **Penerjemah Instan (`.tr`)**.
 - **Hardening Server 24/7 (`AUTH_STORAGE=sqlite`, Anti Restart-Loop, Backup Google Drive & Zero-Reboot Maintenance):**
   - Penyimpanan sesi Baileys & Signal keys atomik di SQLite WAL terpisah (`./data/auth.db` via `pnpm auth:migrate`).
   - Keluar bersih dengan **exit code `42`** + `RestartPreventExitStatus=42` saat `401 Logged Out` agar `systemd` maupun supervisor chroot tidak restart-loop.

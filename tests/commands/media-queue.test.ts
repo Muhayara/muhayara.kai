@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { AiService } from "../../src/services/ai/ai-service.js";
 import { createAiCommand } from "../../src/commands/ai/ai.js";
 import { createAntreanCommand } from "../../src/commands/tools/antrean.js";
@@ -260,12 +261,84 @@ describe("Media queue admission", () => {
     await expect(queue.add(async () => 6, notify)).resolves.toBe(6);
   });
 
+  it("rejects corrupt videos before saving a sound draft even for GIFs or explicit drafts", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sound-invalid-"));
+    const drafts = createSoundStickerDraftStore();
+    try {
+      const env = parseEnv({ OWNER_NUMBERS: "10000001", DB_PATH: path.join(root, "test.db") });
+      const service = new StickerService(env, pino({ level: "silent" }));
+      const command = createSoundStickerCropCommand(service, true, ".", drafts);
+      for (const mode of ["video", "gif", "draft"]) {
+        const ctx = makeCtx("video");
+        const filePath = path.join(root, "broken.mp4");
+        fs.writeFileSync(filePath, "not a movie");
+        ctx.quoted.media.rawMediaMessage.gifPlayback = mode === "gif";
+        ctx.downloadMedia.mockResolvedValue({ filePath, cleanup() { fs.unlinkSync(filePath); } });
+        const args = mode === "draft" ? ["draft"] : [];
+        await command.run(ctx, args, args.join(" "));
+        expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("tidak dapat dibaca"));
+        expect(ctx.sendSoundSticker).not.toHaveBeenCalled();
+        expect(fs.existsSync(filePath)).toBe(false);
+        expect(drafts.size).toBe(0);
+      }
+    } finally {
+      drafts.clear();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("applies 64p and 15fps to direct and two-step video without shrinking the sticker canvas", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sound-detail-"));
+    const drafts = createSoundStickerDraftStore();
+    try {
+      const env = parseEnv({ OWNER_NUMBERS: "10000001", DB_PATH: path.join(root, "test.db") });
+      const logger = pino({ level: "silent" });
+      const info = vi.spyOn(logger, "info");
+      const service = new StickerService(env, logger);
+      const cmd = createSoundStickerCropCommand(service, true, ".", drafts);
+      const video = path.join(root, "source.mp4");
+      const silent = path.join(root, "silent.mp4");
+      execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=180x320:r=30",
+        "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "1", "-c:v", "libx264", "-c:a", "aac", video]);
+      execFileSync("ffmpeg", ["-v", "error", "-i", video, "-c:v", "copy", "-an", silent]);
+      const outputs: Buffer[] = [];
+      const run = async (kind: "video" | "audio", filePath: string, args: string[]) => {
+        const ctx = makeCtx(kind);
+        ctx.downloadMedia.mockResolvedValue({ filePath, cleanup() {} });
+        await cmd.run({ ...ctx, sendSoundSticker: async payload => {
+          outputs.push(fs.readFileSync(payload.stickerFilePath));
+          return "fixture";
+        } }, args, args.join(" "));
+      };
+      await run("video", video, ["64p", "15fps"]);
+      expect(outputs).toHaveLength(1);
+      await run("video", silent, ["64p", "15fps"]);
+      expect(drafts.size).toBe(1);
+      await run("audio", video, []);
+      expect(drafts.size).toBe(0);
+      expect(outputs).toHaveLength(2);
+      for (const output of outputs) {
+        const metadata = await sharp(output).metadata();
+        expect(metadata.width).toBe(512);
+        expect(metadata.height).toBe(512);
+        expect(metadata.pages).toBe(15);
+      }
+      const frames = info.mock.calls.filter(call => call[1] === "Animated WebP sticker encoded");
+      expect(frames).toHaveLength(2);
+      for (const [profile] of frames) expect(profile).toMatchObject({ detail: 64, fps: 15 });
+      expect(fs.readdirSync(path.join(root, "tmp"))).toHaveLength(0);
+    } finally {
+      drafts.clear();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("passes the wait count from the service to .toimg and .sac, and rejects a full queue before download", async () => {
     const soundResult = { stickerFilePath: "sticker", audioFilePath: "audio", cleanup() {} };
     const sticker = {
       isQueueFull: false,
       defaultPackMeta: { packName: "test", publisher: "test" },
-      hasAudioStream: async () => true,
+      probeSoundVideo: async () => ({ hasAudio: true }),
       convertStickerMedia: async ({ onQueued }: { onQueued: (n: number) => unknown }) => {
         onQueued(2);
         return { kind: "png", filePath: "image", cleanup() {} };

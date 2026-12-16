@@ -18,6 +18,7 @@ it("validates a snapshot in a temporary copy and rejects corrupted archives", ()
         CREATE TABLE whitelisted_groups (settings_json TEXT);
         INSERT INTO whitelisted_groups VALUES ('{"muted":true}');
         CREATE TABLE reminders (status TEXT, trigger_at INTEGER, message TEXT);
+        INSERT INTO reminders VALUES ('unconfirmed', 1, 'private fixture reminder');
         INSERT INTO reminders VALUES ('done', 1, 'private fixture reminder');
       `);
     } finally {
@@ -37,6 +38,7 @@ it("validates a snapshot in a temporary copy and rejects corrupted archives", ()
     expect(verified.stdout).toContain("Whitelist: 1 pengguna (1 punya LID), 1 grup.");
     expect(verified.stdout).toContain("mute 1");
     expect(verified.stdout).toContain("1 selesai");
+    expect(verified.stdout).toContain("1 belum dikonfirmasi");
     expect(verified.stdout).not.toContain("private fixture reminder");
     expect(fs.readFileSync(archive)).toEqual(gzip);
     expect(fs.readdirSync(dir).sort()).toEqual(["bot-fixture.db.gz", "fixture.db"]);

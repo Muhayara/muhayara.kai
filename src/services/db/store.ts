@@ -106,7 +106,7 @@ export interface AiSessionRow {
   readonly updatedAt: number;
 }
 
-export type ReminderStatus = "pending" | "done" | "missed" | "cancelled";
+export type ReminderStatus = "pending" | "unconfirmed" | "done" | "missed" | "cancelled";
 
 export interface ReminderRow {
   readonly id: number;
@@ -508,7 +508,8 @@ export class BotDatabase {
     this.sqlite.exec("BEGIN IMMEDIATE");
     try {
       this.sqlite.prepare("DELETE FROM whitelisted_groups WHERE jid = ?").run(jid);
-      this.sqlite.prepare("UPDATE reminders SET status = 'cancelled' WHERE chat_id = ? AND status = 'pending'").run(jid);
+      // A negative ACK arriving after re-add must not requeue an old reminder.
+      this.sqlite.prepare("UPDATE reminders SET status = 'cancelled' WHERE chat_id = ? AND status IN ('pending', 'unconfirmed')").run(jid);
       this.sqlite.exec("COMMIT");
     } catch (err) {
       this.sqlite.exec("ROLLBACK");
@@ -1075,11 +1076,16 @@ export class BotDatabase {
     return !!this.sqlite.prepare("SELECT 1 FROM reminders WHERE id = ? AND status = 'pending'").get(id);
   }
 
-  public updateReminderStatus(id: number, status: ReminderStatus): boolean {
+  public updateReminderStatus(id: number, status: "cancelled" | "missed" | "unconfirmed"): boolean {
     const res = this.sqlite
       .prepare(`UPDATE reminders SET status = ? WHERE id = ? AND status = 'pending'`)
       .run(status, id);
     return Number(res.changes) > 0;
+  }
+
+  public settleReminder(id: number, status: "done" | "pending" | "cancelled"): boolean {
+    return this.sqlite.prepare("UPDATE reminders SET status = ? WHERE id = ? AND status = 'unconfirmed'")
+      .run(status, id).changes === 1;
   }
 
   public cancelReminderById(id: number, userId: string, allowAnyOwner: boolean = false): boolean {

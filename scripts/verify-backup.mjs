@@ -57,10 +57,11 @@ function inspectSnapshot(filePath) {
       SELECT count(*) AS total,
              count(CASE WHEN status = 'pending' THEN 1 END) AS pending,
              count(CASE WHEN status = 'done' THEN 1 END) AS done,
+             count(CASE WHEN status = 'unconfirmed' THEN 1 END) AS unconfirmed,
              count(CASE WHEN status = 'missed' THEN 1 END) AS missed,
              count(CASE WHEN status = 'cancelled' THEN 1 END) AS cancelled,
              count(CASE WHEN status = 'pending' AND trigger_at <= ? THEN 1 END) AS overdue,
-             count(CASE WHEN status IS NULL OR status NOT IN ('pending', 'done', 'missed', 'cancelled') THEN 1 END) AS invalidStatus,
+             count(CASE WHEN status IS NULL OR status NOT IN ('pending', 'unconfirmed', 'done', 'missed', 'cancelled') THEN 1 END) AS invalidStatus,
              count(CASE WHEN typeof(trigger_at) <> 'integer' OR trigger_at <= 0 THEN 1 END) AS invalidTrigger
       FROM reminders
     `).get(Date.now());
@@ -99,7 +100,7 @@ if (!archive || extra.length > 0 || !/^bot-.+\.db\.gz$/.test(path.basename(archi
     console.log(`Whitelist: ${whitelist.users} pengguna (${whitelist.usersWithLid} punya LID), ${whitelist.groups} grup.`);
     console.log(`Pengaturan grup: ${groupSettings.custom} berisi opsi, ${groupSettings.defaults} bawaan kosong, ${groupSettings.invalid} tidak valid.`);
     console.log(`Aktif per grup: antilink ${groupSettings.antilink}, welcome ${groupSettings.welcome}, goodbye ${groupSettings.goodbye}, mute ${groupSettings.muted}.`);
-    console.log(`Pengingat: ${reminders.total} total, ${reminders.pending} pending (${reminders.overdue} lewat jadwal), ${reminders.done} selesai, ${reminders.missed} terlewat, ${reminders.cancelled} batal.`);
+    console.log(`Pengingat: ${reminders.total} total, ${reminders.pending} pending (${reminders.overdue} lewat jadwal), ${reminders.done} selesai, ${reminders.unconfirmed} belum dikonfirmasi, ${reminders.missed} terlewat, ${reminders.cancelled} batal.`);
     console.log(`Data pengingat tidak valid: ${reminders.invalidStatus} status, ${reminders.invalidTrigger} waktu.`);
     if (groupSettings.invalid || reminders.invalidStatus || reminders.invalidTrigger) {
       console.error("Verifikasi gagal. Ada data aplikasi yang tidak valid.");

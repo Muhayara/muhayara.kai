@@ -53,7 +53,12 @@ export function parseReminderCommandInput(
       return null;
     }
 
-    const triggerAtMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0) - WIB_OFFSET_MS;
+    // Date.UTC normalizes invalid dates (e.g. 31 April) into the following month.
+    const local = Date.UTC(year, month - 1, day, hour, minute);
+    if (new Date(local).getUTCDate() !== day) {
+      throw new Error("Tanggal pengingat tidak valid. Periksa jumlah hari pada bulan tersebut.");
+    }
+    const triggerAtMs = local - WIB_OFFSET_MS;
     const diff = triggerAtMs - nowMs;
     if (diff < MIN_DURATION_MS || diff > MAX_DURATION_MS) {
       throw new Error(
@@ -102,7 +107,7 @@ export function parseReminderCommandInput(
   }
 
   // Format 3: Komposit durasi relatif `1h30m`, `15m`, `45s`, `2jam`, `10menit`, `1hari`
-  const unitRegex = /(\d+)\s*(d|hari|h|j|jam|m|min|menit|s|sec|detik)/gi;
+  const unitRegex = /(\d+)\s*(hari|jam|menit|min|detik|sec|d|h|j|m|s)/gy;
   let totalMs = 0;
   let matchedChars = 0;
   let m: RegExpExecArray | null;
@@ -140,6 +145,15 @@ export function parseReminderCommandInput(
   };
 }
 
+export interface ReminderDelivery {
+  readonly chatId: string;
+  readonly text: string;
+  readonly mentions?: readonly string[];
+  readonly claim: () => boolean;
+}
+
+export type ReminderResult = "accepted" | "rejected" | "unconfirmed" | "skipped";
+
 export interface SchedulerServiceDeps {
   readonly store: BotDatabase;
   readonly tmpRoot: string;
@@ -147,12 +161,7 @@ export interface SchedulerServiceDeps {
   readonly audit?: AuditService;
   readonly isConnected?: () => boolean;
   readonly canSendToGroup?: (chatId: string) => boolean;
-  readonly sendReminder: (params: {
-    readonly chatId: string;
-    readonly text: string;
-    readonly mentions?: readonly string[];
-    readonly canSend: () => boolean;
-  }) => Promise<string | undefined>;
+  readonly sendReminder: (params: ReminderDelivery) => Promise<ReminderResult>;
   readonly tickIntervalMs?: number;
 }
 
@@ -216,10 +225,12 @@ export class SchedulerService {
       for (const row of dueRows) {
         const isGroup = isGroupJid(row.chatId);
         // The batch and the Sender queue can each outlive a cancellation.
+        const hasAccess = () => !isGroup ||
+          (this.deps.canSendToGroup?.(row.chatId) ?? this.deps.store.isGroupWhitelisted(row.chatId));
         const canSend = () => {
-          const { store, canSendToGroup } = this.deps;
+          const { store } = this.deps;
           if (!store.isReminderPending(row.id)) return false;
-          if (isGroup && !(canSendToGroup?.(row.chatId) ?? store.isGroupWhitelisted(row.chatId))) {
+          if (!hasAccess()) {
             store.updateReminderStatus(row.id, "cancelled");
             return false;
           }
@@ -251,17 +262,27 @@ export class SchedulerService {
         ].join("\n");
 
         try {
-          const messageId = await this.deps.sendReminder({
+          const result = await this.deps.sendReminder({
             chatId: row.chatId,
             text: body,
-            canSend,
+            // Persist before handing the message to WhatsApp. A crash or a lost
+            // ACK must never cause an automatic duplicate after restart.
+            claim: () => canSend() && this.deps.store.updateReminderStatus(row.id, "unconfirmed"),
             ...(isGroup ? { mentions: [row.userId] } : {}),
           });
-          if (!messageId) {
-            if (!canSend()) continue;
-            throw new Error("Pengiriman pengingat belum menghasilkan ID pesan.");
+          if (result === "skipped") continue;
+          if (result !== "accepted") {
+            if (result === "rejected") {
+              this.deps.store.settleReminder(row.id, hasAccess() ? "pending" : "cancelled");
+            }
+            this.deps.logger.warn({ reminderId: row.id, result }, "Pengingat belum dikonfirmasi WhatsApp");
+            this.deps.audit?.record({
+              actorId: row.userId, action: "COMMAND", target: "scheduler.reminder.deliver",
+              status: "failed", severity: "warning", detail: { reminderId: row.id, result },
+            });
+            continue;
           }
-          if (!this.deps.store.updateReminderStatus(row.id, "done")) continue;
+          if (!this.deps.store.settleReminder(row.id, "done")) continue;
           sent += 1;
           this.deps.audit?.record({
             actorId: row.userId,
@@ -274,7 +295,7 @@ export class SchedulerService {
         } catch (err) {
           this.deps.logger.warn(
             { reminderId: row.id, err: String(err) },
-            "Gagal mengirim pengingat (akan dicoba ulang pada tick berikutnya)",
+            "Gagal mengirim pengingat. Hanya status pending yang akan dicoba ulang.",
           );
         }
       }

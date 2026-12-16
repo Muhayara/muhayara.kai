@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import type { WASocket } from "@whiskeysockets/baileys";
 import { Sender } from "../../src/core/sender.js";
 import { IntakeFilter } from "../../src/core/intake.js";
@@ -6,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { proto, useMultiFileAuthState } from "@whiskeysockets/baileys";
 import pino from "pino";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCalcCommand, evaluateSafeMathExpression } from "../../src/commands/tools/calc.js";
 import { createRemindCommand } from "../../src/commands/tools/remind.js";
 import { createTranslateCommand } from "../../src/commands/tools/translate.js";
@@ -112,6 +114,110 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
     expect(replies.at(-1)).toContain("Good morning friend");
   });
 
+  it("parses complete duration units, composites and rejects leftover text", () => {
+    const now = Date.UTC(2026, 11, 16);
+    for (const [spec, seconds] of Object.entries({
+      "15menit": 900, "2jam": 7200, "1hari": 86400, "30detik": 30, "10min": 600, "30sec": 30,
+      "1h30m": 5400, "1JAM30menit10detik": 5410, "1d2j15m": 94500,
+    })) {
+      expect(parseReminderCommandInput(spec + " tes", now)).toEqual({ triggerAtMs: now + seconds * 1000, message: "tes" });
+    }
+    expect(parseReminderCommandInput("3jamx tes", now)).toBeNull();
+    expect(() => parseReminderCommandInput("9detik tes", now)).toThrow(/minimal/);
+  });
+
+  it("rejects rolled-over calendar dates, including non-leap February, before saving", async () => {
+    const now = Date.UTC(2026, 11, 16);
+    for (const date of ["2027-02-29", "2027-02-30", "2027-04-31", "2027-11-31"]) {
+      expect(() => parseReminderCommandInput(date + " 08:00 tes", now)).toThrow(/Tanggal/);
+    }
+    expect(parseReminderCommandInput("2028-02-29 00:15 tes", Date.UTC(2028, 0, 1))?.triggerAtMs)
+      .toBe(Date.UTC(2028, 1, 28, 17, 15));
+    const replies: string[] = [];
+    await createRemindCommand(db).run(makeToolCtx(replies), ["2027-04-31", "08:00", "tes"], "2027-04-31 08:00 tes");
+    expect(replies[0]).toContain("Tanggal");
+    expect(db.listDuePendingReminders(Number.MAX_SAFE_INTEGER)).toHaveLength(0);
+  });
+
+  it.each(["accepted", "rejected", "disconnect", "timeout", "stalled", "wrong-id", "exception", "offline"])(
+    "persists the correct reminder outcome for %s across restart", async mode => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reminder-ack-"));
+      const file = path.join(dir, "fixture.db");
+      const now = Date.now();
+      const userId = "fixture@s.whatsapp.net";
+      const ws = Object.assign(new EventEmitter(), { isOpen: mode !== "offline" });
+      let attempts = 0;
+      const socket = {
+        ws,
+        async sendMessage(_chat: string, _content: unknown, { messageId }: { messageId: string }) {
+          attempts++;
+          if (attempts === 1 && mode === "stalled") return new Promise(() => {});
+          if (attempts === 1 && mode === "exception") throw new Error("lost connection");
+          if (attempts === 1 && mode === "disconnect") {
+            ws.isOpen = false;
+            ws.emit("close");
+          } else if (attempts > 1 || mode !== "timeout") {
+            ws.emit("TAG:" + messageId, { tag: "ack", attrs: {
+              class: "message", id: mode === "wrong-id" ? "other" : messageId,
+              error: attempts === 1 && mode === "rejected" ? "503" : undefined,
+            } });
+          }
+          return { key: { id: messageId } };
+        },
+      } as unknown as WASocket;
+      const sender = new Sender(() => socket, new IntakeFilter({ dmOnly: false }), silentLogger, dir);
+      const run = async (first: boolean) => {
+        const store = new BotDatabase(file);
+        try {
+          if (first) store.createReminder({ userId, chatId: userId, triggerAt: now, message: "fixture" });
+          const scheduler = new SchedulerService({
+            store, tmpRoot: dir, logger: silentLogger, sendReminder: params => sender.sendReminder(params),
+          });
+          const tick = scheduler.processDueReminders(now + (first ? 0 : 15000));
+          await vi.advanceTimersByTimeAsync(10001);
+          return (await tick).sent;
+        } finally {
+          store.close();
+        }
+      };
+      vi.useFakeTimers();
+      try {
+        const retry = mode === "offline" || mode === "rejected";
+        expect(await run(true)).toBe(mode === "accepted" ? 1 : 0);
+        const snapshot = new DatabaseSync(file, { readOnly: true });
+        try {
+          expect(snapshot.prepare("SELECT status FROM reminders").get()?.status)
+            .toBe(retry ? "pending" : mode === "accepted" ? "done" : "unconfirmed");
+        } finally {
+          snapshot.close();
+        }
+        ws.isOpen = true;
+        expect(await run(false)).toBe(retry ? 1 : 0);
+        expect(attempts).toBe(mode === "rejected" ? 2 : 1);
+        expect(ws.eventNames()).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+  it("does not requeue a rejected submission if its group was revoked and re-added", async () => {
+    const group = { jid: "42@g.us", name: "Test", addedBy: "fixture" };
+    db.addWhitelistedGroup(group);
+    db.createReminder({ userId: "fixture", chatId: group.jid, message: "test", triggerAt: 1 });
+    const scheduler = new SchedulerService({
+      store: db, tmpRoot: os.tmpdir(), logger: silentLogger,
+      sendReminder: async ({ claim }) => {
+        if (!claim()) return "skipped";
+        db.removeWhitelistedGroup(group.jid);
+        db.addWhitelistedGroup(group);
+        return "rejected";
+      },
+    });
+    await scheduler.processDueReminders(1);
+    expect(db.listDuePendingReminders(2)).toHaveLength(0);
+  });
+
   it.each(["42@g.us", "Grup Target", "Target"])("revokes queued and future reminders by %s even after re-adding", async query => {
     const now = Date.now();
     const userId = "user@s.whatsapp.net";
@@ -123,6 +229,7 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
     const blocked = new Promise<void>(resolve => { release = resolve; });
     const calls: string[] = [];
     const socket = {
+      ws: { isOpen: true },
       async sendMessage(chat: string) {
         calls.push(chat);
         await blocked;
@@ -133,8 +240,7 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
     const first = sender.reply(userId, "block");
     const scheduler = new SchedulerService({
       store: db, tmpRoot: os.tmpdir(), logger: silentLogger,
-      sendReminder: ({ chatId, text, mentions, canSend }) =>
-        sender.replyWithMentions(chatId, text, mentions ?? [], undefined, canSend),
+      sendReminder: params => sender.sendReminder(params),
     });
     const tick = scheduler.processDueReminders(now);
     try {
@@ -148,7 +254,7 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
     expect(await tick).toEqual({ sent: 0, missed: 0 });
     expect(calls).toEqual([userId]);
     expect(db.countPendingRemindersForUser(userId)).toBe(0);
-    expect(db.updateReminderStatus(due.id, "done")).toBe(false);
+    expect(db.updateReminderStatus(due.id, "unconfirmed")).toBe(false);
   });
 
   it("rechecks pending status during a batch and skips a group already outside the whitelist", async () => {
@@ -162,10 +268,11 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
     const calls: string[] = [];
     const scheduler = new SchedulerService({
       store: db, tmpRoot: os.tmpdir(), logger: silentLogger,
-      sendReminder: async ({ chatId }) => {
+      sendReminder: async ({ chatId, claim }) => {
+        if (!claim()) return "skipped";
         calls.push(chatId);
         db.cancelReminderById(cancelled.id, userId);
-        return "sent";
+        return "accepted";
       },
     });
     expect(await scheduler.processDueReminders(now)).toEqual({ sent: 1, missed: 0 });
@@ -183,7 +290,7 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
       tmpRoot: os.tmpdir(),
       logger: silentLogger,
       isConnected: () => true,
-      sendReminder: async () => messageId,
+      sendReminder: async ({ claim }) => messageId && claim() ? "accepted" : "skipped",
     });
 
     expect(await scheduler.processDueReminders(now)).toEqual({ sent: 0, missed: 0 });
@@ -259,8 +366,9 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
         logger: silentLogger,
         isConnected: () => true,
         sendReminder: async (payload) => {
+          if (!payload.claim()) return "skipped";
           delivered.push(payload);
-          return "sent-id";
+          return "accepted";
         },
       });
 

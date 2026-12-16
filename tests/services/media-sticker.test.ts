@@ -590,6 +590,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
     const recordedCrops: string[] = [];
     const fakeService = {
       getDefaultPackMeta: () => def,
+      probeSoundVideo: async () => ({ hasAudio: true }),
       createSoundStickerFromVideo: async (params: { cropMode?: string }) => {
         recordedCrops.push(params.cropMode ?? "unset");
         return {
@@ -778,7 +779,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       let reverseBothFilesExisted = false;
       const revPairService = {
         defaultPackMeta: def,
-        hasAudioStream: async () => false, // Muted video / WhatsApp GIF
+        probeSoundVideo: async () => ({ hasAudio: false }), // Muted video / WhatsApp GIF
         createSoundStickerFromPair: async (params: {
           audioInputPath: string;
           visualPath: string;

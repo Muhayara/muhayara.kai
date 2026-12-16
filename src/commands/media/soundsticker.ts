@@ -14,6 +14,7 @@ import {
   extractStickerMediaOverrides,
   HARD_MAX_EXPLICIT_FPS,
   parseStickerCommandOptions,
+  type MediaProbeSummary,
   type StickerCropMode,
   type StickerService,
 } from "../../services/media/sticker-service.js";
@@ -378,14 +379,21 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         }
 
         const dlVid = await ctx.downloadMedia(pickedMedia, 30 * 1024 * 1024);
-        const hasAudioTrack =
-          forceSaveVisualDraft || isGifFlag
-            ? false
-            : typeof stickerService.hasAudioStream === "function"
-              ? await stickerService.hasAudioStream(dlVid.filePath)
-              : true;
+        let videoProbe: MediaProbeSummary;
+        try {
+          // Even GIF playback and explicit drafts must contain a readable video.
+          videoProbe = await stickerService.probeSoundVideo(dlVid.filePath, onQueued);
+        } catch (err) {
+          dlVid.cleanup();
+          if (err instanceof JobCancelledError || err instanceof MediaQueueFullError) {
+            await replySoundStickerError(ctx, err);
+          } else {
+            await replySoundStickerError(ctx, new Error("Video tidak dapat dibaca. Periksa file, format, dan resolusinya."));
+          }
+          return;
+        }
 
-        if (forceSaveVisualDraft || isGifFlag || !hasAudioTrack) {
+        if (forceSaveVisualDraft || isGifFlag || !videoProbe.hasAudio) {
           drafts.set(key, {
             storedKind: "visual",
             visualKind: "video",
@@ -393,6 +401,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(maxFps !== undefined ? { maxFps } : {}),
+            resolution,
             filePath: dlVid.filePath,
           });
 
@@ -419,6 +428,8 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             onQueued,
             actorId: ctx.senderId,
             videoPath: dlVid.filePath,
+            videoProbe,
+            resolution,
             packMeta,
             cropMode,
             ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),

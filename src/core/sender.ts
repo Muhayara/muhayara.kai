@@ -1,4 +1,5 @@
 import { markCommandFailure, markFirstResponse, queuedTask } from "../services/health/command-perf.js";
+import type { ReminderDelivery, ReminderResult } from "../services/scheduler/scheduler-service.js";
 import { tempPath } from "../services/active-temp.js";
 import crypto from "node:crypto";
 import { once } from "node:events";
@@ -36,24 +37,26 @@ import type {
 const TEXT_MESSAGE_PRIORITY = 1;
 const MAX_TEXT_CHUNK = 3_800;
 
-// Subscribe before upload so even an immediate ACK is observed. Start the
-// timeout after upload and release the media slot while awaiting the server.
-function watchMediaAck(sock: WASocket, id: string) {
+// Subscribe before sending. Media starts its ACK timer only after upload.
+type MessageAck = Exclude<ReminderResult, "skipped">;
+
+function watchMessageAck(sock: WASocket, id: string) {
   const event = DEF_TAG_PREFIX + id;
   let timer: NodeJS.Timeout | undefined;
-  let resolve!: (ok: boolean) => void;
-  const result = new Promise<boolean>(done => { resolve = done; });
-  function finish(ok: boolean) {
+  let resolve!: (outcome: MessageAck) => void;
+  const result = new Promise<MessageAck>(done => { resolve = done; });
+  function finish(outcome: MessageAck) {
     clearTimeout(timer);
     sock.ws.off(event, receive);
     sock.ws.off("close", fail);
     sock.ws.off("error", fail);
-    resolve(ok);
+    resolve(outcome);
   }
   function receive(node: BinaryNode) {
-    finish(node.tag === "ack" && node.attrs.class === "message" && node.attrs.id === id && !node.attrs.error);
+    if (node.tag !== "ack" || node.attrs.class !== "message" || node.attrs.id !== id) return;
+    finish(node.attrs.error ? "rejected" : "accepted");
   }
-  function fail() { finish(false); }
+  function fail() { finish("unconfirmed"); }
   sock.ws.on(event, receive);
   sock.ws.on("close", fail);
   sock.ws.on("error", fail);
@@ -357,12 +360,36 @@ export class Sender implements MessageResponder {
     return lastSentId;
   }
 
+  // Reminder bodies are capped at 500 characters, so one ACK covers the whole reminder.
+  public async sendReminder({ chatId, text, mentions, claim }: ReminderDelivery): Promise<ReminderResult> {
+    const submitted = await this.textQueue.add(async () => {
+      const sock = this.getSocket();
+      if (!sock?.ws?.isOpen) return;
+      const messageId = generateMessageIDV2(sock.user?.id);
+      if (!claim()) return;
+      this.intake.markBotSent(messageId);
+      const ack = watchMessageAck(sock, messageId);
+      const outcome = ack.wait();
+      const submit = async () => {
+        const sent = await sock.sendMessage(chatId, {
+          text, ...(mentions?.length ? { mentions: [...mentions] } : {}),
+        }, { messageId });
+        if (sent?.key?.id === messageId && sent.message) this.sentProtoCache.set(messageId, sent.message);
+      };
+      // A disconnect can leave sendMessage unresolved. Bound the queue slot too.
+      // Only an explicit negative ACK proves the server rejected the submission.
+      await Promise.race([submit().catch(ack.fail), outcome]);
+      return { outcome };
+    }, { chatId, priority: TEXT_MESSAGE_PRIORITY });
+    // Release the text slot before waiting for the server.
+    return submitted ? submitted.outcome : "skipped";
+  }
+
   public async replyWithMentions(
     chatId: string,
     text: string,
     mentions: readonly string[],
     quotedRaw?: RawInboundMessage,
-    canSend?: () => boolean,
   ): Promise<string | undefined> {
     const chunks = splitLongText(text);
     const uniqueMentions = [...new Set(mentions.filter(Boolean))];
@@ -377,7 +404,6 @@ export class Sender implements MessageResponder {
           return undefined;
         }
 
-        if (canSend && (!canSend() || sock.ws?.isOpen === false)) return undefined;
         const msgId = generateMessageIDV2(sock.user?.id);
         this.intake.markBotSent(msgId);
         const sent = await sock.sendMessage(
@@ -392,7 +418,7 @@ export class Sender implements MessageResponder {
           },
         );
 
-        const id = sent?.key?.id ?? (canSend ? undefined : msgId);
+        const id = sent?.key?.id ?? msgId;
         if (id) {
           this.intake.markBotSent(id);
           if (sent?.message) {
@@ -402,7 +428,6 @@ export class Sender implements MessageResponder {
         return id;
       }, "send"), { chatId, priority: TEXT_MESSAGE_PRIORITY });
 
-      if (canSend && !sentId) return undefined;
       if (typeof sentId === "string") {
         markFirstResponse();
         lastSentId = sentId;
@@ -447,7 +472,7 @@ export class Sender implements MessageResponder {
       const content = toBaileysMediaContent(media);
       const msgId = generateMessageIDV2(sock.user?.id);
       this.intake.markBotSent(msgId);
-      const ack = options?.requireAck ? watchMediaAck(sock, msgId) : undefined;
+      const ack = options?.requireAck ? watchMessageAck(sock, msgId) : undefined;
       try {
         const sent = await sock.sendMessage(chatId, content, {
           messageId: msgId,
@@ -467,7 +492,7 @@ export class Sender implements MessageResponder {
       }
     }, "send"), { chatId });
 
-    if (!submitted || (submitted.accepted && !await submitted.accepted)) {
+    if (!submitted || (submitted.accepted && await submitted.accepted !== "accepted")) {
       markCommandFailure();
       return undefined;
     }
