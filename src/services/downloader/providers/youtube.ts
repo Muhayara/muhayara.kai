@@ -68,7 +68,7 @@ function publicClientArgs(): string[] {
   return ["--js-runtimes", "node", "--extractor-args", FALLBACK_PLAYER_CLIENTS];
 }
 
-function videoUrl(raw: string): string {
+export function canonicalYoutubeUrl(raw: string): string {
   if (!isAllowedPlatformUrl(raw, "yt")) throw new Error("URL YouTube tidak valid.");
   const parsed = new URL(raw);
   const id = parsed.hostname.endsWith("youtu.be") ? parsed.pathname.split("/")[1]
@@ -121,7 +121,7 @@ export async function analyzeYoutubeVideo(params: {
   readonly url: string;
   readonly cookiesDir: string;
 }): Promise<YoutubeVideoInfo | YoutubeTargets> {
-  const url = videoUrl(params.url);
+  const url = canonicalYoutubeUrl(params.url);
   const cookieArgs = getCookieArgs(params.cookiesDir);
   let rawJson = "";
   let blocked = false;
@@ -265,7 +265,7 @@ export async function downloadYoutubeMedia(params: {
   errors: string[];
   alternative?: { file: DownloadedMediaFile; height: number };
 }> {
-  const url = videoUrl(params.url);
+  const url = canonicalYoutubeUrl(params.url);
   const cookieArgs = getCookieArgs(params.cookiesDir);
   const hasFfmpeg = hasSystemBinary("ffmpeg");
   const isAudio = params.quality === "audio";

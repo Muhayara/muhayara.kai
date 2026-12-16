@@ -21,7 +21,8 @@ import {
 import { downloadRedditMedia } from "./providers/reddit.js";
 import { downloadTikTokMedia } from "./providers/tiktok.js";
 import { downloadTwitterMedia } from "./providers/x.js";
-import { analyzeYoutubeVideo, downloadYoutubeMedia } from "./providers/youtube.js";
+import { YoutubeMetadataQueue } from "./youtube-metadata-queue.js";
+import { analyzeYoutubeVideo, canonicalYoutubeUrl, downloadYoutubeMedia } from "./providers/youtube.js";
 import type {
   DownloadedMediaFile,
   DownloadOutcome,
@@ -52,6 +53,7 @@ export interface PendingYoutubeChoice {
 
 export class DownloaderService {
   private readonly queue: MediaJobQueue;
+  private readonly metadata: YoutubeMetadataQueue;
   private readonly tmpRoot: string;
   private readonly maxMediaBytes: number;
   private readonly jerexdPool: JereXdKeyPool;
@@ -74,6 +76,7 @@ export class DownloaderService {
     private readonly audit?: AuditService,
   ) {
     this.queue = new MediaJobQueue(env.downloadConcurrency);
+    this.metadata = new YoutubeMetadataQueue(Math.min(2, env.downloadConcurrency));
     this.tmpRoot = path.resolve(path.dirname(path.resolve(env.dbPath)), "tmp");
     this.maxMediaBytes = env.maxMediaMb * 1024 * 1024;
     this.jerexdPool = new JereXdKeyPool(env.jerexdApiKeys, logger);
@@ -86,6 +89,10 @@ export class DownloaderService {
 
   public get isQueueFull(): boolean {
     return this.queue.isFull;
+  }
+
+  public getMetadataQueueStats(): QueueSnapshot {
+    return this.metadata.stats();
   }
 
   public getQueueStats(): QueueSnapshot {
@@ -143,17 +150,16 @@ export class DownloaderService {
     });
   }
 
-  public async analyzeYoutube(url: string) {
-    if (!isAllowedPlatformUrl(url, "yt")) {
-      throw new Error("URL tidak valid untuk YouTube.");
-    }
-    return measure("provider", () => analyzeYoutubeVideo({
+  public async analyzeYoutube(url: string, onWaiting?: (id: string) => unknown) {
+    const canonical = canonicalYoutubeUrl(url);
+    const info = await this.metadata.lookup(canonical, () => analyzeYoutubeVideo({
       hasBackup: this.jerexdPool.hasKeys,
       logger: this.logger,
       health: this.jerexdPool.health,
-      url,
+      url: canonical,
       cookiesDir: this.env.cookiesDir,
-    }));
+    }), onWaiting);
+    return { ...info, url };
   }
 
   private queueDownload<T extends { readonly files: readonly DownloadedMediaFile[] }>(

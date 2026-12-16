@@ -477,6 +477,104 @@ describe("Chat isolation and temp cleanup", () => {
     expect(ai.getQueueStats()).toMatchObject({ running: 0, queued: 0 });
   });
 
+  it("shares one yt-dlp metadata process across ten requests but keeps quality choices local", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-shared-"));
+    const store = new BotDatabase(":memory:");
+    const binary = vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
+    const lookup = vi.spyOn(ytDlp, "runYtDlp").mockResolvedValue({
+      code: 0, timedOut: false, stderr: "",
+      stdout: JSON.stringify({ title: "fixture", formats: [{ width: 1920, height: 1080, vcodec: "avc1" }] }),
+    });
+    try {
+      const service = new DownloaderService(parseEnv({
+        OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "bot.db"), COOKIES_DIR: root,
+      }), store, pino({ level: "silent" }));
+      const registry = new CommandRegistry();
+      const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
+      registry.register(createYtCommand(service));
+      const urls = ["https://youtu.be/Abcdef12345?si=sample", "https://www.youtube.com/watch?v=Abcdef12345&t=7",
+        "https://youtube.com/shorts/Abcdef12345"];
+      const contexts = [chat(a), chat(b), chat(a, other), ...Array.from({ length: 7 }, (_, i) =>
+        chat(i % 2 ? a : b, "tester" + i + "@s.whatsapp.net"))];
+      await Promise.all(contexts.map((ctx, i) => router.dispatch({ ...ctx, text: ".yt " + urls[i % 3] })));
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(lookup.mock.calls[0]![0].at(-1)).toBe("https://www.youtube.com/watch?v=Abcdef12345");
+      for (const [i, ctx] of contexts.entries()) {
+        expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("1080p"));
+        expect(service.getPendingYoutubeChoice(draftKey(ctx))?.url).toBe(urls[i % 3]);
+        expect(router.jobs.list(draftKey(ctx))).toEqual([]);
+      }
+      const download = vi.spyOn(service, "download").mockResolvedValue({ files: [], errors: ["fixture"], async cleanup() {} });
+      await router.dispatch({ ...chat(a, other), text: ".yt 0" });
+      await router.dispatch({ ...chat(b), text: ".yt 4" });
+      await router.dispatch({ ...chat(a), text: ".yt 1" });
+      expect(download.mock.calls.map(([arg]) => [arg.url, arg.quality])).toEqual([[urls[1], "1080"], [urls[0], "360"]]);
+      await service.analyzeYoutube(urls[0]!);
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      binary.mockRestore();
+      lookup.mockRestore();
+      store.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps shared queued lookups alive until the last caller cancels", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-cancel-"));
+    const store = new BotDatabase(":memory:");
+    const binary = vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const lookup = vi.spyOn(ytDlp, "runYtDlp").mockImplementation(async () => {
+      await blocked;
+      return { code: 0, timedOut: false, stderr: "", stdout: '{"title":"fixture"}' };
+    });
+    const tasks: Promise<unknown>[] = [];
+    try {
+      const service = new DownloaderService(parseEnv({
+        OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "bot.db"), COOKIES_DIR: root, DOWNLOAD_CONCURRENCY: "1",
+      }), store, pino({ level: "silent" }));
+      const registry = new CommandRegistry();
+      const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
+      registry.register(createYtCommand(service));
+      registry.register(createBatalCommand(router.jobs));
+      const queue = (ctx: ReturnType<typeof chat>, video: string) => {
+        tasks.push(router.dispatch({ ...ctx, text: ".yt https://youtu.be/" + video }));
+        return router.jobs.list(draftKey(ctx)).at(-1)!.id;
+      };
+      tasks.push(service.analyzeYoutube("https://youtu.be/abcdef12345"));
+      const first = chat(a);
+      const second = chat(b);
+      const id = queue(first, "Abcdef12345");
+      const peer = queue(second, "Abcdef12345");
+      expect(service.getMetadataQueueStats()).toMatchObject({ running: 1, queued: 1 });
+      expect(service.getQueueStats()).toMatchObject({ running: 0, queued: 0 });
+      await router.dispatch({ ...chat(b), text: ".batal " + id });
+      expect(first.reply).toHaveBeenCalledWith(expect.stringContaining(id));
+      expect(second.reply).toHaveBeenCalledWith(expect.stringContaining(peer));
+      expect(router.jobs.list(draftKey(first))).toHaveLength(1);
+      await router.dispatch({ ...chat(a), text: ".batal " + id });
+      expect(service.getMetadataQueueStats().queued).toBe(1);
+      const last = queue(first, "abcdefghijk");
+      expect(service.getMetadataQueueStats().queued).toBe(2);
+      await router.dispatch({ ...chat(a), text: ".batal " + last });
+      expect(service.getMetadataQueueStats().queued).toBe(1);
+      release();
+      await Promise.all(tasks);
+      expect(lookup).toHaveBeenCalledTimes(2);
+      expect(service.getPendingYoutubeChoice(draftKey(first))).toBeUndefined();
+      expect(service.getPendingYoutubeChoice(draftKey(second))?.url).toContain("Abcdef12345");
+      expect(service.getMetadataQueueStats()).toMatchObject({ running: 0, queued: 0 });
+    } finally {
+      release();
+      await Promise.allSettled(tasks);
+      binary.mockRestore();
+      lookup.mockRestore();
+      store.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("offers unverified targets on metadata timeout only with a backup and keeps the 1080p choice", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-lookup-"));
     const store = new BotDatabase(":memory:");

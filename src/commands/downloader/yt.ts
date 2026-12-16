@@ -1,5 +1,6 @@
+import { JobCancelledError } from "../../services/command-jobs.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
-import { MEDIA_QUEUE_FULL_MESSAGE } from "../../services/media-job-queue.js";
+import { MEDIA_QUEUE_FULL_MESSAGE, MediaQueueFullError } from "../../services/media-job-queue.js";
 import { draftKey } from "../../core/draft-key.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
@@ -133,7 +134,9 @@ export function createYtCommand(
 
       void ctx.react("🔍").catch(() => {});
       try {
-        const info = await downloader.analyzeYoutube(targetUrl);
+        const info = await downloader.analyzeYoutube(targetUrl, id =>
+          ctx.reply(`Pencarian kualitas YouTube #${id} mengantre. Ketik \`${defaultPrefix}batal ${id}\` untuk membatalkan.`),
+        );
         downloader.setPendingYoutubeChoice(key, {
           url: targetUrl,
           title: info.title,
@@ -172,8 +175,13 @@ export function createYtCommand(
         await ctx.reply(msg.join("\n"));
         await ctx.react("✅").catch(() => {});
       } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
         markCommandFailure();
         void ctx.react("❌").catch(() => {});
+        if (err instanceof MediaQueueFullError) {
+          await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+          return;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *YouTube:* ${msg}`);
       }

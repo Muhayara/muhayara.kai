@@ -50,7 +50,12 @@ export class MediaJobQueue {
       this.queue.filter({ chatId }).length >= this.maxWaiting - 1;
   }
 
-  add<T>(task: () => Promise<T>, onQueued?: QueueWaitListener): Promise<T> {
+  add<T>(
+    task: () => Promise<T>,
+    onQueued?: QueueWaitListener,
+    // A shared lookup owns a separate ticket for each caller.
+    register: typeof CommandJobs.register = CommandJobs.register,
+  ): Promise<T> {
     if (this.isFull) return Promise.reject(new MediaQueueFullError());
 
     const chatId = commandChat.getStore() ?? "";
@@ -71,7 +76,7 @@ export class MediaJobQueue {
           this.pump();
         }
       };
-      const ticket = CommandJobs.register(() => {
+      const ticket = register(() => {
         if (!this.queue.remove(chatId, run)) return false;
         reject(new JobCancelledError());
         return true;

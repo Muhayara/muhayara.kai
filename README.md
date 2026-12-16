@@ -61,6 +61,8 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
 | `.soundcloud` | yt-dlp (ekstrak audio) |
 | `.play`, `.spotify <judul>` | JereXD `play` → yt-dlp `ytsearch1` |
 
+Untuk `.yt <link>`, permintaan bersamaan dengan ID video yang sama berbagi satu pencarian kualitas. Setiap pengguna tetap memilih sendiri di chat asal. Pencarian metadata memiliki antrean terpisah dari unduhan, dengan jumlah proses aktif mengikuti `DOWNLOAD_CONCURRENCY` hingga maksimal dua. Hingga lima video lain dapat mengantre, dengan satu tempat disisakan untuk chat lain. Setiap pencarian menerima maksimal 64 pemohon. Gunakan `.antrean` dan `.batal <id>` saat menunggu. Pencarian yang masih mengantre dilepas jika pemohon terakhir membatalkan.
+
 Untuk TikTok, lookup TikWM dibatasi 4,5 detik dan lookup JereXD 7 detik untuk seluruh key. Jika metadata TikWM menunjukkan durasi minimal 2 menit, bot mencoba versi H.264 publik hingga 15 detik sebelum mengunduh versi HD. Versi H.264 harus lolos pemeriksaan dimensi, durasi, dan audio. Jika percobaan itu gagal, bot kembali ke urutan unduhan biasa, termasuk versi standar jika HD gagal.
 
 Untuk foto Instagram, bot menyimpan foto pertama yang berhasil diunduh sambil mencari URL musik dari provider berikutnya. Jika audionya berhasil diambil, satu foto dikirim bersama MP4 bersuara, sedangkan carousel foto dikirim bersama audio.
