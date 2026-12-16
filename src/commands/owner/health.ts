@@ -1,3 +1,4 @@
+import { type CommandPerf } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 import {
@@ -10,17 +11,26 @@ export function createHealthCommand(
   health: HealthService,
   audit?: AuditService,
   defaultPrefix: string = ".",
+  perf?: CommandPerf,
+  resolveCommand?: (trigger: string) => string | undefined,
 ): Command {
   return {
     name: "health",
     aliases: ["hc", "cekbot", "doctor"],
     category: "owner",
     description: "Pemeriksaan kesehatan operasional menyeluruh semua subsistem bot & pembersih temp.",
-    usage: "health [clean]",
+    usage: "health [clean | perf [perintah]]",
     permission: "owner",
     cooldownMs: 0,
     async run(ctx, args) {
       const sub = (args[0] ?? "").trim().toLowerCase();
+
+      if (sub === "perf") {
+        const trigger = args[1]?.toLowerCase().replace(/^\./, "");
+        const name = trigger ? resolveCommand?.(trigger) ?? trigger : undefined;
+        await ctx.reply(perf?.report(defaultPrefix, name) ?? "Belum ada sampel untuk laporan ini.");
+        return;
+      }
 
       if (sub === "clean" || sub === "sweep" || sub === "bersih") {
         const forceAll = (args[1] ?? "").toLowerCase() === "all";

@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { BotContext } from "../../core/types.js";
@@ -120,6 +121,7 @@ export async function runAndDeliverDownload(params: {
   const label = PLATFORM_LABELS[platform];
 
   if (downloader.isQueueFull) {
+    markCommandFailure();
     await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
     return false;
   }
@@ -136,10 +138,12 @@ export async function runAndDeliverDownload(params: {
 
   try {
     if (outcome.queueFull) {
+      markCommandFailure();
       await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
       return false;
     }
     if (outcome.files.length === 0) {
+      markCommandFailure();
       await ctx.react("❌").catch(() => {});
       const errDetail = outcome.errors[0] ?? `Gagal mengunduh media dari ${label}.`;
       await ctx.reply(`❌ *${label}:* ${errDetail}`);

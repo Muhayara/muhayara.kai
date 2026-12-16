@@ -1,3 +1,4 @@
+import { queuedTask } from "./health/command-perf.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ChatQueue } from "./chat-queue.js";
 
@@ -21,7 +22,7 @@ export function formatQueueWait(jobsAhead: number): string {
 export class MediaJobQueue {
   private readonly queue: ChatQueue;
 
-  constructor(concurrency: number, private readonly maxWaiting = 5) {
+  constructor(concurrency: number, private readonly maxWaiting = 5, private readonly stage?: "media") {
     this.queue = new ChatQueue({ concurrency });
   }
 
@@ -53,6 +54,7 @@ export class MediaJobQueue {
           void Promise.resolve().then(() => onQueued(running + waiting)).catch(() => {});
         }
       : undefined;
-    return this.queue.add(() => commandChat.run(chatId, task), { chatId, onPosition });
+    // A waiting task may be started from the previous command’s async context.
+    return this.queue.add(queuedTask(task, this.stage), { chatId, onPosition });
   }
 }

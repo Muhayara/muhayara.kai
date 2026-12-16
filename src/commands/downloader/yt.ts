@@ -1,3 +1,6 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
+import { MEDIA_QUEUE_FULL_MESSAGE } from "../../services/media-job-queue.js";
+import { draftKey } from "../../core/draft-key.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { normalizeYoutubeQualityArg } from "../../services/downloader/providers/youtube.js";
@@ -37,11 +40,12 @@ export function createYtCommand(
     permission: "whitelist",
     cooldownMs: 2_500,
     async run(ctx, args, rawArgs) {
+      const key = draftKey(ctx);
       const firstArg = args[0]?.trim().toLowerCase();
 
       // 1. User memilih nomor dari hasil analisa `.yt <link>` sebelumnya (contoh: `.yt 2` atau `.yt 0`)
       if (firstArg && /^\d+$/.test(firstArg) && args.length === 1) {
-        const pending = downloader.getPendingYoutubeChoice(ctx.senderId);
+        const pending = downloader.getPendingYoutubeChoice(key);
         if (!pending) {
           await ctx.reply(
             `Tidak ada pilihan kualitas YouTube yang aktif (atau sudah lewat 10 menit). Kirim ulang \`${defaultPrefix}yt <link>\`.`,
@@ -51,7 +55,7 @@ export function createYtCommand(
 
         const choiceNum = Number(firstArg);
         if (choiceNum === 0) {
-          downloader.clearPendingYoutubeChoice(ctx.senderId);
+          downloader.clearPendingYoutubeChoice(key);
           await ctx.reply("🚫 Unduhan YouTube dibatalkan.");
           return;
         }
@@ -64,7 +68,12 @@ export function createYtCommand(
           return;
         }
 
-        downloader.clearPendingYoutubeChoice(ctx.senderId);
+        if (downloader.isQueueFull) {
+          markCommandFailure();
+          await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+          return;
+        }
+        downloader.clearPendingYoutubeChoice(key);
         await runAndDeliverDownload({
           ctx,
           downloader,
@@ -111,7 +120,7 @@ export function createYtCommand(
       await ctx.react("🔍").catch(() => {});
       try {
         const info = await downloader.analyzeYoutube(targetUrl);
-        downloader.setPendingYoutubeChoice(ctx.senderId, {
+        downloader.setPendingYoutubeChoice(key, {
           url: targetUrl,
           title: info.title,
           options: info.options.map((o) => ({ key: o.key, label: o.label })),
@@ -136,6 +145,7 @@ export function createYtCommand(
         await ctx.reply(msg.join("\n"));
         await ctx.react("✅").catch(() => {});
       } catch (err) {
+        markCommandFailure();
         await ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *YouTube:* ${msg}`);

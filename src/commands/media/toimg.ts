@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type {
   Command,
   DownloadedInboundMedia,
@@ -67,6 +68,7 @@ export function createToImgCommand(
       }
 
       if (stickerService.isQueueFull) {
+        markCommandFailure();
         await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
         return;
       }
@@ -171,6 +173,7 @@ export function createToImgCommand(
 
         await ctx.react("✅").catch(() => {});
       } catch (err) {
+        markCommandFailure();
         if (err instanceof MediaQueueFullError) {
           await ctx.reply(err.message);
           return;

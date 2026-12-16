@@ -1,6 +1,6 @@
+import { tempPath } from "../../services/active-temp.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
 import type { Command } from "../../core/types.js";
 import {
   resolveAuditFilterPreset,
@@ -38,7 +38,7 @@ export function createLogExportCommand(
       const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
       const token = crypto.randomBytes(4).toString("hex");
       const fileName = `audit_${sub}_${stamp}.csv`;
-      const destPath = path.join(tmpRoot, `export_${token}_${fileName}`);
+      const destPath = tempPath(tmpRoot, `export_${token}_${fileName}`);
 
       await ctx.react("⏳").catch(() => {});
 

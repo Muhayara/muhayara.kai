@@ -141,6 +141,19 @@
 
 _Seluruh rencana Slice 1 hingga Slice 5 beserta perluasan 11-Platform Downloader & AI Media Tools JereXD telah selesai 100% dieksekusi._
 
+### Prioritas berikutnya untuk Bot 2 di laptop
+
+Prioritas 1 sampai 3 sudah diterapkan serta diuji lokal. Prioritas 4 sampai 6 masih berupa usulan. Gold hanya dijalankan manual saat dibutuhkan. Tidak ada deploy, perubahan Bot 1, atau eksekusi Bot 3.
+
+1. **Pisahkan draf dan pilihan per percakapan.** Penyimpanan di `soundsticker.ts` dan `yt.ts` kini memakai pasangan chat dan pengirim dengan identitas PN/LID yang konsisten. Pertahankan penggunaan bersama draf oleh `.ssound` dan `.sac` di chat yang sama. Uji satu orang di DM dan dua grup, serta dua orang dalam satu grup. Memilih, membatalkan, kedaluwarsa, dan memulihkan draf saat antrean penuh hanya boleh memengaruhi konteks asal.
+2. **Lindungi berkas aktif dari pembersihan.** `.health clean all` memakai batas usia nol dan penyapu kini mengecualikan draf aktif serta berkas unduhan, konversi, dan unggahan yang masih diperlukan. Uji di direktori sementara dengan pekerjaan aktif dan berkas terlantar. Pastikan berkas aktif tetap terbaca sampai selesai, lalu dibersihkan saat sukses, gagal, atau kedaluwarsa.
+3. **Ukur sumber keterlambatan per perintah.** Gunakan `.health perf` khusus Owner dengan jumlah sampel, median, P95 dan kegagalan per perintah. Bedakan waktu antre, akses provider, transfer, konversi dan pengiriman bila tersedia. Gunakan agregat terbatas tanpa isi pesan, nomor atau URL. Bandingkan minimal 30 percobaan per skenario untuk `.ping`, `.s` foto, `.sac`, `.toimg` dan `.dl`, sendiri dan bersamaan dari dua grup. Pisahkan waktu internal dari waktu tampil di HP.
+4. **Optimalkan tahap terlama berdasarkan pengukuran.** Jika provider mendominasi waktu `.dl`, lewati sementara provider yang berulang kali timeout atau terkena pembatasan, hormati Retry-After dan uji kembali setelah jeda. Pertahankan urutan cadangan, cookies terakhir, pemeriksaan URL dan validasi media. Pakai kumpulan tautan yang sama sebelum dan sesudah. Terima perubahan jika P95 membaik tanpa menurunkan keberhasilan, kualitas hasil, atau kecepatan balasan teks.
+5. **Tambahkan pembatalan pekerjaan yang masih menunggu.** Usulan `.antrean` dan `.batal <id>` hanya untuk pekerjaan milik pengirim di chat itu. Uji pembatalan bersamaan dengan awal pemrosesan, penolakan lintas pengguna, pemulihan kapasitas, serta urutan giliran dua grup. Pekerjaan yang sudah berjalan tetap diselesaikan.
+6. **Permudah Gold saat diperlukan.** Tambahkan mode pemeriksaan lokal sebelum mulai yang memakai ulang menu 6. Periksa koneksi Bot 2, tujuan grup, profil Threads dan proses ganda. Uji tanpa pengiriman, termasuk saat laptop bangun dari tidur dan saat Ctrl+C. Tidak ada autostart.
+
+Kerjakan satu tahap per commit setelah dipilih. Gunakan fixture sintetis dan database sementara untuk regresi. Jalankan tes terkait, typecheck, seluruh Vitest, build, dan cek status Git sebelum setiap commit kode. CI, `.trim`, pengingat berulang, dan pencarian audio foto Instagram tetap di luar rencana.
+
 ---
 
 ## ⏸️ Ditunda Sesuai Arahan User (Deferred)
@@ -206,3 +219,26 @@ Seluruh fitur dirancang **100% tanpa eksekusi shell bebas (`exec`)** (murni perh
 - Baca data pencarian Recent langsung dari respons HTML setelah navigasi dimulai. GraphQL tetap aktif. Pertahankan pemeriksaan tampilan pada putaran pertama, tiap lima putaran, ketika ada temuan baru, saat data tidak lengkap, dan selama pemulihan.
 - Tiga uji berpasangan tanpa pengiriman WhatsApp membaca 19 postingan per respons. Waktu jaringan 2.279 / 2.121 / 2.514 ms, pemeriksaan hingga selesai menggulir 5.624 / 6.048 / 6.289 ms. Median berkurang 62,3%. Belum ada tautan yang memenuhi filter 20 menit untuk mengukur latensi dari publikasi.
 - Uji loop Gold Bot 2 dengan satu sesi Brave, tanpa screenshot atau pengiriman. Putaran awal dengan pemeriksaan Recent 6.307 ms, putaran biasa 2.637 dan 2.554 ms. Ketiganya membaca 19 postingan tanpa galat.
+
+### Isolasi percakapan dan pembersihan aman di Bot 2
+
+- Draf suara dan pilihan YouTube dipisahkan menurut chat dan pengirim. Identitas DM menggunakan pemetaan PN/LID yang tersedia. Masa berlaku tetap 5 dan 10 menit. Draf suara tetap terlindungi saat diproses dan saat dipulihkan setelah antrean penuh.
+- Pembersih manual dan otomatis melewati jalur aktif dalam proses bot yang sama. Saat salah satu proses media gagal, tunggu pasangannya selesai sebelum membersihkan file.
+- Uji lokal konfigurasi Bot 2 dengan database sementara, dua grup dan satu DM simulasi. Dua stiker bersuara berhasil diproses dengan FFmpeg asli selama 20 kali pembersihan, tanpa sisa file. Pembatalan pilihan YouTube di grup kedua tidak menghapus dua pilihan lainnya. Provider dan pengiriman WhatsApp disimulasikan. Typecheck, 119 tes Vitest dan build lulus.
+
+### Pengukuran perintah dan perbaikan YouTube di Bot 2
+
+- Owner dapat menjalankan `.health perf` dan `.health perf <perintah>`, termasuk alias seperti `sac`. Riwayat di RAM menyimpan 100 sampel terakhir per perintah sampai restart. Median dan P95 memakai metode nearest rank. Durasi internal dihitung dari awal eksekusi handler hingga selesai, termasuk waktu antre selama handler berjalan. Laporan tidak mengukur tampilan pada HP. Kolom gagal mencakup exception yang mencapai router dan kegagalan yang ditandai oleh jalur media, AI, downloader dan pengiriman. Kesalahan yang ditangani sendiri oleh command lain tanpa penanda bisa tidak terhitung.
+- Tahap yang tersedia mencakup antrean, provider, transfer HTTP atau unduhan masuk, pemrosesan media dan pengiriman. Tahap dapat berjalan bersamaan atau bertumpang tindih. Durasi provider mencakup transfer. Transfer dalam proses eksternal yt-dlp tidak dipecah lagi.
+- Pengujian lokal memakai konfigurasi Bot 2 dan database sementara. Tiap perintah diuji 30 kali bergantian dan 30 kali paralel dari dua grup simulasi. Semua 300 percobaan berhasil. FFmpeg dan Sharp memproses media sintetis, provider unduhan memakai fixture lokal, dan pengiriman WhatsApp disimulasikan.
+
+| Perintah | Sendiri median / P95 (ms) | Paralel median / P95 (ms) |
+|---|---|---|
+| .ping | <0,1 / 0,1 | 1,2 / 3,3 |
+| .s | 32 / 55 | 48 / 74 |
+| .sac | 246 / 301 | 259 / 375 |
+| .toimg | 53 / 74 | 56 / 104 |
+| .dl | 48 / 62 | 57 / 105 |
+
+- YouTube kini membedakan permintaan verifikasi anti-bot, login dan batas usia. Urutan unduhan memakai yt-dlp publik, klien publik alternatif bila relevan dengan dukungan Node dan FFmpeg, JereXD, lalu cookies jika tersedia. Hasil 1080p diperiksa dengan ffprobe. Jika hanya tersedia resolusi lebih rendah, bot memberi tahu pengguna.
+- Uji terpisah pada video contoh tanpa cookies, dengan pengiriman disimulasikan. Jalur utama menghasilkan H.264 1920×1080 dan AAC dalam 4,86 detik. Setelah penolakan pertama disimulasikan, jalur publik alternatif mengunduh 1080p asli dalam 6,70 detik. JereXD hanya memberikan 640×360 untuk permintaan 1080p. Permintaan 360p lewat API setelah dua kegagalan simulasi selesai dalam 4,63 detik. Sampel tunggal per skenario, tanpa pengujian VPS.

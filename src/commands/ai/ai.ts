@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import type { AiService } from "../../services/ai/ai-service.js";
 
@@ -87,6 +88,7 @@ export function createAiCommand(ai: AiService, defaultPrefix: string = "."): Com
         await ctx.reply(res.answer);
         await ctx.react("✅").catch(() => {});
       } catch (err) {
+        markCommandFailure();
         await ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *AI Error:* ${msg}`);

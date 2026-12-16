@@ -1,3 +1,5 @@
+import { markCommandFailure, queuedTask } from "../services/health/command-perf.js";
+import { tempPath } from "../services/active-temp.js";
 import crypto from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -209,7 +211,7 @@ export class Sender implements MessageResponder {
     fs.mkdirSync(this.tmpRoot, { recursive: true });
     const ext = inferInboundExtension(media);
     const token = crypto.randomBytes(6).toString("hex");
-    const filePath = path.join(this.tmpRoot, `in_${media.kind}_${token}${ext}`);
+    const filePath = tempPath(this.tmpRoot, `in_${media.kind}_${token}${ext}`);
     const out = fs.createWriteStream(filePath);
 
     let totalWritten = 0;
@@ -286,9 +288,10 @@ export class Sender implements MessageResponder {
     let lastSentId: string | undefined;
 
     for (const [index, chunk] of chunks.entries()) {
-      const sentId = await this.textQueue.add(async () => {
+      const sentId = await this.textQueue.add(queuedTask(async () => {
         const sock = this.getSocket();
         if (!sock) {
+          markCommandFailure();
           this.logger.warn({ chatId }, "Tidak dapat mengirim balasan: socket belum aktif.");
           return undefined;
         }
@@ -312,7 +315,7 @@ export class Sender implements MessageResponder {
           }
         }
         return id;
-      }, { chatId, priority: TEXT_MESSAGE_PRIORITY });
+      }, "send"), { chatId, priority: TEXT_MESSAGE_PRIORITY });
 
       if (typeof sentId === "string") {
         lastSentId = sentId;
@@ -333,9 +336,10 @@ export class Sender implements MessageResponder {
     let lastSentId: string | undefined;
 
     for (const [index, chunk] of chunks.entries()) {
-      const sentId = await this.textQueue.add(async () => {
+      const sentId = await this.textQueue.add(queuedTask(async () => {
         const sock = this.getSocket();
         if (!sock) {
+          markCommandFailure();
           this.logger.warn({ chatId }, "Tidak dapat mengirim balasan mention: socket belum aktif.");
           return undefined;
         }
@@ -362,7 +366,7 @@ export class Sender implements MessageResponder {
           }
         }
         return id;
-      }, { chatId, priority: TEXT_MESSAGE_PRIORITY });
+      }, "send"), { chatId, priority: TEXT_MESSAGE_PRIORITY });
 
       if (typeof sentId === "string") {
         lastSentId = sentId;
@@ -373,7 +377,7 @@ export class Sender implements MessageResponder {
   }
 
   public async deleteMessage(chatId: string, key: RawMessageKey): Promise<void> {
-    await this.textQueue.add(async () => {
+    await this.textQueue.add(queuedTask(async () => {
       const sock = this.getSocket();
       if (!sock || !key.id) return;
       const sent = await sock.sendMessage(chatId, {
@@ -387,7 +391,7 @@ export class Sender implements MessageResponder {
       if (sent?.key?.id) {
         this.intake.markBotSent(sent.key.id);
       }
-    }, { chatId, priority: TEXT_MESSAGE_PRIORITY });
+    }, "send"), { chatId, priority: TEXT_MESSAGE_PRIORITY });
   }
 
   public async sendMedia(
@@ -395,9 +399,10 @@ export class Sender implements MessageResponder {
     media: OutboundMediaPayload,
     quotedRaw?: RawInboundMessage,
   ): Promise<string | undefined> {
-    const sentId = await this.mediaQueue.add(async () => {
+    const sentId = await this.mediaQueue.add(queuedTask(async () => {
       const sock = this.getSocket();
       if (!sock) {
+        markCommandFailure();
         this.logger.warn({ chatId, kind: media.kind }, "Tidak dapat mengirim media: socket belum aktif.");
         return undefined;
       }
@@ -418,7 +423,7 @@ export class Sender implements MessageResponder {
         }
       }
       return id;
-    }, { chatId });
+    }, "send"), { chatId });
 
     return typeof sentId === "string" ? sentId : undefined;
   }
@@ -428,9 +433,10 @@ export class Sender implements MessageResponder {
     payload: SoundStickerOutboundPayload,
     quotedRaw?: RawInboundMessage,
   ): Promise<string | undefined> {
-    const sentId = await this.mediaQueue.add(async () => {
+    const sentId = await this.mediaQueue.add(queuedTask(async () => {
       const sock = this.getSocket();
       if (!sock) {
+        markCommandFailure();
         this.logger.warn({ chatId }, "Tidak dapat mengirim Sound Sticker: socket belum aktif.");
         return undefined;
       }
@@ -455,7 +461,7 @@ export class Sender implements MessageResponder {
       });
 
       return msgId;
-    }, { chatId });
+    }, "send"), { chatId });
 
     return typeof sentId === "string" ? sentId : undefined;
   }

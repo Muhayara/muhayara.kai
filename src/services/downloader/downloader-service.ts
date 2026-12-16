@@ -1,3 +1,5 @@
+import { measure } from "../health/command-perf.js";
+import { tempPath } from "../active-temp.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -39,7 +41,7 @@ export class DownloaderService {
   private readonly maxMediaBytes: number;
   private readonly jerexdPool: JereXdKeyPool;
 
-  private readonly pendingYtByUser = new LRUCache<string, PendingYoutubeChoice>({
+  private readonly pendingYtByChatSender = new LRUCache<string, PendingYoutubeChoice>({
     max: 500,
     ttl: 1000 * 60 * 10, // 10 menit seperti di muhayara_kai_bot
   });
@@ -73,26 +75,26 @@ export class DownloaderService {
     };
   }
 
-  public setPendingYoutubeChoice(userId: string, pending: PendingYoutubeChoice): void {
-    this.pendingYtByUser.set(userId, pending);
+  public setPendingYoutubeChoice(key: string, pending: PendingYoutubeChoice): void {
+    this.pendingYtByChatSender.set(key, pending);
   }
 
-  public getPendingYoutubeChoice(userId: string): PendingYoutubeChoice | undefined {
-    return this.pendingYtByUser.get(userId);
+  public getPendingYoutubeChoice(key: string): PendingYoutubeChoice | undefined {
+    return this.pendingYtByChatSender.get(key);
   }
 
-  public clearPendingYoutubeChoice(userId: string): void {
-    this.pendingYtByUser.delete(userId);
+  public clearPendingYoutubeChoice(key: string): void {
+    this.pendingYtByChatSender.delete(key);
   }
 
   public async analyzeYoutube(url: string): Promise<YoutubeVideoInfo> {
     if (!isAllowedPlatformUrl(url, "yt")) {
       throw new Error("URL tidak valid untuk YouTube.");
     }
-    return analyzeYoutubeVideo({
+    return measure("provider", () => analyzeYoutubeVideo({
       url,
       cookiesDir: this.env.cookiesDir,
-    });
+    }));
   }
 
   private queueDownload<T extends { readonly files: readonly DownloadedMediaFile[] }>(
@@ -101,14 +103,14 @@ export class DownloaderService {
     onQueued?: QueueWaitListener,
   ) {
     return this.queue.add(async () => {
-      const result = await fetchFiles();
+      const result = await measure("provider", fetchFiles);
       const normalized = result.files.length
-        ? await normalizeDownloadedFilesForWhatsApp({
+        ? await measure("media", () => normalizeDownloadedFilesForWhatsApp({
             files: result.files,
             jobDir,
             maxBytes: this.maxMediaBytes,
             logger: this.logger,
-          })
+          }))
         : { files: [], droppedReasons: [] };
       return { result, normalized };
     }, onQueued);
@@ -144,7 +146,7 @@ export class DownloaderService {
     }
 
     const jobId = crypto.randomBytes(6).toString("hex");
-    const jobDir = path.join(this.tmpRoot, `dl_${params.platform}_${jobId}`);
+    const jobDir = tempPath(this.tmpRoot, `dl_${params.platform}_${jobId}`);
     fs.mkdirSync(jobDir, { recursive: true });
     const startedAt = Date.now();
 
@@ -311,7 +313,7 @@ export class DownloaderService {
     }
   > {
     const jobId = crypto.randomBytes(6).toString("hex");
-    const jobDir = path.join(this.tmpRoot, `dl_play_${jobId}`);
+    const jobDir = tempPath(this.tmpRoot, `dl_play_${jobId}`);
     fs.mkdirSync(jobDir, { recursive: true });
     const startedAt = Date.now();
     const cleanup = async (): Promise<void> => {
@@ -382,7 +384,7 @@ export class DownloaderService {
     cleanup(): void;
   }> {
     const token = crypto.randomBytes(6).toString("hex");
-    const destFilePath = path.join(this.tmpRoot, `hd_${token}.png`);
+    const destFilePath = tempPath(this.tmpRoot, `hd_${token}.png`);
     const startedAt = Date.now();
 
     const out = await this.queue.add(async () =>
@@ -426,7 +428,7 @@ export class DownloaderService {
     cleanup(): void;
   }> {
     const token = crypto.randomBytes(6).toString("hex");
-    const destPngPath = path.join(this.tmpRoot, `nobg_${token}.png`);
+    const destPngPath = tempPath(this.tmpRoot, `nobg_${token}.png`);
     const startedAt = Date.now();
 
     const out = await this.queue.add(async () =>

@@ -1,3 +1,4 @@
+import { queuedTask } from "../health/command-perf.js";
 import fs from "node:fs";
 import { GoogleGenAI } from "@google/genai";
 import PQueue from "p-queue";
@@ -550,7 +551,7 @@ export class AiService {
     const queue = this.getChatQueue(params.chatId);
     const startedAt = Date.now();
 
-    const outcome = await queue.add(async (): Promise<AskAiResult> => {
+    const outcome = await queue.add(queuedTask(async (): Promise<AskAiResult> => {
       this.activeRunning += 1;
       try {
         let imageBase64: string | null = null;
@@ -709,7 +710,7 @@ export class AiService {
       } finally {
         this.activeRunning = Math.max(0, this.activeRunning - 1);
       }
-    });
+    }, "provider"));
 
     if (!outcome) {
       throw new Error("Antrean AI dibatalkan.");

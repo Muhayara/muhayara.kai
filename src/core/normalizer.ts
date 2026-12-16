@@ -1,3 +1,4 @@
+import { measure } from "../services/health/command-perf.js";
 import type { BotDatabase } from "../services/db/store.js";
 import {
   extractViewOnceMedia,
@@ -414,7 +415,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
       if (!params.responder.downloadMedia) {
         return Promise.reject(new Error("Fitur unduh media masuk belum tersedia di responder."));
       }
-      return params.responder.downloadMedia(target, maxBytes);
+      return measure("transfer", () => params.responder.downloadMedia!(target, maxBytes));
     },
     sendSoundSticker: (payload) => {
       if (!params.responder.sendSoundSticker) {

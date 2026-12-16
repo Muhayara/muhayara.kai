@@ -1,3 +1,5 @@
+import { CommandPerf } from "../services/health/command-perf.js";
+import { withTempFiles } from "../services/active-temp.js";
 import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
 import type { AccessMode } from "../config/env.js";
@@ -19,6 +21,7 @@ export interface CommandRouterOptions {
 }
 
 export class CommandRouter {
+  readonly perf = new CommandPerf();
   private readonly sortedPrefixes: readonly string[];
   private readonly accessMode: AccessMode;
   private readonly registry: CommandRegistry;
@@ -191,7 +194,9 @@ export class CommandRouter {
     const startedAt = Date.now();
 
     try {
-      await commandChat.run(ctx.chatId, () => command.run(ctx, args, rawArgs));
+      await this.perf.track(command.name, () =>
+        commandChat.run(ctx.chatId, () => withTempFiles(() => command.run(ctx, args, rawArgs))),
+      );
       const durationMs = Date.now() - startedAt;
       this.store.incrementCommandStat(command.name);
       this.audit?.record({

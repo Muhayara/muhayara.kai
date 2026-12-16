@@ -1,3 +1,4 @@
+import { tempPath, waitForMediaPair } from "../active-temp.js";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { once } from "node:events";
@@ -664,8 +665,8 @@ function buildWhatsAppBubblePath(params: {
 }
 
 export class StickerService {
-  private readonly lightQueue = new MediaJobQueue(1);
-  private readonly heavyQueue = new MediaJobQueue(1);
+  private readonly lightQueue = new MediaJobQueue(1, 5, "media");
+  private readonly heavyQueue = new MediaJobQueue(1, 5, "media");
   private readonly tmpRoot: string;
 
   constructor(
@@ -910,7 +911,7 @@ export class StickerService {
       ? [95, 90, 82, 72, 60, 45, 30]
       : [85, 72, 58, 45, 30];
     const compressionLevel = isHighQualityBudget ? "5" : "4";
-    const rawWebpPath = `${outPath}.raw.webp`;
+    const rawWebpPath = tempPath(path.dirname(outPath), `${path.basename(outPath)}.raw.webp`);
     const filter = buildStickerVideoFilter(cropMode, undefined, effectiveDetail, 16);
 
     try {
@@ -1030,7 +1031,7 @@ export class StickerService {
     }
 
     const encodeTimeoutMs = maxSeconds > 20 ? 120_000 : 60_000;
-    const rawWebpPath = `${outPath}.anim.webp`;
+    const rawWebpPath = tempPath(path.dirname(outPath), `${path.basename(outPath)}.anim.webp`);
 
     try {
       for (let i = 0; i < profiles.length; i++) {
@@ -1232,7 +1233,7 @@ export class StickerService {
         ? Math.min(HARD_MAX_EXPLICIT_FPS, Math.max(1, params.maxFps))
         : undefined;
     const token = crypto.randomBytes(6).toString("hex");
-    const outPath = path.join(this.tmpRoot, `stk_${token}.webp`);
+    const outPath = tempPath(this.tmpRoot, `stk_${token}.webp`);
     const startedAt = Date.now();
 
     try {
@@ -1343,7 +1344,7 @@ export class StickerService {
     outPngPath: string,
     token: string,
   ): Promise<{ readonly filePath: string; readonly wasAnimated: boolean; cleanup(): void }> {
-    const frameWebpPath = path.join(this.tmpRoot, `toimg_frame_${token}.webp`);
+    const frameWebpPath = tempPath(this.tmpRoot, `toimg_frame_${token}.webp`);
     try {
       const animated = isAnimatedWebp(rawWebpBytes);
       const decodeSourceBytes = animated ? extractFirstStaticWebpFrame(rawWebpBytes) : rawWebpBytes;
@@ -1384,7 +1385,7 @@ export class StickerService {
   ): Promise<void> {
     const png = await this.renderStaticWebpToPngInternal(
       rawWebpBytes,
-      path.join(this.tmpRoot, `toimg_still_${token}.png`),
+      tempPath(this.tmpRoot, `toimg_still_${token}.png`),
       `${token}_s`,
     );
     try {
@@ -1462,7 +1463,7 @@ export class StickerService {
       throw new Error("Kanvas stiker terlalu besar untuk dikonversi.");
     }
 
-    const workDir = path.join(this.tmpRoot, `anim_${token}`);
+    const workDir = tempPath(this.tmpRoot, `anim_${token}`);
     fs.mkdirSync(workDir, { recursive: true });
 
     try {
@@ -1754,7 +1755,7 @@ export class StickerService {
     readonly stickerPath: string;
   }): Promise<{ readonly filePath: string; readonly wasAnimated: boolean; cleanup(): void }> {
     const token = crypto.randomBytes(6).toString("hex");
-    const outPngPath = path.join(this.tmpRoot, `toimg_${token}.png`);
+    const outPngPath = tempPath(this.tmpRoot, `toimg_${token}.png`);
 
     const result = await this.heavyQueue.add(async () => {
       const rawBytes = fs.readFileSync(params.stickerPath);
@@ -1784,7 +1785,7 @@ export class StickerService {
         if (!params.audioPath) {
           throw new Error("Stiker ini tidak memiliki suara untuk diekstrak ke MP3.");
         }
-        const outMp3Path = path.join(this.tmpRoot, `tomp3_${token}.mp3`);
+        const outMp3Path = tempPath(this.tmpRoot, `tomp3_${token}.mp3`);
         const res = await runMediaProcess("ffmpeg", [
           "-nostdin",
           "-loglevel",
@@ -1829,7 +1830,7 @@ export class StickerService {
       }
 
       if (mode === "png" || (mode === "auto" && !animated && !hasAudio)) {
-        const outPngPath = path.join(this.tmpRoot, `toimg_${token}.png`);
+        const outPngPath = tempPath(this.tmpRoot, `toimg_${token}.png`);
         const png = await this.renderStaticWebpToPngInternal(rawBytes, outPngPath, token);
         return {
           kind: "png",
@@ -1841,7 +1842,7 @@ export class StickerService {
 
       if (hasAudio && params.audioPath) {
         const keepAlpha = mode === "webm";
-        const outPath = path.join(this.tmpRoot, `tovid_${token}.${keepAlpha ? "webm" : "mp4"}`);
+        const outPath = tempPath(this.tmpRoot, `tovid_${token}.${keepAlpha ? "webm" : "mp4"}`);
         try {
           if (animated) {
             await this.renderAnimatedWebpVideo(rawBytes, outPath, token, params.audioPath, { keepAlpha });
@@ -1861,7 +1862,7 @@ export class StickerService {
 
       // Stiker animasi tanpa audio -> render sebagai GIF WhatsApp (MP4 H.264 silent + gifPlayback: true)
       if (animated) {
-        const outGifMp4Path = path.join(this.tmpRoot, `togif_${token}.mp4`);
+        const outGifMp4Path = tempPath(this.tmpRoot, `togif_${token}.mp4`);
         try {
           await this.renderAnimatedWebpVideo(rawBytes, outGifMp4Path, token, null, {
             trimBorder: mode !== "video",
@@ -1877,7 +1878,7 @@ export class StickerService {
         }
       }
 
-      const outPngPath = path.join(this.tmpRoot, `toimg_${token}.png`);
+      const outPngPath = tempPath(this.tmpRoot, `toimg_${token}.png`);
       const png = await this.renderStaticWebpToPngInternal(rawBytes, outPngPath, token);
       return {
         kind: "png",
@@ -1931,8 +1932,8 @@ export class StickerService {
         ? Math.min(HARD_MAX_EXPLICIT_FPS, Math.max(1, params.maxFps))
         : undefined;
     const token = crypto.randomBytes(6).toString("hex");
-    const stickerPath = path.join(this.tmpRoot, `ss_vid_${token}.webp`);
-    const audioPath = path.join(this.tmpRoot, `ss_aud_${token}.ogg`);
+    const stickerPath = tempPath(this.tmpRoot, `ss_vid_${token}.webp`);
+    const audioPath = tempPath(this.tmpRoot, `ss_aud_${token}.ogg`);
     const startedAt = Date.now();
 
     try {
@@ -1953,7 +1954,7 @@ export class StickerService {
             : probe.durationSec;
         const rawDur = overlapDur > 0 ? overlapDur : 5;
         const clipSec = Number(Math.min(effectiveMaxSec, Math.max(0.8, rawDur)).toFixed(3));
-        const [, opus] = await Promise.all([
+        const [, opus] = await waitForMediaPair([
           this.renderAnimatedWebpWithExif(
             params.videoPath,
             stickerPath,
@@ -2056,8 +2057,8 @@ export class StickerService {
         ? Math.min(HARD_MAX_EXPLICIT_FPS, Math.max(1, params.maxFps))
         : undefined;
     const token = crypto.randomBytes(6).toString("hex");
-    const stickerPath = path.join(this.tmpRoot, `ss_pair_${token}.webp`);
-    const audioPath = path.join(this.tmpRoot, `ss_pair_${token}.ogg`);
+    const stickerPath = tempPath(this.tmpRoot, `ss_pair_${token}.webp`);
+    const audioPath = tempPath(this.tmpRoot, `ss_pair_${token}.ogg`);
     const startedAt = Date.now();
 
     try {
@@ -2093,7 +2094,7 @@ export class StickerService {
           }
         };
 
-        const [, opus] = await Promise.all([
+        const [, opus] = await waitForMediaPair([
           renderVisualTask(),
           this.transcodeAudioToOpus(params.audioInputPath, audioPath, effectiveMaxSec),
         ]);
@@ -2164,7 +2165,7 @@ export class StickerService {
     readonly packMeta: StickerExifMetadata;
   }): Promise<RewrittenStickerResult> {
     const token = crypto.randomBytes(6).toString("hex");
-    const outPath = path.join(this.tmpRoot, `wm_${token}.webp`);
+    const outPath = tempPath(this.tmpRoot, `wm_${token}.webp`);
     const startedAt = Date.now();
 
     try {
@@ -2243,11 +2244,11 @@ export class StickerService {
 
     const meta = params.packMeta ?? this.defaultPackMeta;
     const token = crypto.randomBytes(6).toString("hex");
-    const outPath = path.join(this.tmpRoot, `smeme_${token}.webp`);
-    const renderedPngPath = path.join(this.tmpRoot, `smeme_${token}.png`);
-    const staticSourcePath = path.join(this.tmpRoot, `smeme_src_${token}.webp`);
-    const topFile = path.join(this.tmpRoot, `smeme_top_${token}.txt`);
-    const bottomFile = path.join(this.tmpRoot, `smeme_bot_${token}.txt`);
+    const outPath = tempPath(this.tmpRoot, `smeme_${token}.webp`);
+    const renderedPngPath = tempPath(this.tmpRoot, `smeme_${token}.png`);
+    const staticSourcePath = tempPath(this.tmpRoot, `smeme_src_${token}.webp`);
+    const topFile = tempPath(this.tmpRoot, `smeme_top_${token}.txt`);
+    const bottomFile = tempPath(this.tmpRoot, `smeme_bot_${token}.txt`);
     const startedAt = Date.now();
 
     try {
@@ -2370,9 +2371,9 @@ export class StickerService {
 
     const meta = params.packMeta ?? this.defaultPackMeta;
     const token = crypto.randomBytes(6).toString("hex");
-    const outPath = path.join(this.tmpRoot, `ttp_${token}.webp`);
-    const renderedPngPath = path.join(this.tmpRoot, `ttp_${token}.png`);
-    const textFilePath = path.join(this.tmpRoot, `ttp_${token}.txt`);
+    const outPath = tempPath(this.tmpRoot, `ttp_${token}.webp`);
+    const renderedPngPath = tempPath(this.tmpRoot, `ttp_${token}.png`);
+    const textFilePath = tempPath(this.tmpRoot, `ttp_${token}.txt`);
     const startedAt = Date.now();
 
     try {
@@ -2477,7 +2478,7 @@ export class StickerService {
     const isLight = params.theme === "light";
     const meta = params.packMeta ?? this.defaultPackMeta;
     const token = crypto.randomBytes(6).toString("hex");
-    const outPath = path.join(this.tmpRoot, `qc_${token}.webp`);
+    const outPath = tempPath(this.tmpRoot, `qc_${token}.webp`);
     const startedAt = Date.now();
 
     const timeLabel =
@@ -2679,7 +2680,7 @@ export class StickerService {
     readonly inputPath: string;
   }): Promise<ConvertedAudioResult> {
     const token = crypto.randomBytes(6).toString("hex");
-    const outPath = path.join(this.tmpRoot, `audio_${token}.mp3`);
+    const outPath = tempPath(this.tmpRoot, `audio_${token}.mp3`);
     const startedAt = Date.now();
 
     try {
@@ -2761,7 +2762,7 @@ export class StickerService {
     readonly inputPath: string;
   }): Promise<ConvertedAudioResult> {
     const token = crypto.randomBytes(6).toString("hex");
-    const outPath = path.join(this.tmpRoot, `vn_${token}.ogg`);
+    const outPath = tempPath(this.tmpRoot, `vn_${token}.ogg`);
     const startedAt = Date.now();
 
     try {

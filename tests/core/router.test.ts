@@ -1,3 +1,5 @@
+import { createHealthCommand } from "../../src/commands/owner/health.js";
+import type { HealthService } from "../../src/services/health/health-service.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHelpCommand } from "../../src/commands/general/help.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
@@ -79,6 +81,19 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     if (!ctx) throw new Error("Expected normalized context");
     return ctx;
   }
+
+  it("restricts perf details to the owner and resolves aliases without echoing input", async () => {
+    registry.register(createHealthCommand({} as HealthService, undefined, ".", router.perf, alias => registry.get(alias)?.name));
+    const owner = ownerNumber + "@s.whatsapp.net";
+    await router.dispatch(makeCtx(owner, ".p secret"));
+    await router.dispatch(makeCtx(owner, ".health perf .p"));
+    expect(replies.at(-1)?.text).toContain("*.ping*");
+    expect(replies.at(-1)?.text).not.toContain("secret");
+    const guest = makeCtx("10000001@s.whatsapp.net", ".health perf");
+    replies.length = 0;
+    await router.dispatch({ ...guest, isWhitelisted: true });
+    expect(replies.some(r => r.text.includes("Performa perintah"))).toBe(false);
+  });
 
   it("reports receive-to-handler time independently of the WhatsApp timestamp", async () => {
     const ctx = makeCtx(`${ownerNumber}@s.whatsapp.net`, ".ping");

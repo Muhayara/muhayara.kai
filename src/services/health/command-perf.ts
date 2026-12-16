@@ -1,0 +1,96 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+const labels = {
+  queue: "Antrean",
+  provider: "Provider termasuk transfer",
+  transfer: "Transfer HTTP / media masuk",
+  media: "Proses media / normalisasi",
+  send: "Kirim WhatsApp",
+};
+type Phase = keyof typeof labels;
+type Sample = { total: number; failed: boolean; stages: Partial<Record<Phase, number>> };
+const current = new AsyncLocalStorage<Sample>();
+const LIMIT = 100;
+
+export function markCommandFailure(): void {
+  const sample = current.getStore();
+  if (sample) sample.failed = true;
+}
+
+function record(sample: Sample, phase: Phase, started: number): void {
+  sample.stages[phase] = (sample.stages[phase] ?? 0) + performance.now() - started;
+}
+
+export async function measure<T>(phase: Phase, task: () => Promise<T>): Promise<T> {
+  const sample = current.getStore();
+  if (!sample) return task();
+  const started = performance.now();
+  try {
+    return await task();
+  } finally {
+    record(sample, phase, started);
+  }
+}
+
+// Bind at admission. A queue may resume this task from a different command.
+export function queuedTask<T>(task: () => Promise<T>, phase?: Phase): () => Promise<T> {
+  const started = performance.now();
+  return AsyncLocalStorage.bind(() => {
+    const sample = current.getStore();
+    if (sample) record(sample, "queue", started);
+    return phase ? measure(phase, task) : task();
+  });
+}
+
+function percentiles(values: number[]): string {
+  values.sort((a, b) => a - b);
+  const at = (p: number) => {
+    const ms = values[Math.ceil(values.length * p) - 1]!;
+    return ms < 1000 ? ms.toFixed(ms < 10 ? 1 : 0) + " ms" : (ms / 1000).toFixed(2) + " s";
+  };
+  return at(0.5) + " / " + at(0.95);
+}
+
+export class CommandPerf {
+  // Only registered command names are keys. No user, chat, URL or payload.
+  private readonly history = new Map<string, Sample[]>();
+
+  async track<T>(name: string, task: () => Promise<T>): Promise<T> {
+    const sample: Sample = { total: 0, failed: false, stages: {} };
+    const started = performance.now();
+    try {
+      return await current.run(sample, task);
+    } catch (err) {
+      sample.failed = true;
+      throw err;
+    } finally {
+      const rows = this.history.get(name) ?? [];
+      // Detach any late, fire-and-forget notifications.
+      rows.push({ ...sample, total: performance.now() - started, stages: { ...sample.stages } });
+      if (rows.length > LIMIT) rows.shift();
+      this.history.set(name, rows);
+    }
+  }
+
+  report(prefix: string, name?: string): string {
+    const lines = [
+      "*Performa perintah*",
+      "Median / P95 • jumlah • gagal",
+      "Maks. " + LIMIT + " eksekusi terakhir per perintah sejak bot aktif.",
+    ];
+    for (const [cmd, rows] of this.history) {
+      if (name && cmd !== name) continue;
+      lines.push(`*${prefix}${cmd}* ${percentiles(rows.map(r => r.total))} • ${rows.length} • ${rows.filter(r => r.failed).length}`);
+      if (!name) continue;
+      for (const stage of Object.keys(labels) as Phase[]) {
+        const values = rows.flatMap(r => r.stages[stage] ?? []);
+        if (values.length) lines.push(`${labels[stage]} · ${percentiles(values)} (${values.length})`);
+      }
+    }
+    if (lines.length === 3) return "Belum ada sampel untuk laporan ini.";
+    lines.push(name ? "Tahap bisa tumpang tindih. Angka dalam kurung adalah jumlah sampel tahap."
+      : `Detail per perintah · ${prefix}health perf dl`);
+    lines.push("Durasi sejak perintah mulai diproses sampai selesai. Waktu tampil di HP tidak diukur.");
+    return lines.join("\n");
+  }
+}

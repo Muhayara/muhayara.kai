@@ -1,3 +1,4 @@
+import { activeTempPaths } from "../active-temp.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -298,6 +299,7 @@ export function cleanStaleTempFiles(
   let deletedFiles = 0;
   let freedBytes = 0;
 
+  const protectedPaths = activeTempPaths();
   const sweep = (dir: string, isRoot: boolean): boolean => {
     let entries: fs.Dirent[];
     try {
@@ -309,6 +311,10 @@ export function cleanStaleTempFiles(
     let remaining = 0;
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
+      if (protectedPaths.has(path.resolve(fullPath))) {
+        remaining++;
+        continue;
+      }
       if (entry.isDirectory()) {
         const emptySubdir = sweep(fullPath, false);
         if (!emptySubdir) remaining += 1;

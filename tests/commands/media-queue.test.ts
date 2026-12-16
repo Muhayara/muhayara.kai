@@ -1,3 +1,4 @@
+import { draftKey } from "../../src/core/draft-key.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,7 +7,12 @@ import pino from "pino";
 import sharp from "sharp";
 import { describe, expect, it, vi } from "vitest";
 import { createSoundStickerCropCommand } from "../../src/commands/media/soundstickerc.js";
-import { createSoundStickerDraftStore } from "../../src/commands/media/soundsticker.js";
+import { createYtCommand } from "../../src/commands/downloader/yt.js";
+import { createHealthCommand } from "../../src/commands/owner/health.js";
+import { DownloaderService } from "../../src/services/downloader/downloader-service.js";
+import { cleanStaleTempFiles, HealthService } from "../../src/services/health/health-service.js";
+import { tempPath, waitForMediaPair } from "../../src/services/active-temp.js";
+import { createSoundStickerCommand, createSoundStickerDraftStore } from "../../src/commands/media/soundsticker.js";
 import { createToImgCommand } from "../../src/commands/media/toimg.js";
 import { parseEnv } from "../../src/config/env.js";
 import { IntakeFilter } from "../../src/core/intake.js";
@@ -257,7 +263,7 @@ describe("Media queue admission", () => {
       const ctx = makeCtx("audio");
       const filePath = path.join(tmp, "visual.webp");
       fs.writeFileSync(filePath, "fixture");
-      drafts.set(ctx.senderId, { storedKind: "visual", visualKind: "sticker", filePath });
+      drafts.set(draftKey(ctx), { storedKind: "visual", visualKind: "sticker", filePath });
       const sticker = {
         isQueueFull: false,
         defaultPackMeta: { packName: "test", publisher: "test" },
@@ -267,12 +273,162 @@ describe("Media queue admission", () => {
       await createSoundStickerCropCommand(sticker as unknown as StickerService, true, ".", drafts)
         .run(ctx, [], "");
       expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("Antrean penuh"));
-      expect(drafts.get(ctx.senderId)?.filePath).toBe(filePath);
+      expect(drafts.get(draftKey(ctx))?.filePath).toBe(filePath);
       expect(fs.existsSync(filePath)).toBe(true);
       expect(ctx.sendSoundSticker).not.toHaveBeenCalled();
     } finally {
       drafts.clear();
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Chat isolation and temp cleanup", () => {
+  const a = "1@g.us";
+  const b = "2@g.us";
+  const user = "10001@s.whatsapp.net";
+  const other = "10002@s.whatsapp.net";
+
+  function chat(chatId: string, senderId = user, kind: "sticker" | "audio" = "audio") {
+    return { ...makeCtx(kind), chatId, isGroup: chatId.endsWith("@g.us"), senderId, senderPn: senderId };
+  }
+
+  it("keeps DM aliases together but isolates outgoing DMs and group members", () => {
+    const lid = "101@lid";
+    expect(draftKey({ ...chat(lid), senderLid: lid })).toBe(draftKey(chat(user)));
+    expect(draftKey(chat(other))).not.toBe(draftKey(chat(user)));
+    expect(draftKey(chat(a, other))).not.toBe(draftKey(chat(a)));
+  });
+
+  it("shares ssound and sac only in the original chat, including during a sweep", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-draft-"));
+    const drafts = createSoundStickerDraftStore();
+    const pair = vi.fn(async () => {
+      expect(cleanStaleTempFiles(root, 0).deletedFiles).toBe(0);
+      return { stickerFilePath: "result", audioFilePath: "audio", cleanup() {} };
+    });
+    const service = { defaultPackMeta: {}, isQueueFull: false, createSoundStickerFromPair: pair } as unknown as StickerService;
+    const sound = createSoundStickerCommand(service, true, ".", drafts);
+    const crop = createSoundStickerCropCommand(service, true, ".", drafts);
+    try {
+      const contexts = [chat(a), chat(b), chat(user), chat(a, other)];
+      for (const [index, ctx] of contexts.entries()) {
+        const filePath = path.join(root, String(index));
+        fs.writeFileSync(filePath, "audio");
+        ctx.downloadMedia.mockResolvedValue({ filePath, cleanup() {} });
+        await sound.run(ctx, [], "");
+      }
+      expect(drafts.size).toBe(4);
+      expect(cleanStaleTempFiles(root, 0).deletedFiles).toBe(0);
+      await crop.run(chat(b), ["batal"], "batal");
+      expect(fs.readdirSync(root).sort()).toEqual(["0", "2", "3"]);
+      await crop.run(chat(a, user, "sticker"), [], "");
+      expect(pair).toHaveBeenCalledWith(expect.objectContaining({ audioInputPath: path.join(root, "0") }));
+      expect(fs.readdirSync(root).sort()).toEqual(["2", "3"]);
+      expect(drafts.size).toBe(2);
+    } finally {
+      drafts.clear();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates yt selection and cancellation across two groups, a DM and a second user", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-"));
+    const store = new BotDatabase(":memory:");
+    try {
+      const downloader = new DownloaderService(parseEnv({ OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "test.db") }), store, pino({ level: "silent" }));
+      vi.spyOn(downloader, "analyzeYoutube").mockImplementation(async url => ({
+        url, title: "Test", id: "test", durationSec: 10, uploader: "Test",
+        options: [{ key: "720", label: "720p", estimatedBytes: null }],
+      }));
+      const download = vi.spyOn(downloader, "download").mockResolvedValue({ files: [], errors: ["fixture"], async cleanup() {} });
+      const yt = createYtCommand(downloader);
+      const contexts = [chat(a), chat(b), chat(user), chat(a, other)];
+      for (const [index, ctx] of contexts.entries()) {
+        const url = "https://youtu.be/GoldTest00" + index;
+        await yt.run(ctx, [url], url);
+      }
+      const full = vi.spyOn(downloader, "isQueueFull", "get").mockReturnValue(true);
+      await yt.run(chat(a), ["1"], "1");
+      expect(download).not.toHaveBeenCalled();
+      full.mockRestore();
+      await yt.run(chat(b), ["0"], "0");
+      for (const ctx of contexts) await yt.run(ctx, ["1"], "1");
+      expect(download.mock.calls.map(([arg]) => arg.url)).toEqual([0, 2, 3].map(i => "https://youtu.be/GoldTest00" + i));
+    } finally {
+      store.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("expires a draft without removing another chat's file", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-expire-"));
+    const drafts = createSoundStickerDraftStore();
+    try {
+      for (const ctx of [chat(a), chat(b)]) {
+        const filePath = path.join(root, ctx.chatId);
+        fs.writeFileSync(filePath, "audio");
+        drafts.set(draftKey(ctx), { storedKind: "audio", filePath }, { ttl: ctx.chatId === a ? 10 : 60_000 });
+      }
+      await vi.waitFor(() => expect(fs.existsSync(path.join(root, a))).toBe(false));
+      expect(cleanStaleTempFiles(root, 0).deletedFiles).toBe(0);
+      expect(fs.readdirSync(root)).toEqual([b]);
+    } finally {
+      drafts.clear();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("waits for the surviving download and cleans it if its partner failed", async () => {
+    const cleanup = vi.fn();
+    const slow = new Promise<string>(resolve => setImmediate(() => resolve("file")));
+    await expect(waitForMediaPair([Promise.reject(new Error("failed")), slow], cleanup)).rejects.toThrow("failed");
+    expect(cleanup).toHaveBeenCalledWith("file");
+  });
+
+  it("protects queued files and job directories through upload and releases them on failure", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-clean-"));
+    const store = new BotDatabase(":memory:");
+    const registry = new CommandRegistry();
+    const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
+    const queue = new MediaJobQueue(1);
+    const health = createHealthCommand({ cleanTemp: (age: number) => cleanStaleTempFiles(root, age) } as HealthService);
+    const clean = () => health.run(chat(user), ["clean", "all"], "clean all");
+    let release!: () => void;
+    const blocker = queue.add(() => new Promise<void>(resolve => { release = resolve; }));
+    const job = path.join(root, "download");
+    const output = path.join(root, "output");
+    const uploaded = vi.fn();
+    registry.register({
+      name: "test", category: "media", description: "fixture",
+      async run() {
+        fs.mkdirSync(tempPath(root, "download"));
+        fs.writeFileSync(path.join(job, "source"), "media");
+        await queue.add(async () => {
+          fs.writeFileSync(tempPath(root, "output"), "converted");
+        });
+        await clean();
+        uploaded(fs.readFileSync(output, "utf8"));
+        throw new Error("simulated upload failure");
+      },
+    });
+    const running = router.dispatch({ ...chat(a), text: ".test" });
+    try {
+      await vi.waitFor(() => expect(queue.size).toBe(1));
+      fs.writeFileSync(path.join(root, "orphan"), "unused");
+      await clean();
+      expect(fs.readdirSync(root)).toEqual(["download"]);
+      expect(fs.readFileSync(path.join(job, "source"), "utf8")).toBe("media");
+      release();
+      await running;
+      expect(uploaded).toHaveBeenCalledWith("converted");
+      await clean();
+      expect(fs.readdirSync(root)).toEqual([]);
+    } finally {
+      release();
+      await Promise.all([blocker, running]);
+      store.close();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

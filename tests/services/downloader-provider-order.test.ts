@@ -300,3 +300,44 @@ it.each(["tiktok", "reddit"])("tries configured %s cookies after public download
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("distinguishes YouTube bot checks, login and age restrictions", async () => {
+  const { friendlyYoutubeError } = await import("../../src/services/downloader/providers/youtube.js");
+  expect(friendlyYoutubeError("Sign in to confirm you’re not a bot")).toContain("anti-bot");
+  expect(friendlyYoutubeError("Sign in to confirm your age")).toContain("usia");
+  expect(friendlyYoutubeError("Sign in")).not.toContain("usia");
+  expect(friendlyYoutubeError("HTTP 429")).toContain("429");
+});
+
+it.each([360, 1080])("checks the actual JereXD video height (%i) after public bot challenges", async height => {
+  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-yt-quality-"));
+  try {
+    const pool = new JereXdKeyPool(["test-key"]);
+    const api = vi.spyOn(pool, "fetchYoutubeMp4").mockResolvedValue({
+      items: [{ url: "https://media.example/test.mp4", kind: "video", ext: ".mp4" }], meta: null,
+    });
+    const local = vi.spyOn(ytDlp, "runYtDlp").mockResolvedValue({
+      code: 1, stdout: "", stderr: "Sign in to confirm you're not a bot", timedOut: false,
+    });
+    vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
+    vi.spyOn(urlGuard, "streamHttpDownload").mockImplementation(async ({destPath}) => {
+      fs.writeFileSync(destPath, "video");
+      return true;
+    });
+    vi.spyOn(normalizer, "probeMediaFile").mockResolvedValue({
+      format: { duration: "29" },
+      streams: [{codec_type: "audio"}, {codec_type: "video", height, width: 1920}],
+    });
+    const result = await downloadYoutubeMedia({
+      url: "https://youtu.be/abcdef12345?si=tracking", quality: "1080",
+      jobDir, cookiesDir: jobDir, jerexdPool: pool, maxWhatsappBytes: 10000,
+    });
+    expect(local).toHaveBeenCalledTimes(2);
+    expect(local.mock.calls[1]?.[0]).toContain("bv*+ba/b");
+    expect(api).toHaveBeenCalledWith("https://www.youtube.com/watch?v=abcdef12345", "1080");
+    expect(result.files).toHaveLength(height === 1080 ? 1 : 0);
+    if (height === 360) expect(result.errors[0]).toContain("360p");
+  } finally {
+    fs.rmSync(jobDir, { recursive: true, force: true });
+  }
+});

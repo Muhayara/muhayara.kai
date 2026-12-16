@@ -1,3 +1,4 @@
+import { measure } from "../health/command-perf.js";
 import dns from "node:dns/promises";
 import fs from "node:fs";
 import net from "node:net";
@@ -250,14 +251,20 @@ export async function readProviderJson(response: Response, maxBytes = 2 * 1024 *
   }
 }
 
-export async function streamHttpDownload(params: {
+type DownloadRequest = {
   readonly url: string;
   readonly destPath: string;
   readonly maxBytes: number;
   readonly headers?: Record<string, string>;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
-}): Promise<boolean> {
+};
+
+export function streamHttpDownload(params: DownloadRequest): Promise<boolean> {
+  return measure("transfer", () => downloadToDisk(params));
+}
+
+async function downloadToDisk(params: DownloadRequest): Promise<boolean> {
   fs.mkdirSync(path.dirname(params.destPath), { recursive: true });
   const { response } = await safeFetchFollowingRedirects(params.url, {
     headers: params.headers ?? DEFAULT_HTTP_HEADERS,

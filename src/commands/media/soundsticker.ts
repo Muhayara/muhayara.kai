@@ -1,3 +1,6 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
+import { draftKey } from "../../core/draft-key.js";
+import { protectDraft, releaseDraft, waitForMediaPair } from "../../services/active-temp.js";
 import fs from "node:fs";
 import { LRUCache } from "lru-cache";
 import type { BotContext, Command, InboundMediaDescriptor } from "../../core/types.js";
@@ -32,9 +35,17 @@ export function createSoundStickerDraftStore(): SoundStickerDraftStore {
   return new LRUCache<string, PendingSoundDraft>({
     max: 200,
     ttl: 1000 * 60 * 5, // 5 menit
+    ttlAutopurge: true,
+    onInsert: (draft) => protectDraft(draft.filePath),
     dispose: (draft) => {
       if (!draft.consumed) {
-        fs.rmSync(draft.filePath, { force: true });
+        releaseDraft(draft.filePath);
+        // Expiration runs on a timer. Leave locked files for the next sweep.
+        try {
+          fs.rmSync(draft.filePath, { force: true });
+        } catch {
+          return;
+        }
       }
     },
   });
@@ -65,6 +76,7 @@ function toVisualKind(m: InboundMediaDescriptor): "sticker" | "image" | "video" 
 }
 
 async function replySoundStickerError(ctx: BotContext, err: unknown): Promise<void> {
+  markCommandFailure();
   if (err instanceof MediaQueueFullError) {
     await ctx.reply(err.message);
     return;
@@ -98,7 +110,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
     enabled,
     defaultPrefix,
   } = params;
-  const draftByUser = params.draftStore ?? createSoundStickerDraftStore();
+  const drafts = params.draftStore ?? createSoundStickerDraftStore();
 
   return {
     name,
@@ -119,12 +131,12 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         return;
       }
 
+      const key = draftKey(ctx);
       const firstArg = (args[0] ?? "").toLowerCase();
       if (firstArg === "batal" || firstArg === "cancel" || firstArg === "reset") {
-        const prev = draftByUser.get(ctx.senderId);
+        const prev = drafts.get(key);
         if (prev) {
-          fs.rmSync(prev.filePath, { force: true });
-          draftByUser.delete(ctx.senderId);
+          drafts.delete(key);
           await ctx.reply("Draft Stiker Sound berhasil dibatalkan.");
         } else {
           await ctx.reply("Tidak ada draft Stiker Sound yang aktif.");
@@ -155,6 +167,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
       const directAudioQuotedVisual = isAudioLike(direct) && isVisualLike(quoted);
       if (directVisualQuotedAudio || directAudioQuotedVisual) {
         if (stickerService.isQueueFull) {
+          markCommandFailure();
           await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
           return;
         }
@@ -162,10 +175,10 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         const audioTarget = (directVisualQuotedAudio ? quoted : direct)!;
 
         void ctx.react("⏳").catch(() => {});
-        const [dlVis, dlAud] = await Promise.all([
+        const [dlVis, dlAud] = await waitForMediaPair([
           ctx.downloadMedia(visualTarget, 25 * 1024 * 1024),
           ctx.downloadMedia(audioTarget, 15 * 1024 * 1024),
-        ]);
+        ], (media) => media.cleanup());
 
         try {
           const built = await stickerService.createSoundStickerFromPair({
@@ -201,22 +214,22 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         return;
       }
 
-      const existingDraft = draftByUser.get(ctx.senderId);
+      const existingDraft = drafts.get(key);
       const pickedMedia = direct ?? quoted;
 
       if (existingDraft && pickedMedia) {
-        const draftExpiresAt = performance.now() + draftByUser.getRemainingTTL(ctx.senderId);
+        const draftExpiresAt = performance.now() + drafts.getRemainingTTL(key);
         const restoreDraftOnFullQueue = (err: unknown): boolean => {
           const ttl = draftExpiresAt - performance.now();
-          if (!(err instanceof MediaQueueFullError) || ttl <= 0 || draftByUser.has(ctx.senderId)) return false;
+          if (!(err instanceof MediaQueueFullError) || ttl <= 0 || drafts.has(key)) return false;
           existingDraft.consumed = false;
-          draftByUser.set(ctx.senderId, existingDraft, { ttl });
+          drafts.set(key, existingDraft, { ttl });
           return true;
         };
 
         if (existingDraft.storedKind === "visual" && isAudioLike(pickedMedia)) {
           if (!fs.existsSync(existingDraft.filePath)) {
-            draftByUser.delete(ctx.senderId);
+            drafts.delete(key);
             await ctx.reply(
               `⚠️ File draf visual Langkah 1 sudah kedaluwarsa. Silakan kirim/reply ulang visual dengan \`${defaultPrefix}${name}\`.`,
             );
@@ -224,12 +237,13 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           }
 
           if (stickerService.isQueueFull) {
+            markCommandFailure();
             await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
             return;
           }
 
           existingDraft.consumed = true;
-          draftByUser.delete(ctx.senderId);
+          drafts.delete(key);
           void ctx.react("⏳").catch(() => {});
           let dlAud: Awaited<ReturnType<NonNullable<typeof ctx.downloadMedia>>> | null = null;
 
@@ -270,7 +284,10 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             restoredDraft = restoreDraftOnFullQueue(err);
             await replySoundStickerError(ctx, err);
           } finally {
-            if (!restoredDraft) fs.rmSync(existingDraft.filePath, { force: true });
+            if (!restoredDraft) {
+              releaseDraft(existingDraft.filePath);
+              fs.rmSync(existingDraft.filePath, { force: true });
+            }
             dlAud?.cleanup();
           }
           return;
@@ -278,7 +295,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
         if (existingDraft.storedKind === "audio" && isVisualLike(pickedMedia)) {
           if (!fs.existsSync(existingDraft.filePath)) {
-            draftByUser.delete(ctx.senderId);
+            drafts.delete(key);
             await ctx.reply(
               `⚠️ File draf audio Langkah 1 sudah kedaluwarsa. Silakan reply ulang audio/VN dengan \`${defaultPrefix}${name}\`.`,
             );
@@ -286,12 +303,13 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           }
 
           if (stickerService.isQueueFull) {
+            markCommandFailure();
             await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
             return;
           }
 
           existingDraft.consumed = true;
-          draftByUser.delete(ctx.senderId);
+          drafts.delete(key);
           void ctx.react("⏳").catch(() => {});
           let dlVis: Awaited<ReturnType<NonNullable<typeof ctx.downloadMedia>>> | null = null;
 
@@ -330,7 +348,10 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             restoredDraft = restoreDraftOnFullQueue(err);
             await replySoundStickerError(ctx, err);
           } finally {
-            if (!restoredDraft) fs.rmSync(existingDraft.filePath, { force: true });
+            if (!restoredDraft) {
+              releaseDraft(existingDraft.filePath);
+              fs.rmSync(existingDraft.filePath, { force: true });
+            }
             dlVis?.cleanup();
           }
           return;
@@ -349,6 +370,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         const forceSaveVisualDraft = ["draft", "simpan", "visual"].includes(firstArg);
         const isGifFlag = Boolean(pickedMedia.rawMediaMessage?.gifPlayback);
         if (!forceSaveVisualDraft && !isGifFlag && stickerService.isQueueFull) {
+          markCommandFailure();
           await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
           return;
         }
@@ -362,7 +384,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               : true;
 
         if (forceSaveVisualDraft || isGifFlag || !hasAudioTrack) {
-          draftByUser.set(ctx.senderId, {
+          drafts.set(key, {
             storedKind: "visual",
             visualKind: "video",
             cropMode,
@@ -384,6 +406,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
 
         if (stickerService.isQueueFull) {
           dlVid.cleanup();
+          markCommandFailure();
           await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
           return;
         }
@@ -423,7 +446,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
       if (pickedMedia && isVisualLike(pickedMedia)) {
         const dlVis = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
 
-        draftByUser.set(ctx.senderId, {
+        drafts.set(key, {
           storedKind: "visual",
           visualKind: toVisualKind(pickedMedia),
           cropMode,
@@ -447,7 +470,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
       if (pickedMedia && isAudioLike(pickedMedia)) {
         const dlAud = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
 
-        draftByUser.set(ctx.senderId, {
+        drafts.set(key, {
           storedKind: "audio",
           ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
           ...(maxBytes !== undefined ? { maxBytes } : {}),

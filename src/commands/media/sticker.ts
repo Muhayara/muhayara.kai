@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import {
   extractStickerMediaOverrides,
@@ -103,6 +104,7 @@ export function createStickerCommand(
           generated.cleanup();
         }
       } catch (err) {
+        markCommandFailure();
         await ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Sticker Maker:* ${msg}`);
