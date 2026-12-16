@@ -5,9 +5,11 @@ import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  DEF_TAG_PREFIX,
   downloadContentFromMessage,
   generateMessageIDV2,
   type AnyMessageContent,
+  type BinaryNode,
   type DownloadableMessage,
   type MediaType,
   type proto,
@@ -33,6 +35,36 @@ import type {
 const TEXT_MESSAGE_PRIORITY = 1;
 const MAX_TEXT_CHUNK = 3_800;
 const DEFAULT_MAX_INBOUND_MEDIA_BYTES = 35 * 1024 * 1024; // 35 MB guard for inbound media
+
+// Subscribe before upload so even an immediate ACK is observed. Start the
+// timeout after upload and release the media slot while awaiting the server.
+function watchMediaAck(sock: WASocket, id: string) {
+  const event = DEF_TAG_PREFIX + id;
+  let timer: NodeJS.Timeout | undefined;
+  let resolve!: (ok: boolean) => void;
+  const result = new Promise<boolean>(done => { resolve = done; });
+  function finish(ok: boolean) {
+    clearTimeout(timer);
+    sock.ws.off(event, receive);
+    sock.ws.off("close", fail);
+    sock.ws.off("error", fail);
+    resolve(ok);
+  }
+  function receive(node: BinaryNode) {
+    finish(node.tag === "ack" && node.attrs.class === "message" && node.attrs.id === id && !node.attrs.error);
+  }
+  function fail() { finish(false); }
+  sock.ws.on(event, receive);
+  sock.ws.on("close", fail);
+  sock.ws.on("error", fail);
+  return {
+    fail,
+    wait() {
+      timer = setTimeout(fail, 10_000);
+      return result.finally(() => clearTimeout(timer));
+    },
+  };
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -245,8 +277,7 @@ export class Sender implements MessageResponder {
     };
   }
 
-  // Release the text slot after writing to the socket. Only Gold waits for
-  // the matching server acknowledgment, so other replies can keep moving.
+  // Release the text slot while Gold waits for the server acknowledgment.
   public async sendGoldAlert(chatId: string, text: string): Promise<boolean> {
     const queuedAt = performance.now();
     const result = await this.textQueue.add(async () => {
@@ -330,6 +361,7 @@ export class Sender implements MessageResponder {
     text: string,
     mentions: readonly string[],
     quotedRaw?: RawInboundMessage,
+    canSend?: () => boolean,
   ): Promise<string | undefined> {
     const chunks = splitLongText(text);
     const uniqueMentions = [...new Set(mentions.filter(Boolean))];
@@ -344,13 +376,14 @@ export class Sender implements MessageResponder {
           return undefined;
         }
 
+        if (canSend && (!canSend() || sock.ws?.isOpen === false)) return undefined;
         const msgId = generateMessageIDV2(sock.user?.id);
         this.intake.markBotSent(msgId);
         const sent = await sock.sendMessage(
           chatId,
           {
             text: chunk,
-            mentions: uniqueMentions,
+            ...(uniqueMentions.length ? { mentions: uniqueMentions } : {}),
           },
           {
             messageId: msgId,
@@ -358,7 +391,7 @@ export class Sender implements MessageResponder {
           },
         );
 
-        const id = sent?.key?.id ?? msgId;
+        const id = sent?.key?.id ?? (canSend ? undefined : msgId);
         if (id) {
           this.intake.markBotSent(id);
           if (sent?.message) {
@@ -368,6 +401,7 @@ export class Sender implements MessageResponder {
         return id;
       }, "send"), { chatId, priority: TEXT_MESSAGE_PRIORITY });
 
+      if (canSend && !sentId) return undefined;
       if (typeof sentId === "string") {
         lastSentId = sentId;
       }
@@ -398,10 +432,11 @@ export class Sender implements MessageResponder {
     chatId: string,
     media: OutboundMediaPayload,
     quotedRaw?: RawInboundMessage,
+    options?: { requireAck: boolean },
   ): Promise<string | undefined> {
-    const sentId = await this.mediaQueue.add(queuedTask(async () => {
+    const submitted = await this.mediaQueue.add(queuedTask(async () => {
       const sock = this.getSocket();
-      if (!sock) {
+      if (!sock || (options?.requireAck && !sock.ws.isOpen)) {
         markCommandFailure();
         this.logger.warn({ chatId, kind: media.kind }, "Tidak dapat mengirim media: socket belum aktif.");
         return undefined;
@@ -410,22 +445,31 @@ export class Sender implements MessageResponder {
       const content = toBaileysMediaContent(media);
       const msgId = generateMessageIDV2(sock.user?.id);
       this.intake.markBotSent(msgId);
-      const sent = await sock.sendMessage(chatId, content, {
-        messageId: msgId,
-        ...(quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
-      });
-
-      const id = sent?.key?.id ?? msgId;
-      if (id) {
-        this.intake.markBotSent(id);
-        if (sent?.message) {
-          this.sentProtoCache.set(id, sent.message);
+      const ack = options?.requireAck ? watchMediaAck(sock, msgId) : undefined;
+      try {
+        const sent = await sock.sendMessage(chatId, content, {
+          messageId: msgId,
+          ...(quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
+        });
+        if (ack && sent?.key?.id !== msgId) {
+          ack.fail();
+          return undefined;
         }
+        const id = sent?.key?.id ?? msgId;
+        this.intake.markBotSent(id);
+        if (sent?.message) this.sentProtoCache.set(id, sent.message);
+        return { id, accepted: ack?.wait() };
+      } catch (err) {
+        ack?.fail();
+        throw err;
       }
-      return id;
     }, "send"), { chatId });
 
-    return typeof sentId === "string" ? sentId : undefined;
+    if (!submitted || (submitted.accepted && !await submitted.accepted)) {
+      markCommandFailure();
+      return undefined;
+    }
+    return submitted.id;
   }
 
   public async sendSoundSticker(

@@ -1,3 +1,4 @@
+import { deliverFiles } from "./shared.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 
@@ -39,20 +40,13 @@ export function createPlayCommand(
           return;
         }
 
-        const primary = outcome.files[0]!;
         if (outcome.trackMeta) {
           const durPart = outcome.trackMeta.duration ? ` • ⏱️ ${outcome.trackMeta.duration}` : "";
           const artistPart = outcome.trackMeta.artist ? `\n👤 ${outcome.trackMeta.artist}${durPart}` : durPart;
           await ctx.reply(`🎶 *${outcome.trackMeta.title}*${artistPart}`);
         }
 
-        await ctx.sendMedia({
-          kind: "audio",
-          filePath: primary.filePath,
-          mimetype: "audio/mpeg",
-          fileName: primary.fileName ?? "musik.mp3",
-          ptt: false,
-        });
+        if (!await deliverFiles(ctx, downloader, "yt", [outcome.files[0]!], outcome.errors)) return;
         await ctx.react("🎵").catch(() => {});
       } finally {
         await outcome.cleanup();

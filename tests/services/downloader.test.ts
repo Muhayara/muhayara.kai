@@ -1,3 +1,9 @@
+import { EventEmitter } from "node:events";
+import { createPlayCommand } from "../../src/commands/downloader/play.js";
+import { createSpotifyCommand } from "../../src/commands/downloader/spotify.js";
+import type { WASocket } from "@whiskeysockets/baileys";
+import { Sender } from "../../src/core/sender.js";
+import { IntakeFilter } from "../../src/core/intake.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -325,13 +331,19 @@ describe("Multi-Platform Downloader Guards & Parsers", () => {
 
 describe("Downloader Commands (.dl & .mystats) Integration", () => {
   let db: BotDatabase;
+  let delivery: DownloaderService;
+  let workDir: string;
 
   beforeEach(() => {
     db = new BotDatabase(":memory:");
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-delivery-"));
+    delivery = new DownloaderService(parseEnv({ OWNER_NUMBERS: "12345678", DB_PATH: path.join(workDir, "test.db") }),
+      db, createLogger("silent"));
   });
 
   afterEach(() => {
     db.close();
+    fs.rmSync(workDir, { recursive: true, force: true });
   });
 
   it("holds the downloader queue slot through normalization for both .dl and .play", async () => {
@@ -361,6 +373,7 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
         service.playSong({ userId: "user", query: "sample" }),
       ]);
       expect(events).toEqual(["start", "end", "start", "end"]);
+      expect(db.getUserDownloadStats("user")).toEqual([]);
       for (const outcome of results) {
         expect(outcome.files).toEqual([file]);
         await outcome.cleanup();
@@ -444,14 +457,95 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
     }
   });
 
+  it.each(["ack", "negative", "wrong id", "disconnect", "timeout", "missing result"])(
+    "counts only a confirmed server ACK and cleans up listeners (%s)", async mode => {
+      const ws = Object.assign(new EventEmitter(), { isOpen: true });
+      const socket = {
+        ws,
+        async sendMessage(_chat: string, _data: unknown, { messageId }: { messageId: string }) {
+          expect(db.getUserDownloadStats(ctx.senderId)).toEqual([]);
+          if (mode === "disconnect") ws.emit("close");
+          else if (mode !== "timeout") ws.emit("TAG:" + messageId, {
+            tag: "ack", attrs: { class: "message", id: mode === "wrong id" ? "wrong" : messageId,
+              error: mode === "negative" ? "403" : undefined },
+          });
+          if (mode !== "missing result") return { key: { id: messageId } };
+        },
+      } as unknown as WASocket;
+      const sender = new Sender(() => socket, new IntakeFilter({ dmOnly: false }), createLogger("silent"), workDir);
+      const ctx = makeCtx([], []);
+      const cleanup = vi.fn(async () => {});
+      vi.spyOn(delivery, "download").mockResolvedValue({
+        files: [{ kind: "image", filePath: "sample.jpg" }], errors: [], cleanup,
+      });
+      vi.useFakeTimers();
+      try {
+        const job = createDlCommand(delivery).run({
+          ...ctx, sendMedia: (media, options) => sender.sendMedia(ctx.chatId, media, undefined, options),
+        }, [], ctx.text);
+        await vi.advanceTimersByTimeAsync(10_001);
+        await job;
+        expect(db.getUserDownloadStats(ctx.senderId)).toHaveLength(mode === "ack" ? 1 : 0);
+        expect(ws.eventNames()).toEqual([]);
+        expect(cleanup).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+  it("does not count partial albums, thrown uploads or missing ACKs, and counts document fallback once", async () => {
+    const file = { kind: "video" as const, filePath: "video.mp4", sizeBytes: 75 * 1024 * 1024 };
+    const cleanup = vi.fn(async () => {});
+    const download = vi.spyOn(delivery, "download").mockResolvedValue({ files: [file, file], errors: [], cleanup });
+    const cmd = createDlCommand(delivery);
+    const send = vi.fn<BotContext["sendMedia"]>().mockResolvedValueOnce("one").mockResolvedValueOnce(undefined);
+    const ctx = makeCtx([], [], send);
+    await cmd.run(ctx, [], ctx.text);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(db.getUserDownloadStats(ctx.senderId)).toEqual([]);
+    download.mockResolvedValue({ files: [file], errors: [], cleanup });
+    send.mockRejectedValue(new Error("upload failed"));
+    await expect(cmd.run(ctx, [], ctx.text)).rejects.toThrow("upload failed");
+    expect(db.getUserDownloadStats(ctx.senderId)).toEqual([]);
+    send.mockRejectedValueOnce(new Error("inline rejected")).mockResolvedValueOnce("doc");
+    await cmd.run(ctx, [], ctx.text);
+    expect(send.mock.calls.at(-1)?.[0].kind).toBe("document");
+    expect(db.getUserDownloadStats(ctx.senderId)[0]?.count).toBe(1);
+    expect(cleanup).toHaveBeenCalledTimes(3);
+    download.mockResolvedValue({ files: [file], errors: ["partial"], cleanup });
+    send.mockResolvedValue("confirmed");
+    await cmd.run(ctx, [], ctx.text);
+    expect(db.getUserDownloadStats(ctx.senderId)[0]?.count).toBe(1);
+    download.mockResolvedValue({ files: [file, file], errors: [], cleanup });
+    await cmd.run(ctx, [], ctx.text);
+    expect(db.getUserDownloadStats(ctx.senderId)[0]?.count).toBe(2);
+  });
+
+  it("counts .play and Spotify search only after the audio is confirmed", async () => {
+    const cleanup = vi.fn(async () => {});
+    vi.spyOn(delivery, "playSong").mockResolvedValue({
+      trackMeta: null, files: [{ kind: "audio", filePath: "music.mp3" }], errors: [], cleanup,
+    });
+    for (const command of [createPlayCommand(delivery), createSpotifyCommand(delivery)]) {
+      const ctx = makeCtx([], [], async () => undefined);
+      const count = () => db.getUserDownloadStats(ctx.senderId)[0]?.count ?? 0;
+      const before = count();
+      await command.run(ctx, [], "song");
+      expect(count()).toBe(before);
+      await command.run(makeCtx([], []), [], "song");
+      expect(count()).toBe(before + 1);
+    }
+    expect(cleanup).toHaveBeenCalledTimes(4);
+  });
+
   it("streams downloaded media, cleans up temp directory in finally, and records stats for .mystats", async () => {
     let cleanedUp = false;
     const sentMedia: OutboundMediaPayload[] = [];
     const replies: string[] = [];
 
     const fakeService = {
+      recordDelivery: delivery.recordDelivery.bind(delivery),
       async download(params: { userId: string; platform: DownloadPlatform; url: string }): Promise<DownloadOutcome> {
-        db.incrementDownloadStat(params.userId, params.platform);
         return {
           files: [
             {
@@ -488,6 +582,7 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
     const replies: string[] = [];
 
     const fakeService = {
+      recordDelivery: delivery.recordDelivery.bind(delivery),
       async download(): Promise<DownloadOutcome> {
         return {
           files: [

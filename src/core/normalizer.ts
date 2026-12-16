@@ -403,9 +403,9 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
       return params.responder.reply(chatId, replyText, quotedMsg);
     },
     react: (emoji: string) => params.responder.react(chatId, key ?? { id: msgId, remoteJid: chatId }, emoji),
-    sendMedia: (media) =>
+    sendMedia: (media, options) =>
       params.responder.sendMedia
-        ? params.responder.sendMedia(chatId, media, params.msg)
+        ? params.responder.sendMedia(chatId, media, params.msg, options)
         : Promise.resolve(undefined),
     sendMediaTo: (targetChatId, media) =>
       params.responder.sendMedia

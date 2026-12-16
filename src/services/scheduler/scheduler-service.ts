@@ -146,10 +146,12 @@ export interface SchedulerServiceDeps {
   readonly logger: Logger;
   readonly audit?: AuditService;
   readonly isConnected?: () => boolean;
+  readonly canSendToGroup?: (chatId: string) => boolean;
   readonly sendReminder: (params: {
     readonly chatId: string;
     readonly text: string;
     readonly mentions?: readonly string[];
+    readonly canSend: () => boolean;
   }) => Promise<string | undefined>;
   readonly tickIntervalMs?: number;
 }
@@ -212,6 +214,18 @@ export class SchedulerService {
       const dueRows: ReminderRow[] = this.deps.store.listDuePendingReminders(nowMs, 20);
 
       for (const row of dueRows) {
+        const isGroup = isGroupJid(row.chatId);
+        // The batch and the Sender queue can each outlive a cancellation.
+        const canSend = () => {
+          const { store, canSendToGroup } = this.deps;
+          if (!store.isReminderPending(row.id)) return false;
+          if (isGroup && !(canSendToGroup?.(row.chatId) ?? store.isGroupWhitelisted(row.chatId))) {
+            store.updateReminderStatus(row.id, "cancelled");
+            return false;
+          }
+          return true;
+        };
+        if (!canSend()) continue;
         const delayMs = nowMs - row.triggerAt;
         if (delayMs >= MISSED_GRACE_WINDOW_MS) {
           this.deps.store.updateReminderStatus(row.id, "missed");
@@ -225,7 +239,6 @@ export class SchedulerService {
 
         const isLate = delayMs >= 90_000;
         const lateBadge = isLate ? " _(terlambat)_" : "";
-        const isGroup = isGroupJid(row.chatId);
         const userTagPart = row.userId.split("@")[0] ?? (jidToDigits(row.userId) || "User");
         const header = isGroup
           ? `⏰ *PENGINGAT* untuk @${userTagPart}${lateBadge}`
@@ -241,12 +254,14 @@ export class SchedulerService {
           const messageId = await this.deps.sendReminder({
             chatId: row.chatId,
             text: body,
+            canSend,
             ...(isGroup ? { mentions: [row.userId] } : {}),
           });
           if (!messageId) {
+            if (!canSend()) continue;
             throw new Error("Pengiriman pengingat belum menghasilkan ID pesan.");
           }
-          this.deps.store.updateReminderStatus(row.id, "done");
+          if (!this.deps.store.updateReminderStatus(row.id, "done")) continue;
           sent += 1;
           this.deps.audit?.record({
             actorId: row.userId,

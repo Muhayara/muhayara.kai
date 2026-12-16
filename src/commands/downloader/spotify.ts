@@ -1,7 +1,7 @@
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { isAllowedPlatformUrl } from "../../services/downloader/url-guard.js";
-import { extractTargetUrls, runAndDeliverDownload } from "./shared.js";
+import { deliverFiles, extractTargetUrls, runAndDeliverDownload } from "./shared.js";
 
 export function createSpotifyCommand(
   downloader: DownloaderService,
@@ -40,14 +40,7 @@ export function createSpotifyCommand(
           await ctx.reply(`❌ *Spotify/Play:* ${outcome.errors[0] ?? "Lagu tidak ditemukan."}`);
           return;
         }
-        const f = outcome.files[0]!;
-        await ctx.sendMedia({
-          kind: "audio",
-          filePath: f.filePath,
-          mimetype: "audio/mpeg",
-          fileName: f.fileName ?? "track.mp3",
-          ptt: false,
-        });
+        if (!await deliverFiles(ctx, downloader, "yt", [outcome.files[0]!], outcome.errors)) return;
         await ctx.react("🎵").catch(() => {});
       } finally {
         await outcome.cleanup();

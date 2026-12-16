@@ -130,8 +130,17 @@ export class DownloaderService {
     return { file: saved.file, cleanup: () => discardVideo(saved) };
   }
 
-  public recordYoutubeDelivery(userId: string): void {
-    this.store.incrementDownloadStat(userId, "yt");
+  public recordDelivery(userId: string, platform: DownloadPlatform, confirmed: number, total: number, partial: boolean): void {
+    const complete = total > 0 && confirmed === total && !partial;
+    if (complete) this.store.incrementDownloadStat(userId, platform);
+    this.audit?.record({
+      actorId: userId,
+      action: "DOWNLOAD",
+      target: platform,
+      status: complete ? "ok" : "failed",
+      severity: complete ? "info" : "warning",
+      detail: { platform, confirmed, total, delivery: complete ? "confirmed" : confirmed ? "partial" : "unconfirmed" },
+    });
   }
 
   public async analyzeYoutube(url: string) {
@@ -305,22 +314,7 @@ export class DownloaderService {
         };
       }
 
-      if (finalFiles.length > 0) {
-        this.store.incrementDownloadStat(params.userId, params.platform);
-        this.audit?.record({
-          actorId: params.userId,
-          action: "DOWNLOAD",
-          target: domain,
-          status: "ok",
-          severity: "info",
-          detail: {
-            platform: params.platform,
-            domain,
-            filesCount: finalFiles.length,
-            durationMs,
-          },
-        });
-      } else {
+      if (!finalFiles.length) {
         await cleanup();
         this.audit?.record({
           actorId: params.userId,
@@ -339,7 +333,7 @@ export class DownloaderService {
 
       return {
         files: finalFiles,
-        errors: finalFiles.length > 0 ? result.errors : finalErrors,
+        errors: finalErrors,
         cleanup,
       };
     } catch (err) {
@@ -383,7 +377,6 @@ export class DownloaderService {
     const jobId = crypto.randomBytes(6).toString("hex");
     const jobDir = tempPath(this.tmpRoot, `dl_play_${jobId}`);
     fs.mkdirSync(jobDir, { recursive: true });
-    const startedAt = Date.now();
     const cleanup = async (): Promise<void> => {
       fs.rmSync(jobDir, { recursive: true, force: true });
     };
@@ -415,24 +408,10 @@ export class DownloaderService {
         };
       }
 
-      this.store.incrementDownloadStat(params.userId, "yt");
-      this.audit?.record({
-        actorId: params.userId,
-        action: "DOWNLOAD",
-        target: "play.music",
-        status: "ok",
-        severity: "info",
-        detail: {
-          platform: "play",
-          filesCount: normalized.files.length,
-          durationMs: Date.now() - startedAt,
-        },
-      });
-
       return {
         files: normalized.files,
         trackMeta: result.trackMeta,
-        errors: result.errors,
+        errors: [...result.errors, ...normalized.droppedReasons],
         cleanup,
       };
     } catch (err) {

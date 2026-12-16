@@ -50,64 +50,56 @@ function resolveFileSizeBytes(file: DownloadedMediaFile): number {
   }
 }
 
-export async function sendSingleDownloadedFile(
-  ctx: BotContext,
-  file: DownloadedMediaFile,
-): Promise<void> {
+async function sendSingleDownloadedFile(ctx: BotContext, file: DownloadedMediaFile) {
   const mimetype = inferMimeType(file.filePath, file.kind);
   const fileName = file.fileName ?? path.basename(file.filePath);
+  const filePath = file.filePath;
   const sizeBytes = resolveFileSizeBytes(file);
-
-  if (file.kind === "image") {
-    await ctx.sendMedia({
-      kind: "image",
-      filePath: file.filePath,
-      mimetype,
-    });
-    return;
-  }
-
-  // Video/audio > 100 MB langsung dikirim sebagai Dokumen WA (mendukung hingga 2 GB tanpa Gofile)
-  if (sizeBytes > DIRECT_DOCUMENT_THRESHOLD_BYTES) {
-    await ctx.sendMedia({
-      kind: "document",
-      filePath: file.filePath,
-      fileName,
-      mimetype,
-    });
-    return;
-  }
+  const options = { requireAck: true };
+  const document = () => ctx.sendMedia({ kind: "document", filePath, fileName, mimetype }, options);
+  if (file.kind === "image") return ctx.sendMedia({ kind: "image", filePath, mimetype }, options);
+  if (sizeBytes > DIRECT_DOCUMENT_THRESHOLD_BYTES) return document();
 
   try {
-    if (file.kind === "audio") {
-      await ctx.sendMedia({
-        kind: "audio",
-        filePath: file.filePath,
-        mimetype,
-        fileName,
-        ptt: false,
-      });
-    } else {
-      await ctx.sendMedia({
-        kind: "video",
-        filePath: file.filePath,
-        mimetype,
-        gifPlayback: Boolean(file.isGif),
-      });
-    }
+    return file.kind === "audio"
+      ? await ctx.sendMedia({ kind: "audio", filePath, mimetype, fileName, ptt: false }, options)
+      : await ctx.sendMedia({ kind: "video", filePath, mimetype, gifPlayback: Boolean(file.isGif) }, options);
   } catch (err) {
-    // Jika video/audio 50-100 MB ditolak sebagai inline player oleh server WA, kirim ulang sbg Dokumen WA
-    if (sizeBytes > INLINE_FALLBACK_RETRY_THRESHOLD_BYTES) {
-      await ctx.sendMedia({
-        kind: "document",
-        filePath: file.filePath,
-        fileName,
-        mimetype,
-      });
-      return;
-    }
+    // Preserve the inline upload fallback. An absent ACK returns undefined
+    // instead of throwing, so an uncertain delivery is never retried here.
+    if (sizeBytes > INLINE_FALLBACK_RETRY_THRESHOLD_BYTES) return document();
     throw err;
   }
+}
+
+export async function deliverFiles(
+  ctx: BotContext,
+  downloader: DownloaderService,
+  platform: DownloadPlatform,
+  files: readonly DownloadedMediaFile[],
+  errors: readonly string[] = [],
+): Promise<boolean> {
+  let confirmed = 0;
+  try {
+    for (const file of files) {
+      if (!await sendSingleDownloadedFile(ctx, file)) break;
+      confirmed++;
+    }
+  } finally {
+    downloader.recordDelivery(ctx.senderId, platform, confirmed, files.length, errors.length > 0);
+  }
+  if (confirmed !== files.length) {
+    markCommandFailure();
+    await ctx.react("❌").catch(() => {});
+    await ctx.reply(`WhatsApp mengonfirmasi ${confirmed} dari ${files.length} media. Statistik belum bertambah.`);
+    return false;
+  }
+  if (errors.length) {
+    markCommandFailure();
+    await ctx.reply(`Sebagian media gagal diproses. ${errors.join(" | ")} Statistik belum bertambah.`);
+    return false;
+  }
+  return true;
 }
 
 export async function runAndDeliverDownload(params: {
@@ -168,14 +160,7 @@ export async function runAndDeliverDownload(params: {
       return;
     }
 
-    for (const file of outcome.files) {
-      await sendSingleDownloadedFile(ctx, file);
-    }
-
-    if (outcome.errors.length > 0) {
-      await ctx.reply(`Catatan sebagian media: ${outcome.errors.join(" | ")}`);
-    }
-
+    if (!await deliverFiles(ctx, downloader, platform, outcome.files, outcome.errors)) return false;
     await ctx.react("✅").catch(() => {});
   } finally {
     await outcome.cleanup();

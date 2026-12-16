@@ -156,6 +156,7 @@ export interface MessageResponder {
     chatId: string,
     media: OutboundMediaPayload,
     quotedRaw?: RawInboundMessage,
+    options?: { requireAck: boolean },
   ): Promise<string | undefined>;
   downloadMedia?(
     media: InboundMediaDescriptor,
@@ -200,7 +201,7 @@ export interface BotContext {
     options?: { readonly quoted?: boolean },
   ): Promise<string | undefined>;
   react(emoji: string): Promise<void>;
-  sendMedia(media: OutboundMediaPayload): Promise<string | undefined>;
+  sendMedia(media: OutboundMediaPayload, options?: { requireAck: boolean }): Promise<string | undefined>;
   sendMediaTo?(targetChatId: string, media: OutboundMediaPayload): Promise<string | undefined>;
   downloadMedia?(
     target: InboundMediaDescriptor,

@@ -563,6 +563,7 @@ describe("Chat isolation and temp cleanup", () => {
       await yt.run(ctx, ["1080", url], "1080 " + url);
       expect(ctx.sendMedia).not.toHaveBeenCalled();
       expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("360p"));
+      expect(store.getUserDownloadStats(ctx.senderId)).toEqual([]);
       const saved = service.getPendingYoutubeChoice(draftKey(ctx))?.saved?.file.filePath;
       expect(saved).toBeTruthy();
       const outsider = chat(b);
@@ -574,6 +575,7 @@ describe("Chat isolation and temp cleanup", () => {
       expect(ctx.sendMedia).toHaveBeenCalledTimes(1);
       expect(download).toHaveBeenCalledTimes(1);
       expect(fs.existsSync(saved!)).toBe(false);
+      expect(store.getUserDownloadStats(ctx.senderId)[0]?.count).toBe(1);
       await yt.run(ctx, ["1080", url], "1080 " + url);
       await yt.run(ctx, ["0"], "0");
       expect(fs.readdirSync(path.join(root, "tmp"))).toEqual([]);

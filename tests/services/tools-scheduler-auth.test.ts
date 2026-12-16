@@ -1,3 +1,6 @@
+import type { WASocket } from "@whiskeysockets/baileys";
+import { Sender } from "../../src/core/sender.js";
+import { IntakeFilter } from "../../src/core/intake.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -109,6 +112,67 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
     expect(replies.at(-1)).toContain("Good morning friend");
   });
 
+  it.each(["42@g.us", "Grup Target", "Target"])("revokes queued and future reminders by %s even after re-adding", async query => {
+    const now = Date.now();
+    const userId = "user@s.whatsapp.net";
+    const group = { jid: "42@g.us", name: "Grup Target", addedBy: userId };
+    db.addWhitelistedGroup(group);
+    const due = db.createReminder({ chatId: group.jid, userId, message: "due", triggerAt: now });
+    db.createReminder({ chatId: group.jid, userId, message: "future", triggerAt: now + 5000 });
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const calls: string[] = [];
+    const socket = {
+      async sendMessage(chat: string) {
+        calls.push(chat);
+        await blocked;
+        return { key: { id: "sent" } };
+      },
+    } as unknown as WASocket;
+    const sender = new Sender(() => socket, new IntakeFilter({ dmOnly: false }), silentLogger, os.tmpdir());
+    const first = sender.reply(userId, "block");
+    const scheduler = new SchedulerService({
+      store: db, tmpRoot: os.tmpdir(), logger: silentLogger,
+      sendReminder: ({ chatId, text, mentions, canSend }) =>
+        sender.replyWithMentions(chatId, text, mentions ?? [], undefined, canSend),
+    });
+    const tick = scheduler.processDueReminders(now);
+    try {
+      expect(sender.getQueueStats()[0]?.queued).toBe(1);
+      db.removeWhitelistedGroup(query);
+      db.addWhitelistedGroup(group);
+    } finally {
+      release();
+      await first;
+    }
+    expect(await tick).toEqual({ sent: 0, missed: 0 });
+    expect(calls).toEqual([userId]);
+    expect(db.countPendingRemindersForUser(userId)).toBe(0);
+    expect(db.updateReminderStatus(due.id, "done")).toBe(false);
+  });
+
+  it("rechecks pending status during a batch and skips a group already outside the whitelist", async () => {
+    const now = Date.now();
+    const userId = "user@s.whatsapp.net";
+    const create = (chatId: string, offset: number) =>
+      db.createReminder({ chatId, userId, message: "test", triggerAt: now + offset });
+    create(userId, -3);
+    const cancelled = create(userId, -2);
+    create("47@g.us", -1);
+    const calls: string[] = [];
+    const scheduler = new SchedulerService({
+      store: db, tmpRoot: os.tmpdir(), logger: silentLogger,
+      sendReminder: async ({ chatId }) => {
+        calls.push(chatId);
+        db.cancelReminderById(cancelled.id, userId);
+        return "sent";
+      },
+    });
+    expect(await scheduler.processDueReminders(now)).toEqual({ sent: 1, missed: 0 });
+    expect(calls).toEqual([userId]);
+    expect(db.countPendingRemindersForUser(userId)).toBe(0);
+  });
+
   it("keeps a reminder pending when the sender loses its socket and retries on the next tick", async () => {
     const now = Date.now();
     const userId = "user@s.whatsapp.net";
@@ -174,6 +238,7 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
       // - one due 2 minutes ago in a group (< 15m -> delivered with late badge + @mention -> status 'done')
       // - one due 20 minutes ago (>= 15m -> marked 'missed' without spamming chat)
       const groupJid = "120363012345678901@g.us";
+      schedDb.addWhitelistedGroup({ jid: groupJid, name: "Group", addedBy: userJid });
       const dueRecent = schedDb.createReminder({
         chatId: groupJid,
         userId: userJid,

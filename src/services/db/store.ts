@@ -503,6 +503,19 @@ export class BotDatabase {
     return row?.ok === 1;
   }
 
+  private revokeGroup(jid: string): void {
+    // A later re-add must not revive reminders from before revocation.
+    this.sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      this.sqlite.prepare("DELETE FROM whitelisted_groups WHERE jid = ?").run(jid);
+      this.sqlite.prepare("UPDATE reminders SET status = 'cancelled' WHERE chat_id = ? AND status = 'pending'").run(jid);
+      this.sqlite.exec("COMMIT");
+    } catch (err) {
+      this.sqlite.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   public removeWhitelistedGroup(jidOrNameQuery: string): {
     readonly removed: WhitelistedGroupRow | null;
     readonly ambiguous: readonly WhitelistedGroupRow[];
@@ -518,7 +531,7 @@ export class BotDatabase {
         )
         .get(query) as unknown as WhitelistedGroupRow | undefined;
       if (!existing) return { removed: null, ambiguous: [] };
-      this.sqlite.prepare(`DELETE FROM whitelisted_groups WHERE jid = ?`).run(query);
+      this.revokeGroup(query);
       return { removed: existing, ambiguous: [] };
     }
 
@@ -528,7 +541,7 @@ export class BotDatabase {
 
     const exact = all.filter((g) => norm(g.name) === targetNorm);
     if (exact.length === 1) {
-      this.sqlite.prepare(`DELETE FROM whitelisted_groups WHERE jid = ?`).run(exact[0]!.jid);
+      this.revokeGroup(exact[0]!.jid);
       return { removed: exact[0]!, ambiguous: [] };
     }
     if (exact.length > 1) {
@@ -537,7 +550,7 @@ export class BotDatabase {
 
     const partial = all.filter((g) => norm(g.name).includes(targetNorm));
     if (partial.length === 1) {
-      this.sqlite.prepare(`DELETE FROM whitelisted_groups WHERE jid = ?`).run(partial[0]!.jid);
+      this.revokeGroup(partial[0]!.jid);
       return { removed: partial[0]!, ambiguous: [] };
     }
     if (partial.length > 1) {
@@ -1058,9 +1071,13 @@ export class BotDatabase {
       .all(Math.floor(nowMs), limit) as unknown as ReminderRow[];
   }
 
+  public isReminderPending(id: number): boolean {
+    return !!this.sqlite.prepare("SELECT 1 FROM reminders WHERE id = ? AND status = 'pending'").get(id);
+  }
+
   public updateReminderStatus(id: number, status: ReminderStatus): boolean {
     const res = this.sqlite
-      .prepare(`UPDATE reminders SET status = ? WHERE id = ?`)
+      .prepare(`UPDATE reminders SET status = ? WHERE id = ? AND status = 'pending'`)
       .run(status, id);
     return Number(res.changes) > 0;
   }

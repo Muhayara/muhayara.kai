@@ -253,7 +253,7 @@ export function createWhitelistCommand(
           });
 
           await ctx.reply(
-            `Grup *${groupRemoval.removed.name}* (\`${groupRemoval.removed.jid}\`) telah dihapus dari whitelist.`,
+            `Grup *${groupRemoval.removed.name}* (\`${groupRemoval.removed.jid}\`) telah dihapus dari whitelist. Pengingat tertunda di grup ini dibatalkan.`,
           );
           return;
         }

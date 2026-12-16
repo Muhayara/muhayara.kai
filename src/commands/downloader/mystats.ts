@@ -7,7 +7,7 @@ export function createMystatsCommand(store: BotDatabase): Command {
     name: "mystats",
     aliases: ["dlstats"],
     category: "downloader",
-    description: "Tampilkan statistik jumlah link yang sudah kamu unduh per platform.",
+    description: "Lihat jumlah unduhan per platform yang pengirimannya dikonfirmasi WhatsApp.",
     usage: "mystats",
     permission: "whitelist",
     cooldownMs: 2_000,

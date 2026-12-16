@@ -201,10 +201,11 @@ async function main(): Promise<void> {
     audit,
     tmpRoot,
     isConnected: () => connection.getConnectionStatus().connected,
-    sendReminder: ({ chatId, text, mentions }) =>
-      mentions?.length
-        ? connection.sender.replyWithMentions(chatId, text, mentions)
-        : connection.sender.reply(chatId, text),
+    canSendToGroup: (jid) => isSelfMode
+      ? !envBlacklistedGroupSet.has(jid) && !store.isGroupBlacklisted(jid)
+      : store.isGroupWhitelisted(jid),
+    sendReminder: ({ chatId, text, mentions, canSend }) =>
+      connection.sender.replyWithMentions(chatId, text, mentions ?? [], undefined, canSend),
   });
   const healthService = new HealthService({
     env,

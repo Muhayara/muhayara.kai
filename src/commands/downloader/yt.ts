@@ -4,7 +4,7 @@ import { draftKey } from "../../core/draft-key.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { normalizeYoutubeQualityArg } from "../../services/downloader/providers/youtube.js";
-import { extractTargetUrls, runAndDeliverDownload, sendSingleDownloadedFile } from "./shared.js";
+import { extractTargetUrls, runAndDeliverDownload, deliverFiles } from "./shared.js";
 
 function formatClock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -71,8 +71,7 @@ export function createYtCommand(
         const saved = downloader.takeYoutubeVideo(key);
         if (saved) {
           try {
-            await sendSingleDownloadedFile(ctx, saved.file);
-            downloader.recordYoutubeDelivery(ctx.senderId);
+            if (!await deliverFiles(ctx, downloader, "yt", [saved.file])) return;
             await ctx.react("✅").catch(() => {});
           } finally {
             saved.cleanup();
