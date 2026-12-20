@@ -6,6 +6,9 @@
 
 ## ✅ Selesai Dieksekusi
 
+### Menu lokal Bot 2 di terminal
+- `pnpm dev` menampilkan pilihan mode biasa atau Private bila terminal interaktif dan launcher lokal tersedia. Pilihan dipertahankan selama proses watch. Tanpa launcher atau terminal interaktif, jalur normal tetap dipakai. Kode pribadi dan hasil unduh tetap diabaikan Git.
+
 ### 1. Pembaruan Command `!info` (`src/commands/general/info.ts`)
 - Mencakup seluruh **18 poin terkunci**, dikunci khusus **Owner & Whitelist**, dan tidak menampilkan informasi sisa storage/disk host.
 
