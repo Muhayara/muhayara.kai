@@ -65,8 +65,8 @@ Kelima command mengikuti whitelist. Stiker Brat dan QR diproses lokal. Semua var
 |---|---|
 | `.compress` | Balas foto atau video, atau tulis sebagai caption. Bot memberi tahu saat mulai, lalu menampilkan ukuran sebelum dan sesudah kompresi. Jika hasil tidak lebih kecil, bot hanya memberi tahu. |
 | `.compress 24fps doc` | Opsi `24fps` membatasi FPS video yang lebih tinggi. Tanpa opsi ini, FPS sumber dipertahankan. Opsi `doc` bisa dipakai sendiri untuk menghindari kompresi ulang WhatsApp. |
-| `.brat halo bro` | Stiker 512×512 dengan teks hitam di atas latar putih. Maksimal 200 karakter. Bisa juga membalas pesan teks. |
-| `.bratvid halo bro` | Stiker dengan latar yang sama. Teks muncul kata demi kata, maksimal 24 kata dan 200 karakter. Bisa juga membalas pesan teks. |
+| `.brat halo bro` | Stiker 512×512 dengan teks hitam rata kiri di atas latar putih. Maksimal 200 karakter. Bisa juga membalas pesan teks. |
+| `.bratvid halo bro` | Teks rata kiri muncul kata demi kata di atas latar putih, maksimal 24 kata dan 200 karakter. Bisa juga membalas pesan teks. |
 | `.qr halo bro` | Buat QR PNG dari teks atau pesan yang dibalas, maksimal 1.600 byte UTF-8. |
 | `.scanqr` | Balas foto QR atau kirim foto dengan caption. Hasil dibalas sebagai teks di chat yang sama. Bot tidak membuka tautan, meminta pratinjau, atau menjalankan isi QR. Hindari memindai QR rahasia di grup. |
 

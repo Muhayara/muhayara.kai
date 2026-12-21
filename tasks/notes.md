@@ -4,6 +4,12 @@
 
 ---
 
+## Brat rata kiri · Bot 2 lokal
+
+- `.brat` dan `.bratvid` memakai margin kiri 32 piksel. Tata letak frasa lengkap menentukan ukuran huruf dan posisi atas untuk animasi kata demi kata.
+- Setiap frame WebP mengganti kanvas 512×512 dengan latar putih penuh untuk mencegah jejak teks dari frame transparan. Durasi tetap 260 ms per langkah dan 1.050 ms di akhir.
+- Simulasi router dengan sesi Bot 2 terverifikasi, SQLite di memori dan pengiriman lokal. Sampel `aku admin. kamu member` menghasilkan empat frame opak, frame terakhir identik dengan stiker statis. Tampilan WhatsApp di HP belum diuji.
+
 ## Prioritas 23–26 · Bot 2 lokal
 
 - **23.** Versi sesi per chat melindungi penulisan hasil Gemini, pemulihan sesi kedaluwarsa serta antrean lama ketika `.ai reset` dijalankan. Batas tiga permintaan percakapan per chat, dua aktif dan delapan total lintas Gemini. Foto `.ai` dibaca asinkron setelah diterima antrean. Pekerjaan menunggu tetap bisa dibatalkan lewat `.batal`.

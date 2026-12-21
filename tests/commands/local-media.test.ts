@@ -20,6 +20,7 @@ import { activeTempPaths, withTempFiles } from "../../src/services/active-temp.j
 import { CommandJobs, JobCancelledError } from "../../src/services/command-jobs.js";
 import { MediaJobQueue } from "../../src/services/media-job-queue.js";
 import { readMediaInfo } from "../../src/services/media/media-info.js";
+import { extractAnimatedWebpFrames } from "../../src/services/media/webp-exif.js";
 
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "local-media-")); });
@@ -110,6 +111,57 @@ it.each([false, true])("makes opaque white Brat stickers, animated=%s", async an
   expect(pixels.includes(0)).toBe(true);
   expect(f.bytes().length).toBeLessThan(animated ? 500000 : 100000);
   expect(readdirSync(root)).toEqual([]);
+});
+
+it.each([false, true])("left aligns every wrapped Brat line and frame, animated=%s", async animated => {
+  const f = fixture();
+  const cmd = (animated ? createBratVidCommand : createBratCommand)(f.service);
+  // Capitals have no detached dots or descenders, so blank rows separate lines.
+  for (const text of ["HI", "HI HOME HI"]) {
+    f.quoted.text = text;
+    await cmd.run(f.ctx, [], animated ? "" : text);
+    const { data, info } = await sharp(f.bytes(), { animated: true })
+      .removeAlpha().greyscale().raw().toBuffer({ resolveWithObject: true });
+    const frames = info.height / 512;
+    expect(frames).toBe(animated ? (text === "HI" ? 2 : 3) : 1);
+    for (let frame = 0; frame < frames; frame++) {
+      const starts: number[] = [];
+      let inLine = false;
+      for (let y = 0; y < 512; y++) {
+        const offset = (frame * 512 + y) * info.width;
+        const x = data.subarray(offset, offset + info.width).findIndex(value => value < 128);
+        if (x >= 0) {
+          if (!inLine) starts.push(x);
+          else starts[starts.length - 1] = Math.min(starts.at(-1)!, x);
+        }
+        inLine = x >= 0;
+      }
+      expect(starts.length).toBeGreaterThan(text !== "HI" && frame === frames - 1 ? 1 : 0);
+      for (const x of starts) {
+        expect(x).toBeGreaterThanOrEqual(32);
+        expect(x).toBeLessThanOrEqual(35);
+      }
+    }
+  }
+});
+
+it("replaces every Brat frame with opaque pixels and ends exactly like the static sticker", async () => {
+  const f = fixture();
+  const text = "aku admin. kamu member";
+  await createBratCommand(f.service).run(f.ctx, [], text);
+  const still = await sharp(f.bytes()).ensureAlpha().raw().toBuffer();
+  await createBratVidCommand(f.service).run(f.ctx, [], text);
+  const { frames } = extractAnimatedWebpFrames(f.bytes());
+  expect(frames).toHaveLength(4);
+  const firstRow = (pixels: Buffer) => Math.floor(pixels.findIndex(value => value < 128) / (512 * 4));
+  for (const frame of frames) {
+    expect(frame).toMatchObject({ x: 0, y: 0, width: 512, height: 512, blend: false });
+    const pixels = await sharp(frame.webpBytes).ensureAlpha().raw().toBuffer();
+    expect(pixels.every((v, i) => i % 4 !== 3 || v === 255)).toBe(true);
+    expect(firstRow(pixels)).toBe(firstRow(still));
+  }
+  const last = await sharp(f.bytes(), { page: 3 }).ensureAlpha().raw().toBuffer();
+  expect(last.equals(still)).toBe(true);
 });
 
 it("animates one word and rejects overlong or invisible Brat input", async () => {
