@@ -6,10 +6,11 @@ import { parse } from "dotenv";
 const staged = process.argv.includes("--staged");
 const git = (...args) => execFileSync("git", args, { maxBuffer: 32 * 1024 * 1024 });
 process.chdir(git("rev-parse", "--show-toplevel").toString().trim());
-const env = fs.existsSync(".env") ? parse(fs.readFileSync(".env")) : {};
+const settings = [".env", ".env.vps.copy"].filter(file => fs.existsSync(file))
+  .flatMap(file => Object.entries(parse(fs.readFileSync(file))));
 const secrets = new Set();
-for (const [key, value] of Object.entries(env)) {
-  if (!/ILOVEPDF_PUBLIC_KEY|OWNER_NUMBERS|PAIRING_NUMBER|_JID$|API_KEYS?$|SECRET|TOKEN|PASSWORD|^jere_xd\d+$/i.test(key)) continue;
+for (const [key, value] of settings) {
+  if (!/HEALTHCHECK_PING_URL|ILOVEPDF_PUBLIC_KEY|OWNER_NUMBERS|PAIRING_NUMBER|_JID$|API_KEYS?$|SECRET|TOKEN|PASSWORD|^jere_xd\d+$/i.test(key)) continue;
   for (const part of value.split(/[,;\s]+/)) {
     if (part.length >= 8 && !/^your_.*_here$/i.test(part)) secrets.add(part);
   }

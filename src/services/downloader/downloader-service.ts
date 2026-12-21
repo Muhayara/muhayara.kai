@@ -1,3 +1,4 @@
+import { computeQueue } from "../media/resources.js";
 import { ProviderMetrics, noProviderResult } from "./provider-metrics.js";
 import { JobCancelledError } from "../command-jobs.js";
 import { measure } from "../health/command-perf.js";
@@ -11,7 +12,7 @@ import type { AppEnv } from "../../config/env.js";
 import { sanitizeUrlDomain, type AuditService } from "../audit/audit-service.js";
 import type { BotDatabase } from "../db/store.js";
 import type { QueueSnapshot } from "../health/health-service.js";
-import { MEDIA_QUEUE_FULL_MESSAGE, MediaJobQueue, type QueueWaitListener } from "../media-job-queue.js";
+import { MEDIA_QUEUE_FULL_MESSAGE, MediaJobQueue, MediaQueueFullError, type QueueWaitListener } from "../media-job-queue.js";
 import { JereXdKeyPool } from "./jerexd-client.js";
 import { normalizeDownloadedFilesForWhatsApp } from "./media-normalizer.js";
 import { downloadInstagramMedia } from "./providers/ig.js";
@@ -194,12 +195,12 @@ export class DownloaderService {
         return response;
       }));
       const normalized = result.files.length
-        ? await measure("media", () => normalizeDownloadedFilesForWhatsApp({
+        ? await computeQueue.add(() => normalizeDownloadedFilesForWhatsApp({
             files: result.files,
             jobDir,
             maxBytes: this.maxMediaBytes,
             logger: this.logger,
-          }))
+          }), onQueued)
         : { files: [], droppedReasons: [] };
       return { result, normalized };
     }, onQueued);
@@ -369,6 +370,7 @@ export class DownloaderService {
     } catch (err) {
       await cleanup();
       if (err instanceof JobCancelledError) throw err;
+      if (err instanceof MediaQueueFullError) return { files: [], errors: [MEDIA_QUEUE_FULL_MESSAGE], queueFull: true, cleanup };
       const msg = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: params.userId,

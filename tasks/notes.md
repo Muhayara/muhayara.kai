@@ -4,6 +4,31 @@
 
 ---
 
+## Prioritas 19–22 · implementasi dan simulasi Bot 2
+
+- **19** Satu slot komputasi dan lima tempat tunggu bergiliran antar-chat untuk stiker berat, normalisasi unduhan, FFmpeg musik IG, audio Groq, Sharp foto besar serta worker dan validasi PDF. Pekerjaan bertingkat memakai ulang slot yang sudah dipegang. Tiket yang menunggu tetap dapat dibatalkan. Foto stiker hingga 2 MP punya jalur ringan. Profil kecil membatasi transkode video hingga 2.073.600 piksel dan menolak kerja berat baru bila sisa memori efektif di bawah 160 MiB.
+- **20** Slot pengiriman dilepas saat koneksi putus atau pengajuan melewati batas 15 detik untuk teks dan 120 detik untuk media. ACK media wajib punya jendela 10 detik lagi setelah pengajuan. Hasil yang tidak pasti tidak dicoba ulang otomatis. Reaksi dan notifikasi antrean mendahulukan balasan teks. Pemberitahuan yang sudah kedaluwarsa dilewati.
+- **21** Owner dapat memeriksa `.health resources`. HEAD adalah versi Git saat pemeriksaan dan waktu build berasal dari berkas hasil kompilasi. Probe alat disimpan 60 detik. Kesiapan PDF mencakup pemeriksaan worker lokal untuk mode API. Groq menggunakan Whisper jarak jauh sehingga model dan pywhispercpp lokal tidak dibutuhkan. Pemeriksaan kunci hanya melihat keterisian.
+- **22** Gambar diperiksa dengan ffprobe dan dekode Sharp terbatas. Konversi video diperiksa ulang untuk ukuran, durasi, codec dan trek audio. Bila konversi gagal, sumber dengan metadata valid dapat dikirim sebagai dokumen. Hasil sebelah yang gagal tetap dilaporkan. Tambahan tes untuk JPEG terpotong, video VP9 melebihi batas dan timeout, izin Owner, dependensi hilang, pembatalan bertingkat serta socket terputus sebelum ACK.
+
+### Simulasi lokal
+
+Profil dan sesi Bot 2 diperiksa hanya-baca, SQLite di RAM, tiga grup sintetis, dua CPU logis dengan kuota 200%, heap lama Node 256 MiB, MemoryMax 768 MiB dan swap nonaktif. Tiga putaran masing-masing menjalankan dua `.sac`, satu `.dl`, satu `.compress` dan satu `.transcribe` bersamaan. Ada 24 `.ping` berselang 800 ms dan satu `.health resources`. FFmpeg dan ffprobe nyata pada video sintetis 720×1280 selama tiga detik. Bot memakai berkas sumber lokal, balasan WhatsApp tiruan, hasil CloudConvert dan Groq simulasi dengan jeda 100 ms. Reaksi dan pengiriman stiker suara ditiru langsung. Durasi ini tidak mengukur jaringan atau perangkat penerima.
+
+| Ukuran | Sebelum prioritas notifikasi | Build akhir |
+|---|---:|---:|
+| Perintah berhasil | 40/40 | 40/40 |
+| P95 ping lokal | 2.040 ms | 402 ms |
+| Tunggu seluruh antrean median / P95 | 181 ms / 2,24 dtk | 0,2 ms / 2,61 dtk |
+| RAM puncak cgroup | 196 MiB | 194 MiB |
+| Swap / OOM kill | 0 / 0 | 0 / 0 |
+
+Pada build akhir, 12,10 detik CPU kumulatif, nol periode throttling dan maksimal tiga pekerjaan menunggu slot komputasi. P95 seluruh antrean mencakup waktu tunggu berlapis per perintah. Angka dari satu skenario singkat ini tidak menjamin kapasitas saat trafik berkelanjutan. Simulasi awal 40 ping/detik dihentikan karena melampaui batas tiga pesan teks/detik. Batas laju pengiriman tetap dipertahankan.
+
+Validasi lokal lulus untuk typecheck, 299 tes pada 33 berkas, build dan pemeriksaan rahasia. Tidak ada perubahan VPS. Untuk deployment, pertahankan identitas, penyimpanan sesi, DB dan heartbeat produksi. Siapkan konfigurasi Groq, CloudConvert, iLoveAPI dan Telegram sesuai fitur yang diaktifkan. Jangan menyalin seluruh konfigurasi PC ke server.
+
+---
+
 ## Migrasi Groq dan tinjauan perubahan dari VPS
 
 Perbandingan dari `4dd7f9e` (VPS) ke `d95ca64` (delapan commit di PC) ditambah migrasi ini. Pemeriksaan SSH hanya membaca status layanan, versi, kemampuan FFmpeg dan keberadaan berkas. Belum ada deployment. RAM tersedia saat diperiksa 501 dari 887 MiB. Layanan memakai sekitar 102 MiB, puncak 122 MiB dengan batas 768 MiB. Snapshot ini diambil sebelum fitur baru berjalan di VPS.

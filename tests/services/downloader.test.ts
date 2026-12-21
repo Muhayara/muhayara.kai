@@ -457,6 +457,41 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
     }
   });
 
+  it.each(["disconnect", "deadline"])("frees stalled upload and text slots on %s, ignoring late ACKs", async mode => {
+    vi.useFakeTimers();
+    try {
+      const ws = Object.assign(new EventEmitter(), { isOpen: true });
+      let release!: (result: { key: { id: string } }) => void;
+      const pending = new Promise<{ key: { id: string } }>(resolve => { release = resolve; });
+      const send = vi.fn((_chat: string, _message: unknown, _options: { messageId: string }) => pending);
+      let socket = { ws, sendMessage: send } as unknown as WASocket;
+      const sender = new Sender(() => socket, new IntakeFilter({ dmOnly: false }), createLogger("silent"), workDir);
+      const text = sender.reply("a@g.us", "old");
+      const upload = sender.sendMedia("a@g.us", { kind: "image", filePath: "a.jpg" }, undefined, { requireAck: true });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(send).toHaveBeenCalledTimes(2);
+      const fresh = vi.fn(async () => ({ key: { id: "new" } }));
+      socket = { ws: Object.assign(new EventEmitter(), { isOpen: true }), sendMessage: fresh } as unknown as WASocket;
+      const reply = sender.reply("b@g.us", "next");
+      const next = sender.sendMedia("b@g.us", { kind: "image", filePath: "b.jpg" });
+      if (mode === "disconnect") ws.emit("close");
+      else {
+        await vi.advanceTimersByTimeAsync(15_001);
+        expect(fresh).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(105_000);
+      }
+      expect(await Promise.all([text, upload, reply, next])).toEqual([undefined, undefined, "new", "new"]);
+      expect(ws.eventNames()).toEqual([]);
+      const id = send.mock.calls[1]![2].messageId;
+      release({ key: { id } });
+      ws.emit("TAG:" + id, { tag: "ack", attrs: { class: "message", id } });
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(fresh).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(sender.getQueueStats().every(q => !q.running && !q.queued)).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(["ack", "negative", "wrong id", "disconnect", "timeout", "missing result"])(
     "counts only a confirmed server ACK and cleans up listeners (%s)", async mode => {
       const ws = Object.assign(new EventEmitter(), { isOpen: true });

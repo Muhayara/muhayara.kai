@@ -1,3 +1,4 @@
+import { computeQueue } from "./resources.js";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -8,8 +9,9 @@ import type { BotContext, DownloadedInboundMedia, InboundMediaDescriptor } from 
 import { LocalMediaError } from "./local-media.js";
 
 const exec = promisify(execFile);
-const script = fileURLToPath(new URL("../../../scripts/pdf-worker.py", import.meta.url));
+export const pdfWorker = fileURLToPath(new URL("../../../scripts/pdf-worker.py", import.meta.url));
 const venv = fileURLToPath(new URL("../../../.venv/bin/python", import.meta.url));
+export function pdfPython() { return existsSync(venv) ? venv : "python3"; }
 export const PDF_BYTES = 30 * 1024 * 1024;
 export const PDF_PAGES = 100;
 const errors = {
@@ -32,8 +34,12 @@ type Operation = "photo" | "inspect" | "create" | "merge" | "compress";
 
 // Paths come exclusively from Sender and tempPath, never user filenames or text.
 export async function processPdf(op: Operation, paths: string[], output = "-") {
-  const python = existsSync(venv) ? venv : "python3";
-  const { stdout } = await exec(python, ["-I", script, op, output, ...paths], {
+  return computeQueue.add(() => runWorker(op, paths, output));
+}
+
+async function runWorker(op: Operation, paths: string[], output: string) {
+  const python = pdfPython();
+  const { stdout } = await exec(python, ["-I", pdfWorker, op, output, ...paths], {
     timeout: 45_000, killSignal: "SIGKILL", maxBuffer: 32 * 1024,
     env: { PATH: process.env.PATH, LANG: "C.UTF-8" },
   }).catch((err: NodeJS.ErrnoException) => {

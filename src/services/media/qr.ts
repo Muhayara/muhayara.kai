@@ -1,3 +1,4 @@
+import { computeQueue } from "./resources.js";
 import { writeFile } from "node:fs/promises";
 import { Worker } from "node:worker_threads";
 import QRCode from "qrcode";
@@ -41,9 +42,10 @@ export async function createQr(text: string, file: string) {
 }
 
 export async function scanQr(path: string): Promise<string> {
-  const { photo } = await readPhoto(path);
-  const { data, info } = await photo.resize({ width: 1280, height: 1280, fit: "inside", withoutEnlargement: true })
+  const { photo, info: meta } = await readPhoto(path);
+  const render = () => photo.resize({ width: 1280, height: 1280, fit: "inside", withoutEnlargement: true })
     .flatten({ background: "white" }).toColourspace("srgb").ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const { data, info } = await (meta.width * meta.height > 2_000_000 ? computeQueue.add(render) : render());
   const result = await runWorker({ data, width: info.width, height: info.height });
   if (result === null) return "QR tidak ditemukan. Coba foto lebih jelas dengan seluruh sudut QR terlihat.";
   const parsed = z.string().min(1).max(4096).safeParse(result);

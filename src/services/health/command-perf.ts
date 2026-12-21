@@ -24,6 +24,10 @@ export function outsideCommandPerf<T>(task: () => T): T {
   return current.exit(task);
 }
 
+export function commandFailed() {
+  return current.getStore()?.failed ?? false;
+}
+
 export function markCommandFailure(): void {
   const sample = current.getStore();
   if (sample) sample.failed = true;
@@ -86,6 +90,11 @@ export class CommandPerf {
         this.history.set(name, rows);
       }
     }
+  }
+
+  queueSummary(): string {
+    const waits = Array.from(this.history.values()).flat().flatMap(row => row.stages.queue ?? []);
+    return waits.length ? "Tunggu median / P95 · " + percentiles(waits) + " (" + waits.length + ")" : "Belum ada sampel antrean.";
   }
 
   report(prefix: string, name?: string): string {

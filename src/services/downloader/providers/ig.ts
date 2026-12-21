@@ -1,3 +1,5 @@
+import { JobCancelledError } from "../../command-jobs.js";
+import { computeQueue } from "../../media/resources.js";
 import { measuredYtDlp, beginProvider, supplementOnly } from "../provider-metrics.js";
 import { ProviderHealth } from "../provider-health.js";
 import { spawn } from "node:child_process";
@@ -428,12 +430,14 @@ async function fetchInstagramV1MediaInfoWithCookies(
 function runFfmpegArgs(args: readonly string[], timeoutMs: number = 45_000): Promise<boolean> {
   if (!hasSystemBinary("ffmpeg")) return Promise.resolve(false);
 
-  return new Promise((resolve) => {
-    const child = spawn("ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...args], {
+  return computeQueue.add(() => new Promise<boolean>((resolve) => {
+    const child = spawn("ffmpeg", ["-filter_threads", "1", "-threads", "1", "-max_pixels", "24000000", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...args], {
       stdio: "ignore",
     });
+    let expired = false;
     let forceKill: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
+      expired = true;
       child.kill("SIGTERM");
       forceKill = setTimeout(() => {
         child.kill("SIGKILL");
@@ -448,9 +452,9 @@ function runFfmpegArgs(args: readonly string[], timeoutMs: number = 45_000): Pro
     child.on("close", (code) => {
       clearTimeout(timer);
       clearTimeout(forceKill);
-      resolve(code === 0);
+      resolve(!expired && code === 0);
     });
-  });
+  }));
 }
 
 async function muxStillImageAndMusicToMp4(params: {
@@ -487,7 +491,7 @@ async function muxStillImageAndMusicToMp4(params: {
     "-vf",
     "scale='min(1080,trunc(iw/2)*2)':'min(1920,trunc(ih/2)*2)'",
     "-c:v",
-    "libx264",
+    "libx264", "-threads", "2", "-x264-params", "rc-lookahead=4:ref=1",
     "-preset",
     "veryfast",
     "-tune",
@@ -685,6 +689,7 @@ async function attachMusicToDownloadedImages(params: {
       return;
     }
   } catch (err) {
+    if (err instanceof JobCancelledError) throw err;
     params.logger?.debug(
       { err: String(err), shortcode: params.shortcode },
       "Gagal mengunduh/menggabungkan musik latar postingan foto IG",
@@ -801,6 +806,7 @@ export async function downloadInstagramMedia(params: {
         const music = result.audioUrl ? { audioUrl: result.audioUrl, startMs: 0, durationMs: 30_000 } : null;
         if (await useProviderResult({ items: result.items, music })) return { files, errors };
       } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
         params.logger?.debug({ err: String(err), shortcode, endpoint }, "Provider JereXD IG gagal");
       }
     }
@@ -887,6 +893,7 @@ export async function downloadInstagramMedia(params: {
       try {
         if (await useProviderResult(await provider.run())) return { files, errors };
       } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
         params.logger?.debug({ err: String(err), shortcode }, "Provider RapidAPI IG gagal");
       }
     }
@@ -950,6 +957,7 @@ export async function downloadInstagramMedia(params: {
         );
         if (await useProviderResult(result)) return { files, errors };
       } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
         params.logger?.debug({ err: String(err), shortcode }, "Lookup IG V1 via cookies dilewati");
       }
     }

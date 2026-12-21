@@ -51,12 +51,13 @@ function resolveFileSizeBytes(file: DownloadedMediaFile): number {
 }
 
 async function sendSingleDownloadedFile(ctx: BotContext, file: DownloadedMediaFile) {
-  const mimetype = inferMimeType(file.filePath, file.kind);
+  const mimetype = file.documentMime ?? inferMimeType(file.filePath, file.kind);
   const fileName = file.fileName ?? path.basename(file.filePath);
   const filePath = file.filePath;
   const sizeBytes = resolveFileSizeBytes(file);
   const options = { requireAck: true };
   const document = () => ctx.sendMedia({ kind: "document", filePath, fileName, mimetype }, options);
+  if (file.documentMime) return document();
   if (file.kind === "image") return ctx.sendMedia({ kind: "image", filePath, mimetype }, options);
   if (sizeBytes > DIRECT_DOCUMENT_THRESHOLD_BYTES) return document();
 

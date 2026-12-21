@@ -1,3 +1,4 @@
+import { computeQueue, checkVideoSize, smallHost } from "./resources.js";
 import { inspectMediaFile } from "./media-info.js";
 import { JobCancelledError } from "../command-jobs.js";
 import { tempPath, waitForMediaPair } from "../active-temp.js";
@@ -60,7 +61,7 @@ function runMediaProcess(
   }
 
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, [...args], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(bin, [...(bin === "ffmpeg" && smallHost ? ["-filter_threads", "1", "-filter_complex_threads", "1"] : []), ...args], { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -69,7 +70,7 @@ function runMediaProcess(
       timedOut = true;
       child.kill("SIGTERM");
       setTimeout(() => {
-        if (!child.killed) child.kill("SIGKILL");
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       }, 2_000).unref();
     }, timeoutMs);
 
@@ -90,7 +91,7 @@ function runMediaProcess(
 
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
+      resolve({ code: timedOut ? -1 : code, stdout, stderr, timedOut });
     });
   });
 }
@@ -674,7 +675,7 @@ export class StickerService {
   private readonly speechQueue = new MediaJobQueue(1, 5, "provider");
   private readonly compressionQueue = new MediaJobQueue(1, 5, "provider");
   private readonly analysisQueue = new MediaJobQueue(1, 5, "provider");
-  private readonly heavyQueue = new MediaJobQueue(1, 5, "media");
+  private readonly heavyQueue = computeQueue;
   private readonly tmpRoot: string;
 
   constructor(
@@ -716,7 +717,7 @@ export class StickerService {
       { name: "CloudConvert", running: this.compressionQueue.pending, queued: this.compressionQueue.size },
       { name: "Analisis AI", running: this.analysisQueue.pending, queued: this.analysisQueue.size },
       { name: "Sticker (ringan)", running: this.lightQueue.pending, queued: this.lightQueue.size },
-      { name: "Sticker (berat)", running: this.heavyQueue.pending, queued: this.heavyQueue.size },
+      { name: "Komputasi bersama", running: this.heavyQueue.pending, queued: this.heavyQueue.size },
     ];
   }
 
@@ -757,6 +758,7 @@ export class StickerService {
       if (!probe.hasVideo || !probe.width || !probe.height) {
         throw new Error("File tidak memiliki trek video yang dapat dibaca.");
       }
+      checkVideoSize(probe.width, probe.height);
       return probe;
     }, onQueued);
   }
@@ -775,7 +777,7 @@ export class StickerService {
     const fit = cropMode === "full" ? "contain" : "cover";
     const transparentBg = { r: 0, g: 0, b: 0, alpha: 0 };
 
-    let pipeline = sharp(inputPath, { failOn: "none" }).rotate().ensureAlpha();
+    let pipeline = sharp(inputPath, { failOn: "none", limitInputPixels: 24_000_000 }).rotate().ensureAlpha();
 
     if (effectiveDetail < 512) {
       const lowBuf = await pipeline
@@ -1000,6 +1002,7 @@ export class StickerService {
     maxFpsOverride?: number,
     resolution?: number,
   ): Promise<number> {
+    if (soundVideo) checkVideoSize(soundVideo.width, soundVideo.height);
     const effectiveMaxBytes = Math.max(
       100 * 1024,
       maxBytesOverride ?? this.maxSoundStickerBytes,
@@ -1278,6 +1281,7 @@ export class StickerService {
     try {
       // Jalur cepat: untuk gambar statis standar (JPG/PNG/WebP 1-frame), skip spawn ffprobe!
       let isFastStaticImage = false;
+      let pixels = 0;
       if (!params.forceAnimated) {
         try {
           const imgMeta = await sharp(params.inputPath, { failOn: "none" }).metadata();
@@ -1286,6 +1290,7 @@ export class StickerService {
             (imgMeta.height ?? 0) > 0 &&
             (imgMeta.pages ?? 1) <= 1
           ) {
+            pixels = imgMeta.width * imgMeta.height;
             isFastStaticImage = true;
           }
         } catch {
@@ -1293,7 +1298,8 @@ export class StickerService {
         }
       }
 
-      const queue = isFastStaticImage ? this.lightQueue : this.heavyQueue;
+      if (pixels > 24_000_000) throw new Error("Foto melebihi 24 megapiksel.");
+      const queue = isFastStaticImage && pixels <= 2_000_000 ? this.lightQueue : this.heavyQueue;
       const result = await queue.add(async (): Promise<GeneratedStickerResult> => {
         if (isFastStaticImage) {
           const sizeBytes = await this.renderStaticWebpWithExif(
@@ -1318,6 +1324,7 @@ export class StickerService {
           throw new Error("File tidak memiliki frame gambar atau video.");
         }
 
+        checkVideoSize(probe.width, probe.height);
         const isAnimated = Boolean(params.forceAnimated) || probe.durationSec > 0.15;
         const clipSec = isAnimated
           ? Number(Math.min(effectiveMaxSec, Math.max(0.5, probe.durationSec || 5)).toFixed(2))
@@ -1663,9 +1670,12 @@ export class StickerService {
         let stderr = "";
         let stdinBroken = false;
 
+        // Wait for close before releasing the shared slot and deleting files.
+        let failure: Error | undefined;
         const timer = setTimeout(() => {
-          child.kill("SIGTERM");
-          reject(new Error("Waktu konversi video dari stiker animasi habis."));
+          stdinBroken = true;
+          failure = new Error("Waktu konversi video dari stiker animasi habis.");
+          child.kill("SIGKILL");
         }, exportTimeoutMs);
 
         child.stderr.setEncoding("utf8");
@@ -1684,7 +1694,8 @@ export class StickerService {
 
         child.on("close", (code) => {
           clearTimeout(timer);
-          if (code === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
+          if (failure) reject(failure);
+          else if (code === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
             resolve();
           } else {
             reject(new Error(stderr.trim() || "ffmpeg gagal merender video dari stiker animasi."));
@@ -1781,8 +1792,9 @@ export class StickerService {
           // With -shortest FFmpeg can close stdin during drain after finishing a valid file.
           // The child close handler checks its exit code and the output.
           if (stdinBroken) return;
+          failure = err;
           if (!child.stdin.destroyed) child.stdin.destroy();
-          reject(err);
+          child.kill("SIGKILL");
         });
       });
     } finally {
@@ -1981,6 +1993,7 @@ export class StickerService {
     try {
       const result = await this.heavyQueue.add(async (): Promise<GeneratedSoundStickerResult> => {
         const probe = params.videoProbe ?? await probeMediaFile(params.videoPath, true);
+        checkVideoSize(probe.width, probe.height);
         if (!probe.hasVideo) {
           throw new Error("File tidak memiliki stream visual untuk dijadikan stiker.");
         }
@@ -2299,7 +2312,7 @@ export class StickerService {
     const startedAt = Date.now();
 
     try {
-      const result = await this.lightQueue.add(async (): Promise<GeneratedStickerResult> => {
+      const result = await this.heavyQueue.add(async (): Promise<GeneratedStickerResult> => {
         let effectiveInput = params.inputPath;
         const headerBytes = fs.readFileSync(params.inputPath);
         if (

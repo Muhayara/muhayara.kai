@@ -20,11 +20,16 @@ export function createHealthCommand(
     aliases: ["hc", "cekbot", "doctor"],
     category: "owner",
     description: "Pemeriksaan kesehatan operasional menyeluruh semua subsistem bot & pembersih temp.",
-    usage: "health [clean | perf [perintah] | provider]",
+    usage: "health [clean | perf [perintah] | provider | resources]",
     permission: "owner",
     cooldownMs: 0,
     async run(ctx, args) {
       const sub = (args[0] ?? "").trim().toLowerCase();
+
+      if (sub === "resources") {
+        await ctx.reply([await health.resourceReport(), perf?.queueSummary()].filter(Boolean).join("\n"));
+        return;
+      }
 
       if (sub === "provider") {
         await ctx.reply(providerReport?.() ?? "Laporan provider belum tersedia.");

@@ -1,4 +1,4 @@
-import { CommandPerf } from "../services/health/command-perf.js";
+import { CommandPerf, commandFailed, markCommandFailure } from "../services/health/command-perf.js";
 import { withTempFiles } from "../services/active-temp.js";
 import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
@@ -18,6 +18,7 @@ export interface CommandRouterOptions {
   readonly store: BotDatabase;
   readonly audit?: AuditService;
   readonly logger?: Logger;
+  readonly preflight?: (command: string, args: string[], ctx: BotContext) => Promise<string | undefined>;
   readonly antiSpamMaxPerWindow?: number;
   readonly antiSpamWindowMs?: number;
 }
@@ -34,6 +35,7 @@ export class CommandRouter {
   private readonly antiSpamMax: number;
   private readonly antiSpamWindowMs: number;
 
+  private readonly preflight?: CommandRouterOptions["preflight"];
   private readonly cooldownMap = new LRUCache<string, number>({ max: 5_000, ttl: 1000 * 60 * 10 });
   private readonly spamWindowMap = new LRUCache<string, number[]>({ max: 2_000, ttl: 1000 * 60 });
 
@@ -43,6 +45,7 @@ export class CommandRouter {
     this.registry = options.registry;
     this.store = options.store;
     this.audit = options.audit;
+    this.preflight = options.preflight;
     this.logger = options.logger;
     this.antiSpamMax = options.antiSpamMaxPerWindow ?? 8;
     this.antiSpamWindowMs = options.antiSpamWindowMs ?? 10_000;
@@ -197,21 +200,30 @@ export class CommandRouter {
     const startedAt = Date.now();
 
     try {
-      await this.perf.track(command.name, () =>
+      const failed = await this.perf.track(command.name, () =>
         this.jobs.run(draftKey(ctx), matchedPrefix + trigger, () =>
-          commandChat.run(ctx.chatId, () => withTempFiles(() => command.run(ctx, args, rawArgs))),
+          commandChat.run(ctx.chatId, () => withTempFiles(async () => {
+            const issue = this.preflight && await this.preflight(command.name, args, ctx);
+            if (issue) {
+              markCommandFailure();
+              await ctx.reply(issue);
+              return true;
+            }
+            await command.run(ctx, args, rawArgs);
+            return commandFailed();
+          })),
         ),
         ctx.receivedAtMonotonicMs,
       );
       const durationMs = Date.now() - startedAt;
-      this.store.incrementCommandStat(command.name);
+      if (!failed) this.store.incrementCommandStat(command.name);
       this.audit?.record({
         actorId: ctx.senderId,
         actorName: ctx.pushName,
         action: "COMMAND",
         target: cmdLabel,
-        status: "ok",
-        severity: "info",
+        status: failed ? "failed" : "ok",
+        severity: failed ? "warning" : "info",
         detail: { durationMs, category: command.category },
       });
       this.logger?.info(

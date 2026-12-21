@@ -29,6 +29,7 @@ export interface DownloadedMediaFile {
   readonly filePath: string;
   readonly kind: "image" | "video" | "audio";
   readonly sizeBytes?: number;
+  readonly documentMime?: string;
   readonly isGif?: boolean;
   readonly fileName?: string;
   readonly title?: string;

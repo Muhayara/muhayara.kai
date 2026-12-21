@@ -1,3 +1,4 @@
+import { computeQueue } from "../media/resources.js";
 import { execFile } from "node:child_process";
 import { openAsBlob } from "node:fs";
 import { stat, writeFile } from "node:fs/promises";
@@ -50,7 +51,7 @@ export function groqSpeech(apiKey?: string): Speech | undefined {
   const checkAvailability = () => { if (Date.now() < limitedUntil) throw limited(); };
   const transcribe: Speech = async (input, ogg, language) => {
     checkAvailability();
-    await prepareAudio(input, ogg);
+    await computeQueue.add(() => prepareAudio(input, ogg));
     try {
       const form = new FormData();
       form.set("model", "whisper-large-v3-turbo");

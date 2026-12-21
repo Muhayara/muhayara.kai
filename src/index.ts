@@ -1,3 +1,4 @@
+import { ResourceMonitor } from "./services/health/resources.js";
 import { createPdfApi } from "./services/media/ilovepdf.js";
 import { createMediaFireCommand } from "./commands/downloader/mediafire.js";
 import { createTeraBoxCommand } from "./commands/downloader/terabox.js";
@@ -166,7 +167,9 @@ async function main(): Promise<void> {
   });
 
   const registry = new CommandRegistry({ enabledCommands: env.enabledCommands });
+  const resources = new ResourceMonitor(env);
   const router = new CommandRouter({
+    preflight: (name, args, ctx) => resources.check(name, args, ctx.media ?? ctx.quoted?.media ?? undefined),
     prefixes: env.prefixes,
     accessMode: env.accessMode,
     registry,
@@ -226,6 +229,7 @@ async function main(): Promise<void> {
     sendReminder: params => connection.sender.sendReminder(params),
   });
   const healthService = new HealthService({
+    resources,
     env,
     store,
     tmpRoot,

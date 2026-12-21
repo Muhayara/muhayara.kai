@@ -21,6 +21,9 @@ export function formatQueueWait(jobsAhead: number, id?: string): string {
   return `⏳ ${job}Saat ini ada ${jobsAhead} pekerjaan di depan permintaanmu. Giliran bergantian antar-chat.`;
 }
 
+export const queueNotice = new AsyncLocalStorage<{ waiting: boolean }>();
+const waitNotice = new AsyncLocalStorage<QueueWaitListener>();
+
 export class MediaJobQueue {
   private readonly queue = new ChatRotation();
   private running = 0;
@@ -62,9 +65,12 @@ export class MediaJobQueue {
     const running = this.pending;
     // p-queue checks AbortSignal only at dequeue. Unlink here so a cancellation
     // releases capacity and settles the caller even if the active task stalls.
-    const execute = queuedTask(task, this.stage);
+    const notify = onQueued ?? waitNotice.getStore();
+    const execute = queuedTask(notify ? () => waitNotice.run(notify, task) : task, this.stage);
     return new Promise<T>((resolve, reject) => {
+      const notice = { waiting: true };
       const run = async () => {
+        notice.waiting = false;
         ticket?.start();
         try {
           resolve(await execute());
@@ -78,16 +84,17 @@ export class MediaJobQueue {
       };
       const ticket = register(() => {
         if (!this.queue.remove(chatId, run)) return false;
+        notice.waiting = false;
         reject(new JobCancelledError());
         return true;
       });
-      const onPosition = running >= this.concurrency && onQueued
+      const onPosition = running >= this.concurrency && notify
         ? (waiting: number) => {
             // Never wait on WhatsApp or reject a job because its notice failed.
             const ahead = running + waiting;
-            void outsideCommandPerf(() => Promise.resolve()
-              .then(() => ticket ? onQueued(ahead, ticket.id) : onQueued(ahead))
-              .catch(() => {}));
+            void queueNotice.run(notice, () => outsideCommandPerf(() => Promise.resolve()
+              .then(() => ticket ? notify(ahead, ticket.id) : notify(ahead))
+              .catch(() => {})));
           }
         : undefined;
       this.queue.enqueue(run, { chatId, onPosition });

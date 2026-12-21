@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import sharp from "sharp";
+import { maxVideoPixels } from "../media/resources.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -96,8 +99,10 @@ function runProcessCapture(
 
     let stdout = "";
     let stderr = "";
+    let expired = false;
     let forceKill: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
+      expired = true;
       child.kill("SIGTERM");
       forceKill = setTimeout(() => {
         child.kill("SIGKILL");
@@ -121,7 +126,7 @@ function runProcessCapture(
     child.on("close", (code) => {
       clearTimeout(timer);
       clearTimeout(forceKill);
-      resolve({ code, stdout, stderr });
+      resolve({ code: expired ? -1 : code, stdout, stderr });
     });
   });
 }
@@ -146,52 +151,39 @@ export async function probeMediaFile(filePath: string): Promise<FfprobeOutput | 
 function replaceExtension(filePath: string, newExt: string): string {
   const dir = path.dirname(filePath);
   const base = path.basename(filePath, path.extname(filePath));
-  const candidate = path.join(dir, `${base}${newExt}`);
+  let candidate = path.join(dir, `${base}${newExt}`);
   if (candidate !== filePath) {
+    if (fs.existsSync(candidate)) candidate = path.join(dir, randomUUID() + newExt);
     fs.renameSync(filePath, candidate);
   }
   return candidate;
 }
 
-/**
- * Memvalidasi keutuhan berkas media hasil unduhan dan menormalisasi codec agar 100% kompatibel
- * dengan player WhatsApp Android, iOS, Web, dan Desktop:
- * - Menolak file HTML/JSON/korup yang menyamar sebagai media.
- * - Mengoreksi otomatis `kind` & ekstensi (mis. token URL tanpa ekstensi).
- * - Mengonversi foto `.webp` statis dari CDN IG/Reddit/TikTok menjadi `.jpg` agar tampil di WA.
- * - Menranskode video `VP9` (`vp09`), `AV1` (`av01`), `HEVC/ByteVC1` (`hvc1`/`hev1`), atau 10-bit
- *   menjadi `H.264 (avc1, yuv420p) + AAC + faststart` sehingga tidak pernah memunculkan
- *   "Video ini tidak tersedia karena file video bermasalah" di WhatsApp.
- */
-function isFastValidJpegOrPngImage(filePath: string): ".jpg" | ".png" | null {
-  try {
-    const fd = fs.openSync(filePath, "r");
-    const header = Buffer.alloc(12);
-    const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
-    fs.closeSync(fd);
-    if (bytesRead < 8) return null;
-
-    // JPEG magic: FF D8 FF
-    if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
-      return ".jpg";
-    }
-    // PNG magic: 89 50 4E 47 0D 0A 1A 0A
-    if (
-      header[0] === 0x89 &&
-      header[1] === 0x50 &&
-      header[2] === 0x4e &&
-      header[3] === 0x47 &&
-      header[4] === 0x0d &&
-      header[5] === 0x0a &&
-      header[6] === 0x1a &&
-      header[7] === 0x0a
-    ) {
-      return ".png";
-    }
-    return null;
-  } catch {
-    return null;
+// A valid signature alone does not guarantee a complete image. Force a decode
+// with a small output, reject warnings and bound the input before conversion.
+async function imageFile(input: string, codec: string, converted: string, maxBytes: number) {
+  const image = sharp(input, { limitInputPixels: 24_000_000, failOn: "warning" });
+  const meta = await image.metadata();
+  if ((meta.pages ?? 1) !== 1) throw new Error("animated");
+  if (codec === "mjpeg" || codec === "png") {
+    if (meta.format !== (codec === "png" ? "png" : "jpeg")) throw new Error("format");
+    await image.resize(256, 256, { fit: "inside", withoutEnlargement: true }).raw().toBuffer();
+    return replaceExtension(input, codec === "png" ? ".png" : ".jpg");
   }
+  if (!["webp", "tiff", "bmp"].includes(meta.format)) throw new Error("format");
+  const result = await image.rotate().jpeg({ quality: 90 }).toFile(converted);
+  if (!result.size || result.size > maxBytes) throw new Error("size");
+  fs.rmSync(input, { force: true });
+  return converted;
+}
+
+function validConversion(result: FfprobeOutput | null, audio: boolean, seconds: number) {
+  const track = result?.streams?.find(s => s.codec_type === "video" && !s.disposition?.attached_pic);
+  const duration = Number(result?.format?.duration);
+  return result?.format?.format_name?.includes("mp4") && track?.codec_name === "h264" &&
+    track.pix_fmt === "yuv420p" && !!track.width && !!track.height &&
+    (!audio || result.streams?.some(s => s.codec_type === "audio" && s.codec_name === "aac")) &&
+    duration > 0 && (!(seconds > 0) || Math.abs(duration - seconds) <= 0.5);
 }
 
 export async function normalizeDownloadedFilesForWhatsApp(params: {
@@ -205,7 +197,7 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
   const canProbe = hasSystemBinary("ffprobe");
   const canFfmpeg = hasSystemBinary("ffmpeg");
 
-  for (const [idx, item] of params.files.entries()) {
+  for (const item of params.files) {
     const quickCheck = isObviouslyTextOrCorruptMedia(item.filePath);
     if (quickCheck.corrupt) {
       fs.rmSync(item.filePath, { force: true });
@@ -219,29 +211,8 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
       continue;
     }
 
-    // Fast-path: foto JPEG/PNG asli yang valid header-nya tidak perlu spawn ffprobe eksternal
-    const detectedImgExt = item.kind === "image" ? isFastValidJpegOrPngImage(item.filePath) : null;
-    if (detectedImgExt) {
-      let finalImgPath = item.filePath;
-      if (detectedImgExt === ".png" && !finalImgPath.toLowerCase().endsWith(".png")) {
-        finalImgPath = replaceExtension(finalImgPath, ".png");
-      } else if (detectedImgExt === ".jpg" && !/\.(jpe?g)$/i.test(finalImgPath)) {
-        finalImgPath = replaceExtension(finalImgPath, ".jpg");
-      }
-      normalized.push({
-        ...item,
-        filePath: finalImgPath,
-        kind: "image",
-        sizeBytes: fileSize,
-      });
-      continue;
-    }
-
     if (!canProbe) {
-      normalized.push({
-        ...item,
-        sizeBytes: fileSize,
-      });
+      droppedReasons.push("FFprobe tidak tersedia. Media tidak dapat diverifikasi.");
       continue;
     }
 
@@ -275,31 +246,15 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
     // 1. Berkas Gambar Statis (JPEG / PNG / WebP)
     if (realVideoStreams.length === 0 && audioStreams.length === 0 && imageStreams.length > 0) {
       const imgCodec = (imageStreams[0]?.codec_name ?? "").toLowerCase();
-      let finalImgPath = item.filePath;
-
-      if (imgCodec === "webp" && canFfmpeg) {
-        const outJpg = path.join(params.jobDir, `norm_img_${idx + 1}.jpg`);
-        const conv = await runProcessCapture(
-          "ffmpeg",
-          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...LOCAL_MEDIA_INPUT_ARGS, "-i", finalImgPath, "-frames:v", "1", "-q:v", "2", outJpg],
-          20_000,
-        );
-        if (conv.code === 0 && fs.existsSync(outJpg) && fs.statSync(outJpg).size > 0) {
-          fs.rmSync(finalImgPath, { force: true });
-          finalImgPath = outJpg;
-        }
-      } else if (imgCodec === "png" && !finalImgPath.toLowerCase().endsWith(".png")) {
-        finalImgPath = replaceExtension(finalImgPath, ".png");
-      } else if (imgCodec === "mjpeg" && !/\.(jpe?g)$/i.test(finalImgPath)) {
-        finalImgPath = replaceExtension(finalImgPath, ".jpg");
+      const converted = path.join(params.jobDir, `norm_img_${randomUUID()}.jpg`);
+      try {
+        const filePath = await imageFile(item.filePath, imgCodec, converted, params.maxBytes);
+        normalized.push({ ...item, filePath, kind: "image", sizeBytes: fs.statSync(filePath).size });
+      } catch {
+        fs.rmSync(converted, { force: true });
+        fs.rmSync(item.filePath, { force: true });
+        droppedReasons.push("Gambar rusak, tidak didukung atau melebihi batas ukuran.");
       }
-
-      normalized.push({
-        ...item,
-        filePath: finalImgPath,
-        kind: "image",
-        sizeBytes: fs.statSync(finalImgPath).size,
-      });
       continue;
     }
 
@@ -317,16 +272,21 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
           finalAudioPath = replaceExtension(finalAudioPath, ".m4a");
         }
       } else if (canFfmpeg && !["mp3", "aac", "opus", "vorbis"].includes(aCodec)) {
-        const outMp3 = path.join(params.jobDir, `norm_aud_${idx + 1}.mp3`);
+        const outMp3 = path.join(params.jobDir, `norm_aud_${randomUUID()}.mp3`);
         const conv = await runProcessCapture(
           "ffmpeg",
-          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...LOCAL_MEDIA_INPUT_ARGS, "-i", finalAudioPath, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", outMp3],
+          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...LOCAL_MEDIA_INPUT_ARGS, "-i", finalAudioPath, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", "-fs", String(params.maxBytes + 16384), outMp3],
           45_000,
         );
-        if (conv.code === 0 && fs.existsSync(outMp3) && fs.statSync(outMp3).size > 0) {
-          fs.rmSync(finalAudioPath, { force: true });
-          finalAudioPath = outMp3;
+        const size = fs.statSync(outMp3, { throwIfNoEntry: false })?.size ?? 0;
+        const converted = conv.code === 0 && size > 0 && size <= params.maxBytes ? await probeMediaFile(outMp3) : null;
+        if (!converted?.streams?.some(s => s.codec_type === "audio" && s.codec_name === "mp3")) {
+          fs.rmSync(outMp3, { force: true });
+          droppedReasons.push("Audio gagal dikonversi atau melebihi batas ukuran.");
+          continue;
         }
+        fs.rmSync(finalAudioPath, { force: true });
+        finalAudioPath = outMp3;
       }
 
       normalized.push({
@@ -349,13 +309,18 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
 
       const currentSize = fs.statSync(item.filePath).size;
       const isH264 = vCodec === "h264";
-      const isSafePixFmt = !pixFmt || pixFmt === "yuv420p" || pixFmt === "yuvj420p";
+      const isSafePixFmt = pixFmt === "yuv420p";
       const isMp4Container = formatName.includes("mp4") || formatName.includes("mov");
       const isSafeAudio =
         !aStream ||
-        ((aCodec === "aac" || aCodec === "mp3") && !aProfile.includes("he-aacv2"));
+        (aCodec === "aac" && !aProfile.includes("he-aac"));
 
       let finalVideoPath = item.filePath;
+
+      if (!vStream.width || !vStream.height || !vCodec || vCodec === "unknown") {
+        droppedReasons.push("Trek video tidak valid.");
+        continue;
+      }
 
       if (isH264 && isSafePixFmt && isMp4Container && isSafeAudio) {
         if (!finalVideoPath.toLowerCase().endsWith(".mp4")) {
@@ -371,10 +336,10 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
       }
 
       // Jika file <= 100 MB (dikirim ke inline player WhatsApp) & ffmpeg tersedia, remux/transkode ke H.264+AAC
-      if (canFfmpeg && currentSize <= INLINE_VIDEO_TRANSCODE_MAX_BYTES) {
-        const outMp4 = path.join(params.jobDir, `norm_vid_${idx + 1}.mp4`);
+      if (canFfmpeg && currentSize <= INLINE_VIDEO_TRANSCODE_MAX_BYTES && vStream.width * vStream.height <= maxVideoPixels) {
+        const outMp4 = path.join(params.jobDir, `norm_vid_${randomUUID()}.mp4`);
         const canCopyVideo = isH264 && isSafePixFmt;
-        const canCopyAudio = !aStream || (aCodec === "aac" && !aProfile.includes("he-aacv2"));
+        const canCopyAudio = !aStream || (aCodec === "aac" && !aProfile.includes("he-aac"));
 
         const ffArgs: string[] = [
           "-nostdin",
@@ -382,11 +347,12 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
           "-loglevel",
           "error",
           "-y",
+          "-filter_threads", "1", "-threads", "2", "-max_pixels", String(maxVideoPixels), "-xerror",
           ...LOCAL_MEDIA_INPUT_ARGS,
           "-i",
           finalVideoPath,
           "-map",
-          "0:v:0",
+          "0:V:0",
           "-map",
           "0:a:0?",
         ];
@@ -400,7 +366,7 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
             "-c:v",
             "libx264",
             "-preset",
-            "superfast",
+            "superfast", "-threads", "2", "-x264-params", "rc-lookahead=4:ref=1",
             "-crf",
             "23",
             "-pix_fmt",
@@ -420,7 +386,7 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
           ffArgs.push("-c:a", "aac", "-b:a", "128k", "-ac", "2");
         }
 
-        ffArgs.push("-movflags", "+faststart", outMp4);
+        ffArgs.push("-fs", String(params.maxBytes + 65536), "-movflags", "+faststart", outMp4);
 
         params.logger?.info(
           {
@@ -435,28 +401,25 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
         const trans = await runProcessCapture("ffmpeg", ffArgs, 120_000);
         if (trans.code === 0 && fs.existsSync(outMp4)) {
           const newSize = fs.statSync(outMp4).size;
-          if (newSize > 0 && newSize <= params.maxBytes) {
+          if (newSize > 0 && newSize <= params.maxBytes &&
+              validConversion(await probeMediaFile(outMp4), !!aStream, Number(probe.format?.duration))) {
             fs.rmSync(finalVideoPath, { force: true });
-            finalVideoPath = outMp4;
-          } else {
-            fs.rmSync(outMp4, { force: true });
+            normalized.push({ ...item, filePath: outMp4, kind: "video", sizeBytes: newSize });
+            continue;
           }
         }
+        fs.rmSync(outMp4, { force: true });
       }
 
-      normalized.push({
-        ...item,
-        filePath: finalVideoPath,
-        kind: "video",
-        sizeBytes: fs.statSync(finalVideoPath).size,
-      });
+      // Never relabel the unconverted source as a playable inline MP4.
+      const documentMime = isMp4Container ? "video/mp4" : formatName.includes("webm") ? "video/webm" : "application/octet-stream";
+      if (Number(probe.format?.duration) > 0) {
+        normalized.push({ ...item, documentMime, kind: "video", sizeBytes: currentSize });
+      } else droppedReasons.push("Video tidak dapat diverifikasi setelah konversi gagal.");
       continue;
     }
 
-    normalized.push({
-      ...item,
-      sizeBytes: fs.statSync(item.filePath).size,
-    });
+    droppedReasons.push("Trek media tidak didukung.");
   }
 
   return { files: normalized, droppedReasons };

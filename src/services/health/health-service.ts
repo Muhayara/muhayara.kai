@@ -1,3 +1,4 @@
+import { ResourceMonitor } from "./resources.js";
 import { activeTempPaths } from "../active-temp.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -92,6 +93,7 @@ export interface OperationalHealthReport {
 
 export interface HealthServiceDeps {
   readonly env: AppEnv;
+  readonly resources?: ResourceMonitor;
   readonly store: BotDatabase;
   readonly tmpRoot: string;
   readonly getConnectionStatus: () => {
@@ -364,6 +366,11 @@ export class HealthService {
   } | null = null;
 
   constructor(private readonly deps: HealthServiceDeps) {}
+
+  resourceReport() {
+    const monitor = this.deps.resources ?? new ResourceMonitor(this.deps.env);
+    return monitor.report(this.deps.getQueues?.() ?? []);
+  }
 
   private async probeBinaries(nowMs: number): Promise<{
     readonly ytdlp: BinaryProbeResult;

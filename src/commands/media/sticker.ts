@@ -95,11 +95,12 @@ export function createStickerCommand(
         });
 
         try {
-          await ctx.sendMedia({
+          const submitted = await ctx.sendMedia({
             kind: "sticker",
             filePath: generated.filePath,
             isAnimated: generated.isAnimated,
           });
+          if (!submitted) { markCommandFailure(); return; }
           await ctx.react("✅").catch(() => {});
         } finally {
           generated.cleanup();

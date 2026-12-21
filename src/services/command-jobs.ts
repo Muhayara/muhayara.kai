@@ -8,6 +8,7 @@ export class JobCancelledError extends Error {
 }
 
 type Job = {
+  scope: object;
   owner: string;
   command: string;
   cancel?: () => boolean;
@@ -28,7 +29,7 @@ export class CommandJobs {
     const context = scope.getStore();
     if (!context) return;
     const { registry, owner, command } = context;
-    const job: Job = { owner, command, cancel };
+    const job: Job = { scope: context, owner, command, cancel };
     let id: string;
     do { id = String(randomInt(100000, 1000000)); } while (registry.jobs.has(id));
     registry.jobs.set(id, job);
@@ -40,9 +41,11 @@ export class CommandJobs {
   }
 
   list(owner: string) {
+    // A network job awaiting the compute slot exposes the cancellable ticket only.
+    const waiting = new Set(Array.from(this.jobs.values()).filter(j => j.cancel).map(j => j.scope));
     const mine = [];
     for (const [id, job] of this.jobs) {
-      if (job.owner === owner) mine.push({ id, command: job.command, waiting: !!job.cancel });
+      if (job.owner === owner && (job.cancel || !waiting.has(job.scope))) mine.push({ id, command: job.command, waiting: !!job.cancel });
     }
     return mine;
   }

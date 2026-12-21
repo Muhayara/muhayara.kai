@@ -1,3 +1,4 @@
+import { queueNotice } from "../services/media-job-queue.js";
 import { markCommandFailure, markFirstResponse, queuedTask } from "../services/health/command-perf.js";
 import type { ReminderDelivery, ReminderResult } from "../services/scheduler/scheduler-service.js";
 import { tempPath } from "../services/active-temp.js";
@@ -67,6 +68,33 @@ function watchMessageAck(sock: WASocket, id: string) {
       return result.finally(() => clearTimeout(timer));
     },
   };
+}
+
+// Bound submission independently from the ACK window. An interrupted upload
+// may still finish on the old socket, so never retry an uncertain result.
+async function submit<T>(sock: WASocket, timeoutMs: number, task: (signal: AbortSignal) => Promise<T>) {
+  const closed = () => sock.ws?.isOpen === false;
+  if (closed()) { markCommandFailure(); return undefined; }
+  const controller = new AbortController();
+  let stop!: () => void;
+  const interrupted = new Promise<undefined>(resolve => {
+    stop = () => { controller.abort(); resolve(undefined); };
+  });
+  sock.ws?.on?.("close", stop);
+  sock.ws?.on?.("error", stop);
+  const timer = setTimeout(stop, timeoutMs);
+  try {
+    const result = await Promise.race([task(controller.signal), interrupted]);
+    if (controller.signal.aborted) { markCommandFailure(); return undefined; }
+    return result;
+  } catch (error) {
+    if (controller.signal.aborted || closed()) { markCommandFailure(); return undefined; }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    sock.ws?.off?.("close", stop);
+    sock.ws?.off?.("error", stop);
+  }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -295,7 +323,7 @@ export class Sender implements MessageResponder {
       ).then((node) => node.tag === "ack" && node.attrs.class === "message" &&
         node.attrs.id === messageId && !node.attrs.error).catch(() => false);
 
-      const sent = await sock.sendMessage(chatId, { text, linkPreview: null }, { messageId });
+      const sent = await submit(sock, 10_000, () => sock.sendMessage(chatId, { text, linkPreview: null }, { messageId }));
       if (sent?.key?.id !== messageId) return undefined;
       if (sent.message) this.sentProtoCache.set(messageId, sent.message);
       return { accepted, startedAt, submittedAt: performance.now() };
@@ -319,11 +347,19 @@ export class Sender implements MessageResponder {
     quotedRaw?: RawInboundMessage,
     options?: { linkPreview: false },
   ): Promise<string | undefined> {
+    const notice = queueNotice.getStore();
+    if (notice) {
+      // A brief wait often ends during the current upload. Avoid sending a
+      // stale ticket or using a rate-limited slot for an already running job.
+      await sleep(350);
+      if (!notice.waiting) return undefined;
+    }
     const chunks = splitLongText(text);
     let lastSentId: string | undefined;
 
     for (const [index, chunk] of chunks.entries()) {
       const sentId = await this.textQueue.add(queuedTask(async () => {
+        if (notice && !notice.waiting) return undefined;
         const sock = this.getSocket();
         if (!sock) {
           markCommandFailure();
@@ -333,16 +369,16 @@ export class Sender implements MessageResponder {
 
         const msgId = generateMessageIDV2(sock.user?.id);
         this.intake.markBotSent(msgId);
-        const sent = await sock.sendMessage(
+        const sent = await submit(sock, 15_000, () => sock.sendMessage(
           chatId,
           { text: chunk, ...(options?.linkPreview === false ? { linkPreview: null } : {}) },
           {
             messageId: msgId,
             ...(index === 0 && quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
           },
-        );
-
-        const id = sent?.key?.id ?? msgId;
+        ));
+        if (!sent?.key?.id) { markCommandFailure(); return undefined; }
+        const id = sent.key.id;
         if (id) {
           this.intake.markBotSent(id);
           if (sent?.message) {
@@ -350,12 +386,12 @@ export class Sender implements MessageResponder {
           }
         }
         return id;
-      }, "send"), { chatId, priority: TEXT_MESSAGE_PRIORITY });
+      }, "send"), { chatId, priority: notice ? 0 : TEXT_MESSAGE_PRIORITY });
 
       if (typeof sentId === "string") {
         markFirstResponse();
         lastSentId = sentId;
-      }
+      } else return undefined;
     }
 
     return lastSentId;
@@ -407,7 +443,7 @@ export class Sender implements MessageResponder {
 
         const msgId = generateMessageIDV2(sock.user?.id);
         this.intake.markBotSent(msgId);
-        const sent = await sock.sendMessage(
+        const sent = await submit(sock, 15_000, () => sock.sendMessage(
           chatId,
           {
             text: chunk,
@@ -417,9 +453,9 @@ export class Sender implements MessageResponder {
             messageId: msgId,
             ...(index === 0 && quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
           },
-        );
-
-        const id = sent?.key?.id ?? msgId;
+        ));
+        if (!sent?.key?.id) { markCommandFailure(); return undefined; }
+        const id = sent.key.id;
         if (id) {
           this.intake.markBotSent(id);
           if (sent?.message) {
@@ -432,7 +468,7 @@ export class Sender implements MessageResponder {
       if (typeof sentId === "string") {
         markFirstResponse();
         lastSentId = sentId;
-      }
+      } else return undefined;
     }
 
     return lastSentId;
@@ -442,14 +478,14 @@ export class Sender implements MessageResponder {
     await this.textQueue.add(queuedTask(async () => {
       const sock = this.getSocket();
       if (!sock || !key.id) return;
-      const sent = await sock.sendMessage(chatId, {
+      const sent = await submit(sock, 15_000, () => sock.sendMessage(chatId, {
         delete: {
           id: key.id,
           remoteJid: key.remoteJid ?? chatId,
           fromMe: Boolean(key.fromMe),
           ...(key.participant ? { participant: key.participant } : {}),
         },
-      });
+      }));
       if (sent?.key?.id) {
         this.intake.markBotSent(sent.key.id);
       }
@@ -475,15 +511,15 @@ export class Sender implements MessageResponder {
       this.intake.markBotSent(msgId);
       const ack = options?.requireAck ? watchMessageAck(sock, msgId) : undefined;
       try {
-        const sent = await sock.sendMessage(chatId, content, {
+        const sent = await submit(sock, 120_000, () => sock.sendMessage(chatId, content, {
           messageId: msgId,
           ...(quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
-        });
-        if (ack && sent?.key?.id !== msgId) {
-          ack.fail();
+        }));
+        if (!sent?.key?.id || (ack && sent.key.id !== msgId)) {
+          ack?.fail();
           return undefined;
         }
-        const id = sent?.key?.id ?? msgId;
+        const id = sent.key.id;
         this.intake.markBotSent(id);
         if (sent?.message) this.sentProtoCache.set(id, sent.message);
         return { id, accepted: ack?.wait() };
@@ -514,29 +550,34 @@ export class Sender implements MessageResponder {
         return undefined;
       }
 
-      const contextInfo = buildQuotedContextInfo(chatId, quotedRaw);
-      const messageProto = await uploadAndBuildSoundSticker({
-        sock,
-        stickerFilePath: payload.stickerFilePath,
-        audioFilePath: payload.audioFilePath,
-        audioSeconds: payload.audioSeconds,
-        isAnimated: payload.isAnimated,
-        contextInfo,
-        logger: this.logger,
+      return submit(sock, 120_000, async signal => {
+        const contextInfo = buildQuotedContextInfo(chatId, quotedRaw);
+        const messageProto = await uploadAndBuildSoundSticker({
+          sock,
+          stickerFilePath: payload.stickerFilePath,
+          audioFilePath: payload.audioFilePath,
+          audioSeconds: payload.audioSeconds,
+          isAnimated: payload.isAnimated,
+          contextInfo,
+          logger: this.logger,
+        });
+
+        if (signal.aborted || sock !== this.getSocket()) return undefined;
+        const msgId = generateMessageIDV2(sock.user?.id);
+        this.intake.markBotSent(msgId);
+
+        await sock.relayMessage(chatId, messageProto, {
+          messageId: msgId,
+        });
+
+        if (signal.aborted || sock !== this.getSocket()) return undefined;
+        this.sentProtoCache.set(msgId, messageProto);
+        return msgId;
       });
-
-      const msgId = generateMessageIDV2(sock.user?.id);
-      this.intake.markBotSent(msgId);
-      this.sentProtoCache.set(msgId, messageProto);
-
-      await sock.relayMessage(chatId, messageProto, {
-        messageId: msgId,
-      });
-
-      return msgId;
     }, "send"), { chatId });
 
     if (sentId) markFirstResponse();
+    else markCommandFailure();
     return typeof sentId === "string" ? sentId : undefined;
   }
 
@@ -558,7 +599,7 @@ export class Sender implements MessageResponder {
     await this.textQueue.add(async () => {
       const sock = this.getSocket();
       if (!sock || !key.id) return;
-      const sent = await sock.sendMessage(chatId, {
+      const sent = await submit(sock, 10_000, () => sock.sendMessage(chatId, {
         react: {
           text: emoji,
           key: {
@@ -568,7 +609,7 @@ export class Sender implements MessageResponder {
             participant: key.participant ?? undefined,
           },
         },
-      });
+      }));
       if (sent?.key?.id) {
         this.intake.markBotSent(sent.key.id);
       }

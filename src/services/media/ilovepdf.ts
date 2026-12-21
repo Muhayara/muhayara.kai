@@ -1,3 +1,6 @@
+import { JobCancelledError } from "../command-jobs.js";
+import { MediaQueueFullError } from "../media-job-queue.js";
+import { computeQueue } from "./resources.js";
 import { openAsBlob } from "node:fs";
 import { z } from "zod";
 import { assertSafePublicUrl, readProviderJson, streamHttpDownload } from "../downloader/url-guard.js";
@@ -57,9 +60,9 @@ async function run(key: string, tool: PdfTool, files: string[], output: string) 
       const filename = "input-" + (inputs.length + 1) + (tool === "imagepdf" ? ".jpg" : ".pdf");
       if (tool === "imagepdf") {
         const { photo } = await readPhoto(path);
-        const { data, info } = await photo.flatten({ background: "white" })
+        const { data, info } = await computeQueue.add(() => photo.flatten({ background: "white" })
           .resize({ width: 3000, height: 3000, fit: "inside", withoutEnlargement: true })
-          .jpeg({ quality: 92 }).toBuffer({ resolveWithObject: true });
+          .jpeg({ quality: 92 }).toBuffer({ resolveWithObject: true }));
         if (!inputs.length && info.width > info.height) orientation = "landscape";
         form.set("file", new Blob([new Uint8Array(data)], { type: "image/jpeg" }), filename);
       } else {
@@ -100,7 +103,7 @@ export function createPdfApi(key?: string): PdfApi | undefined {
   return async (tool, files, output) => {
     try { return await run(key.trim(), tool, files, output); }
     catch (error) {
-      if (error instanceof LocalMediaError) throw error;
+      if (error instanceof LocalMediaError || error instanceof JobCancelledError || error instanceof MediaQueueFullError) throw error;
       throw new LocalMediaError("iLoveAPI tidak merespons atau hasilnya tidak valid. Coba cara lokal tanpa api.");
     }
   };

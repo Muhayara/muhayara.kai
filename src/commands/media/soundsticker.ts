@@ -198,13 +198,14 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             ...(resolution !== undefined ? { resolution } : {}),
           });
           try {
-            await ctx.sendSoundSticker({
+            const submitted = await ctx.sendSoundSticker({
               stickerFilePath: built.stickerFilePath,
               audioFilePath: built.audioFilePath,
               audioSeconds: built.audioSeconds,
               isAnimated: built.isAnimated,
             });
-            await ctx.react("🔊").catch(() => {});
+            if (submitted) await ctx.react("🔊").catch(() => {});
+            else markCommandFailure();
           } finally {
             built.cleanup();
           }
@@ -273,13 +274,14 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               ...(effectiveResolution !== undefined ? { resolution: effectiveResolution } : {}),
             });
             try {
-              await ctx.sendSoundSticker({
+              const submitted = await ctx.sendSoundSticker({
                 stickerFilePath: built.stickerFilePath,
                 audioFilePath: built.audioFilePath,
                 audioSeconds: built.audioSeconds,
                 isAnimated: built.isAnimated,
               });
-              await ctx.react("🔊").catch(() => {});
+              if (submitted) await ctx.react("🔊").catch(() => {});
+              else markCommandFailure();
             } finally {
               built.cleanup();
             }
@@ -337,13 +339,14 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               ...(effectiveResolution !== undefined ? { resolution: effectiveResolution } : {}),
             });
             try {
-              await ctx.sendSoundSticker({
+              const submitted = await ctx.sendSoundSticker({
                 stickerFilePath: built.stickerFilePath,
                 audioFilePath: built.audioFilePath,
                 audioSeconds: built.audioSeconds,
                 isAnimated: built.isAnimated,
               });
-              await ctx.react("🔊").catch(() => {});
+              if (submitted) await ctx.react("🔊").catch(() => {});
+              else markCommandFailure();
             } finally {
               built.cleanup();
             }
@@ -437,13 +440,14 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             ...(maxFps !== undefined ? { maxFps } : {}),
           });
           try {
-            await ctx.sendSoundSticker({
+            const submitted = await ctx.sendSoundSticker({
               stickerFilePath: built.stickerFilePath,
               audioFilePath: built.audioFilePath,
               audioSeconds: built.audioSeconds,
               isAnimated: built.isAnimated,
             });
-            await ctx.react("🔊").catch(() => {});
+            if (submitted) await ctx.react("🔊").catch(() => {});
+            else markCommandFailure();
           } finally {
             built.cleanup();
           }

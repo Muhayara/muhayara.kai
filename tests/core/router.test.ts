@@ -82,6 +82,23 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     return ctx;
   }
 
+  it("guards resources for owners and blocks unavailable tools before command I/O", async () => {
+    const resourceReport = vi.fn(async () => "RAM layanan");
+    registry.register(createHealthCommand({ resourceReport } as unknown as HealthService, undefined, ".", router.perf));
+    await router.dispatch({ ...makeCtx("guest@s.whatsapp.net", ".hc resources"), isWhitelisted: true });
+    expect(resourceReport).not.toHaveBeenCalled();
+    await router.dispatch(makeCtx(ownerNumber + "@s.whatsapp.net", ".health resources"));
+    expect(replies.at(-1)?.text).toContain("RAM layanan");
+    const run = vi.fn(async () => {});
+    registry.register({ ...pingCommand, name: "compresspdf", aliases: [], run });
+    const guarded = new CommandRouter({ prefixes: ["."], registry, store: db, accessMode: "whitelist",
+      preflight: async () => "PDF belum siap" });
+    await guarded.dispatch(makeCtx(ownerNumber + "@s.whatsapp.net", ".compresspdf"));
+    expect(run).not.toHaveBeenCalled();
+    expect(replies.at(-1)?.text).toBe("PDF belum siap");
+    expect(JSON.stringify(db.getCommandStats())).not.toContain("compresspdf");
+  });
+
   it("only builds the provider report for the owner, including health aliases", async () => {
     const report = vi.fn(() => "Provider downloader");
     registry.register(createHealthCommand({} as HealthService, undefined, ".", router.perf, undefined, report));
