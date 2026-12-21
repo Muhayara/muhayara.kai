@@ -195,7 +195,8 @@ export async function safeFetchFollowingRedirects(
     await assertSafePublicUrl(currentUrl);
     if (
       options.allowedRedirectDomains &&
-      !hostnameMatches(currentUrl, options.allowedRedirectDomains)
+      (!hostnameMatches(currentUrl, options.allowedRedirectDomains) ||
+        (rawUrl.startsWith("https:") && currentUrl.startsWith("http:")))
     ) {
       throw new Error("Redirect keluar dari domain resmi diblokir.");
     }
@@ -252,6 +253,8 @@ export async function readProviderJson(response: Response, maxBytes = 2 * 1024 *
 }
 
 type DownloadRequest = {
+  readonly allowedRedirectDomains?: readonly string[];
+  readonly allowPlainText?: boolean;
   readonly url: string;
   readonly destPath: string;
   readonly maxBytes: number;
@@ -278,6 +281,7 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
   fs.mkdirSync(path.dirname(params.destPath), { recursive: true });
   const { response } = await safeFetchFollowingRedirects(params.url, {
     headers: params.headers ?? DEFAULT_HTTP_HEADERS,
+    allowedRedirectDomains: params.allowedRedirectDomains,
     timeoutMs: params.timeoutMs ?? 45_000,
     signal: params.signal,
   });
@@ -292,7 +296,7 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
     contentType.startsWith("text/html") ||
     contentType.startsWith("application/xhtml") ||
     contentType.startsWith("application/json") ||
-    contentType.startsWith("text/plain")
+    (!params.allowPlainText && contentType.startsWith("text/plain"))
   ) {
     await response.body.cancel().catch(() => {});
     throw new Error(`Respons bukan berkas media (Content-Type: ${contentType.split(";")[0]})`);
@@ -335,6 +339,10 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
     reader.releaseLock();
   }
 
+  if (params.allowedRedirectDomains && contentLength && !response.headers.has("content-encoding") && Number(contentLength) !== written) {
+    fs.rmSync(params.destPath, { force: true });
+    throw new Error("Unduhan tidak lengkap.");
+  }
   if (written === 0) {
     fs.rmSync(params.destPath, { force: true });
     return false;

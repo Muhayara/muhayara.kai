@@ -94,6 +94,25 @@ curl -fL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_
 
 Jalankan dari root proyek dengan `scripts/transcribe.py` tersedia. Worker memverifikasi checksum sebelum memuat model. Satu proses transkripsi berjalan dalam antrean berat, dengan dua thread CPU dan batas waktu Whisper 180 detik.
 
+### Unduhan publik dan paket stiker
+
+Gunakan perintah khusus berikut di WhatsApp. `.dl` tetap memakai daftar platform sebelumnya.
+
+| Perintah | Cara pakai |
+|---|---|
+| `.ttsticker <URL video>` | Pilih Bagikan lalu Salin tautan di TikTok. Bot membaca maksimal tiga halaman komentar publik dan mencari stiker asli. Komentar teks dan foto biasa dilewati. |
+| `.telesticker <URL paket>` | Baca paket `https://t.me/addstickers/NamaPaket` dengan token Telegram opsional. Mendukung WebP dan WebM. TGS dilewati. |
+| `.telesticker api <URL paket>` | Baca daftar paket melalui JereXD tanpa token Telegram. |
+| `.mediafire <URL>` | Unduh satu file dari halaman publik MediaFire dan kirim sebagai dokumen. |
+| `.terabox <URL>` | Baca informasi resmi satu file publik, lalu unduh bila penyedia mengembalikan tautan langsung. |
+| `.terabox api <URL>` | Izinkan JereXD menerima tautan berbagi publik jika TeraBox tidak mengembalikan tautan langsung. Ukuran hasil harus sama dengan metadata resmi. |
+
+Setelah daftar stiker muncul, pilih misalnya `.ttsticker 1 3` atau `.telesticker 2`. Pilihan berlaku lima menit untuk pengirim di chat tersebut. Maksimal lima nomor unik per pengiriman, batas sumber 5 MB per stiker. Statistik bertambah satu kali bila semua kiriman terkonfirmasi. Saat gagal sebagian, periksa stiker terakhir sebelum mengulangi nomor yang tersisa.
+
+Hanya opsi `api` pada kedua command di atas memakai kuota JereXD. Untuk menghindarinya pada paket Telegram, simpan token dari [BotFather](https://core.telegram.org/bots/features#botfather) sebagai `TELEGRAM_BOT_TOKEN` di `.env` lokal dan mulai ulang Bot 2. Bot hanya memanggil [getStickerSet](https://core.telegram.org/bots/api#getstickerset) dan [getFile](https://core.telegram.org/bots/api#getfile) beserta unduhan file. Tidak menjalankan polling, webhook atau mengirim pesan ke Telegram.
+
+Gunakan hanya file publik yang tepercaya, tanpa sandi atau login. File mengikuti batas `MAX_MEDIA_MB`. Bot membatasi domain, menolak beberapa format berisiko dan memeriksa ukuran saat streaming. Pemeriksaan tersebut tidak menjamin isi arsip bebas malware.
+
 ### Urutan provider downloader
 
 `.dl` memilih jalur berdasarkan domain. Provider berkonfigurasi hanya dicoba jika API key, URL proxy, atau file cookie yang diperlukan tersedia.

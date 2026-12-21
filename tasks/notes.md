@@ -6,7 +6,7 @@
 
 ## Rencana 15 command untuk Bot 2
 
-Tahap 1–3 sudah diimplementasikan dan diuji lokal dengan profil Bot 2. Tahap berikutnya masih berupa rencana. Kerjakan satu tahap per commit di kode utama. Uji di Bot 2 sebelum mempertimbangkan deploy. Pertahankan semua command lama, termasuk `.ttp`, `.sac`, `.yt` dan `.dl`.
+Tahap 1–4 sudah diimplementasikan dan diuji lokal dengan profil Bot 2. Kerjakan satu tahap per commit di kode utama. Uji di Bot 2 sebelum mempertimbangkan deploy. Pertahankan semua command lama, termasuk `.ttp`, `.sac`, `.yt` dan `.dl`.
 
 **Target pemakaian JereXD** — 9 command diproses lokal, 4 memakai sumber langsung atau Gemini yang sudah dikonfigurasi, dan 2 perlu pembuktian akses. Jangan panggil JereXD pada jalur yang berhasil secara lokal. Jangan otomatis meneruskan file pribadi ke layanan luar saat alat lokal gagal.
 
@@ -51,14 +51,12 @@ Simulasi dua grup Bot 2 menggunakan sesi terverifikasi, SQLite di memori dan res
 
 ### Tahap 4 — Tautan publik dan paket stiker
 
-| Command | Jalur utama dan batas kelayakan |
-|---|---|
-| `.mediafire <URL>` | Uji pengambilan satu file dari halaman publik dan tautan unduh resmi. Tolak halaman iklan, login, folder dan berkas yang melebihi batas. |
-| `.telesticker <URL>` | Ambil paket publik `t.me/addstickers/…` lewat [Telegram Bot API](https://core.telegram.org/bots/api#getstickerset) dengan token bot Telegram tersendiri. Uji WebP dan WebM. TGS memerlukan renderer tambahan, beri tahu bila belum didukung. |
-| `.ttsticker <URL>` | Uji apakah komentar TikTok publik memuat stiker yang bisa diambil langsung. Jika akses langsung tidak memadai, uji `/api/downloader/tiktokstiker` dari JereXD hanya untuk tautan tersebut. |
-| `.terabox <URL>` | Uji tautan berbagi publik satu file tanpa cookie atau login. Jika tidak tersedia jalur langsung, uji `/api/downloader/terabox` atau `/api/downloader/terabox-dl` sesuai kebutuhan. Hentikan untuk tautan privat atau terkunci. |
-
-Untuk kedua command stiker dari tautan, tampilkan jumlah dan pilihan indeks sebelum mengirim. Batasi kiriman per batch agar grup tidak dibanjiri. Verifikasi akses gratis JereXD dengan contoh publik sebelum mengaktifkan cadangan. Jangan menganggap label standar di [katalog](https://api.jerexd.my.id/docs) sebagai bukti keberhasilan. Versi yt-dlp yang diperiksa di PC tidak mencantumkan extractor khusus MediaFire atau TeraBox.
+- `.ttsticker` mengambil stiker dari kolom komentar publik TikTok. Masukkan URL video, lalu pilih maksimal lima indeks per pesan. Satu video uji menghasilkan empat stiker, dua berhasil disiapkan sekaligus sebagai WebP 512×512 tanpa JereXD, termasuk satu animasi.
+- `.telesticker` memakai Telegram Bot API dengan token opsional. Pada uji akhir token tersedia di PC. API resmi berhasil membaca 50 item dan menyiapkan satu WebP 512×512 tanpa JereXD. WebM diuji dengan berkas sintetis. `.telesticker api` berhasil membaca 50 item dan mengambil satu stiker dari paket publik melalui JereXD. TGS belum didukung.
+- `.mediafire` mengambil satu dokumen publik langsung. File TXT uji 12 byte terunduh dalam 2,27 detik.
+- `.terabox` memeriksa metadata satu berkas publik. Sampel tidak memberikan tautan langsung. `.terabox api` mengizinkan cadangan JereXD setelah verifikasi metadata. Hasil uji 4.640.645 byte dalam 12,62 detik, cocok dengan ukuran sumber. Perubahan domain pihak ketiga dapat menghentikan jalur ini.
+- Uji memakai profil dan sesi Bot 2, dua grup simulasi, SQLite sementara dan pengiriman tiruan. Semua unduhan publik di atas diuji dari PC, tanpa cookie. Pemilihan stiker dibatasi per pengguna, chat dan command selama lima menit. File sementara dilindungi, antrean memakai pembatas bersama, dan statistik hanya bertambah setelah konfirmasi lengkap.
+- iLoveAPI ditinjau sebagai opsi pemrosesan PDF eksternal. PDF lokal tetap dipakai agar dokumen tidak dikirim ke layanan lain.
 
 ### Kriteria lulus setiap tahap
 

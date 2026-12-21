@@ -1,3 +1,7 @@
+import { createMediaFireCommand } from "./commands/downloader/mediafire.js";
+import { createTeraBoxCommand } from "./commands/downloader/terabox.js";
+import { createTtStickerCommand } from "./commands/downloader/ttsticker.js";
+import { createTeleStickerCommand } from "./commands/downloader/telesticker.js";
 import { createTranscribeCommand } from "./commands/ai/transcribe.js";
 import { createImgPromptCommand } from "./commands/ai/imgprompt.js";
 import { createYtSummaryCommand } from "./commands/ai/ytsummary.js";
@@ -277,6 +281,10 @@ async function main(): Promise<void> {
 
   // 2. Multi-Platform Downloader Commands (11 Platforms + Instant Song Play)
   registry.register(createDlCommand(downloader));
+  registry.register(createMediaFireCommand(downloader, defaultPrefix));
+  registry.register(createTeraBoxCommand(downloader, defaultPrefix));
+  registry.register(createTtStickerCommand(downloader, stickerService, defaultPrefix));
+  registry.register(createTeleStickerCommand(downloader, stickerService, env.telegramBotToken, defaultPrefix));
   registry.register(createTikTokCommand(downloader, defaultPrefix));
   registry.register(createIgCommand(downloader));
   registry.register(createYtCommand(downloader, defaultPrefix));

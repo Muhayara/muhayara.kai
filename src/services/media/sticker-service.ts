@@ -1242,6 +1242,7 @@ export class StickerService {
     readonly actorId: string;
     readonly inputPath: string;
     readonly forceAnimated?: boolean;
+    readonly onQueued?: QueueWaitListener;
     readonly packMeta?: StickerExifMetadata;
     readonly cropMode?: StickerCropMode;
     readonly maxDurationSec?: number;
@@ -1335,7 +1336,7 @@ export class StickerService {
           sizeBytes,
           cleanup: () => fs.rmSync(outPath, { force: true }),
         };
-      });
+      }, params.onQueued);
 
       if (!result) {
         throw new Error("Antrean stiker dibatalkan.");

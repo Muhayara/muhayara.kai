@@ -1,0 +1,261 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pino from "pino";
+import sharp from "sharp";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createMediaFireCommand } from "../../src/commands/downloader/mediafire.js";
+import { createTeraBoxCommand } from "../../src/commands/downloader/terabox.js";
+import { createTeleStickerCommand } from "../../src/commands/downloader/telesticker.js";
+import { createTtStickerCommand } from "../../src/commands/downloader/ttsticker.js";
+import { parseEnv } from "../../src/config/env.js";
+import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
+import { activeTempPaths, withTempFiles } from "../../src/services/active-temp.js";
+import { CommandJobs, JobCancelledError } from "../../src/services/command-jobs.js";
+import { BotDatabase } from "../../src/services/db/store.js";
+import { DownloaderService } from "../../src/services/downloader/downloader-service.js";
+import { mediaFireButton, teraBox } from "../../src/services/downloader/shared-files.js";
+import { renderSticker } from "../../src/services/downloader/sticker-packs.js";
+import { StickerService } from "../../src/services/media/sticker-service.js";
+
+vi.mock("node:dns/promises", () => ({ default: { lookup: async () => [{ address: "8.8.8.8", family: 4 }] } }));
+const mf = "https://www.mediafire.com/file/abcdefgh12345/demo.txt/file";
+const tt = "https://www.tiktok.com/@name/video/1234567891234567890";
+const tg = "https://t.me/addstickers/Test_Pack";
+const box = "https://1024terabox.com/s/1abcdefgh";
+const button = '<a href="https://download1.mediafire.com/test/demo.txt" id="downloadButton">';
+const listing = { errno: 0, list: [{ isdir: "0", server_filename: "demo.txt", size: "4" }] };
+const token = "123456:" + "X".repeat(32);
+const fetcher = vi.fn<typeof fetch>();
+let root: string;
+let db: BotDatabase;
+let dl: DownloaderService;
+let stickers: StickerService;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "public-links-"));
+  const env = parseEnv({ OWNER_NUMBERS: "6281234567890", DB_PATH: join(root, "db"), MAX_MEDIA_MB: "5" });
+  db = new BotDatabase(":memory:");
+  const log = pino({ level: "silent" });
+  dl = new DownloaderService(env, db, log);
+  stickers = new StickerService(env, log);
+  fetcher.mockReset();
+  vi.stubGlobal("fetch", fetcher);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  db.close();
+  const left = readdirSync(join(root, "tmp"));
+  rmSync(root, { force: true, recursive: true });
+  expect(left).toEqual([]);
+});
+
+function fixture() {
+  const sent: Buffer[] = [];
+  const reply = vi.fn(async (message: string) => "sent");
+  const sendMedia = vi.fn(async (media: OutboundMediaPayload, options: unknown): Promise<string | undefined> => {
+    expect(options).toEqual({ requireAck: true });
+    expect(activeTempPaths().has(media.filePath)).toBe(true);
+    sent.push(readFileSync(media.filePath));
+    return "id";
+  });
+  const ctx = { chatId: "one@g.us", isGroup: true, senderId: "alice", reply, sendMedia } as unknown as BotContext;
+  return { sent, reply, sendMedia, ctx };
+}
+const run = (command: ReturnType<typeof createMediaFireCommand>, ctx: BotContext, ...args: string[]) =>
+  withTempFiles(() => command.run(ctx, args, args.join(" ")));
+const incoming = (...responses: Response[]) => {
+  for (const response of responses) fetcher.mockResolvedValueOnce(response);
+};
+const listingJson = (items: object[]) => Response.json({ ok: true, result: { stickers: items } });
+
+it("downloads only the real MediaFire button and counts a confirmed document", async () => {
+  const f = fixture();
+  incoming(new Response('<a href="https://evil.example">ad</a>' + button), new Response("test"));
+  await run(createMediaFireCommand(dl), f.ctx, mf);
+  expect(f.sent[0]?.toString()).toBe("test");
+  expect(db.getUserDownloadStats("alice")[0]?.platform).toBe("mediafire");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(() => mediaFireButton(button.replace("mediafire.com", "mediafire.com.evil.test"))).toThrow();
+});
+
+it.each(["https://mediafire.com/folder/test", "https://evilmediafire.com/file/test", "http://localhost/file/demo",
+  "https://user@www.mediafire.com/file/abcdefgh"])("rejects invalid file URL %s", async url => {
+  await run(createMediaFireCommand(dl), fixture().ctx, url);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it.each(["https://example.com/file", "http://download1.mediafire.com/file", "https://127.0.0.1/file"])(
+  "checks every redirect and rejects %s", async location => {
+    const f = fixture();
+    incoming(new Response(button), new Response(null, { status: 302, headers: { location } }));
+    await run(createMediaFireCommand(dl), f.ctx, mf);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(f.sent).toHaveLength(0);
+  });
+
+it.each(["", "<html>pay</html>", "MZprogram", '{"error":"invalid"}'])("rejects empty or fake data %s", async data => {
+  const f = fixture();
+  incoming(new Response(button), new Response(data, { headers: { "Content-Type": "application/octet-stream" } }));
+  await run(createMediaFireCommand(dl), f.ctx, mf);
+  expect(f.sent).toHaveLength(0);
+});
+
+it("rejects too many streamed bytes and does not count a missing ACK", async () => {
+  const f = fixture();
+  const cmd = createMediaFireCommand(dl);
+  incoming(new Response(button), new Response(new Uint8Array(5242881)), new Response(button), new Response("test"));
+  await run(cmd, f.ctx, mf);
+  expect(f.reply.mock.calls[0]?.[0]).toContain("5 MB");
+  f.sendMedia.mockResolvedValueOnce(undefined);
+  await run(cmd, f.ctx, mf);
+  expect(f.reply.mock.calls[1]?.[0]).toContain("belum dikonfirmasi");
+  expect(db.getUserDownloadStats("alice")).toEqual([]);
+});
+
+it("uses a direct TeraBox URL when supplied and shares no link without opt-in", async () => {
+  const backup = vi.spyOn(dl, "publicBackup");
+  const f = fixture();
+  incoming(Response.json(listing), Response.json({ errno: 0, list: [{ ...listing.list[0], dlink: "https://cdn.terabox.com/file" }] }), new Response("test"));
+  await run(createTeraBoxCommand(dl), f.ctx, box);
+  expect(f.reply.mock.calls[0]?.[0]).toContain(".terabox api");
+  await run(createTeraBoxCommand(dl), f.ctx, "api", box);
+  expect(backup).not.toHaveBeenCalled();
+  expect(f.sent[0]?.toString()).toBe("test");
+});
+
+it("never sends locked shares, folders, multiple files or oversized files to backup", async () => {
+  const backup = vi.fn();
+  await expect(teraBox(box + "?pwd=x", 1, backup)).rejects.toThrow();
+  for (const data of [{ errno: -9 }, { errno: 0, list: [{ ...listing.list[0], isdir: "1" }] },
+    { errno: 0, list: [...listing.list, ...listing.list] }, listing]) {
+    incoming(Response.json(data));
+    await expect(teraBox(box, 1, backup)).rejects.toThrow();
+  }
+  expect(backup).not.toHaveBeenCalled();
+});
+
+it("strips tracking parameters and verifies backup file length against the official metadata", async () => {
+  const backup = vi.spyOn(dl, "publicBackup").mockResolvedValue({ data: { response: [
+    { file_size_bytes: 4, download_url: "https://flowvideoplayer.com/file" },
+  ] } });
+  const f = fixture();
+  incoming(Response.json(listing), new Response("123"));
+  await run(createTeraBoxCommand(dl), f.ctx, "api", box + "?tracking=123");
+  expect(backup).toHaveBeenCalledWith("terabox", "https://www.terabox.com/s/1abcdefgh");
+  expect(f.sent).toHaveLength(0);
+});
+
+it("extracts real TikTok sticker fields only, deduplicates and scopes choices by chat and user", async () => {
+  const item = { cmt_sticker_struct: { id: "abc", animated_url: { high_resolution_url: {
+    url_list: ["https://p16.ibyteimg.com/example.webp"],
+  } } } };
+  const photo = await sharp({ create: { width: 90, height: 60, channels: 3, background: "red" } }).webp().toBuffer();
+  incoming(Response.json({ comments: [item, item, { image_list: [{}] }] }), new Response(new Uint8Array(photo)));
+  const f = fixture();
+  const cmd = createTtStickerCommand(dl, stickers);
+  await run(cmd, f.ctx, tt);
+  expect(f.reply.mock.calls[0]?.[0]).toContain("1 stiker");
+  await run(cmd, { ...f.ctx, chatId: "other@g.us" }, "1");
+  await run(cmd, { ...f.ctx, senderId: "bob" }, "1");
+  for (const ids of [["1", "1"], ["2"], ["1", "2", "3", "4", "5", "6"]]) await run(cmd, f.ctx, ...ids);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await run(cmd, f.ctx, "1");
+  const info = await sharp(f.sent[0]).metadata();
+  expect([info.width, info.height]).toEqual([512, 512]);
+});
+
+it("never spends JereXD automatically and invalidates the old list when changing packs", async () => {
+  const f = fixture();
+  const backup = vi.spyOn(dl, "publicBackup").mockResolvedValue({ data: { stickers: [{ url: "https://worker.z.tools/sticker" }] } });
+  const cmd = createTeleStickerCommand(dl, stickers);
+  await run(cmd, f.ctx, tg);
+  expect(backup).not.toHaveBeenCalled();
+  await run(cmd, f.ctx, "api", tg);
+  expect(backup).toHaveBeenCalledOnce();
+  await run(cmd, f.ctx, "api", "https://t.me/addstickers/invalid!");
+  await run(cmd, f.ctx, "1");
+  expect(f.reply.mock.calls.at(-1)?.[0]).toContain("Belum ada");
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("handles Telegram file IDs without leaking a token and skips TGS", async () => {
+  const f = fixture();
+  const cmd = createTeleStickerCommand(dl, stickers, token);
+  incoming(listingJson([{ is_animated: true, file_id: "a" }, { file_id: "b" }]),
+    Response.json({ ok: true, result: { file_path: "../bad" } }));
+  await run(cmd, f.ctx, tg);
+  expect(f.reply.mock.calls[0]?.[0]).toContain("Dilewati 1");
+  await run(cmd, f.ctx, "1");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(f.reply.mock.calls)).not.toContain(token);
+});
+
+it("converts a silent WebM sticker with the existing media queue", async () => {
+  const file = join(root, "test.webm");
+  execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i",
+    "testsrc2=size=120x120:duration=1:rate=10", "-c:v", "libvpx-vp9", "-threads", "2", file]);
+  const f = fixture();
+  const cmd = createTeleStickerCommand(dl, stickers, token);
+  incoming(listingJson([{ is_video: true, file_id: "xyz" }]), Response.json({ ok: true, result: {
+    file_path: "stickers/file_1.webm",
+  } }), new Response(new Uint8Array(readFileSync(file))));
+  await run(cmd, f.ctx, tg);
+  await run(cmd, f.ctx, "1");
+  expect(f.sent).toHaveLength(1);
+  expect((await sharp(f.sent[0]).metadata()).pages).toBeGreaterThan(1);
+}, 20000);
+
+it("preserves animated WebP frames", async () => {
+  const file = join(root, "test.webp");
+  const frames = await Promise.all(["blue", "red"].map(background => sharp({
+    create: { width: 96, height: 96, channels: 3, background },
+  }).png().toBuffer()));
+  await sharp(frames, { join: { animated: true } }).webp({ delay: [200, 300] }).toFile(file);
+  const result = await renderSticker(file, stickers.defaultPackMeta);
+  expect(result.animated).toBe(true);
+  expect((await sharp(result.webp).metadata()).pages).toBe(2);
+});
+
+it("allows cancelling before download and cleans up", async () => {
+  const jobs = new CommandJobs();
+  let release!: () => void;
+  const active = dl.queuePublic(() => new Promise<void>(resolve => { release = resolve; }), () => {});
+  try {
+    const f = fixture();
+    const queued = jobs.run("owner", ".mediafire", () => run(createMediaFireCommand(dl), f.ctx, mf));
+    const id = jobs.list("owner")[0]!.id;
+    expect(jobs.cancel("owner", id)).toBe("cancelled");
+    await expect(queued).rejects.toBeInstanceOf(JobCancelledError);
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally { release(); await active; }
+});
+
+it("expires a sticker list after five minutes without contacting the CDN", async () => {
+  const f = fixture();
+  const cmd = createTeleStickerCommand(dl, stickers, token);
+  const now = vi.spyOn(performance, "now").mockReturnValue(100);
+  incoming(listingJson([{ file_id: "demo" }]));
+  await run(cmd, f.ctx, tg);
+  now.mockReturnValue(300101);
+  await run(cmd, f.ctx, "1");
+  expect(f.reply.mock.calls.at(-1)?.[0]).toContain("Belum ada");
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it("stops a partial batch without incrementing stats and reports which index failed", async () => {
+  const f = fixture();
+  const cmd = createTeleStickerCommand(dl, stickers, token);
+  const photo = await sharp({ create: { width: 80, height: 90, channels: 3, background: "green" } }).webp().toBuffer();
+  incoming(listingJson([{ file_id: "a" }, { file_id: "b" }, { file_id: "c" }]),
+    Response.json({ ok: true, result: { file_path: "stickers/a.webp" } }),
+    new Response(new Uint8Array(photo)), new Response(null, { status: 429 }));
+  await run(cmd, f.ctx, tg);
+  await run(cmd, f.ctx, "1", "3", "2");
+  expect(f.sent).toHaveLength(1);
+  expect(f.reply.mock.calls.at(-1)?.[0]).toContain("1 dari 3 stiker terkonfirmasi. Berhenti di nomor 3");
+  expect(db.getUserDownloadStats("alice")).toEqual([]);
+  expect(fetcher).toHaveBeenCalledTimes(4);
+});

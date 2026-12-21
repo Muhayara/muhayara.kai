@@ -29,7 +29,8 @@ import type {
   DownloadOutcome,
   DownloadPlatform,
 } from "./types.js";
-import { isAllowedPlatformUrl } from "./url-guard.js";
+import { LocalMediaError } from "../media/local-media.js";
+import { assertSafePublicUrl, isAllowedPlatformUrl } from "./url-guard.js";
 
 interface SavedVideo {
   readonly file: DownloadedMediaFile;
@@ -82,6 +83,17 @@ export class DownloaderService {
     this.maxMediaBytes = env.maxMediaMb * 1024 * 1024;
     this.jerexdPool = new JereXdKeyPool(env.jerexdApiKeys, logger);
     fs.mkdirSync(this.tmpRoot, { recursive: true });
+  }
+
+  public queuePublic<T>(task: (root: string) => Promise<T>, waiting: QueueWaitListener) {
+    return this.queue.add(() => task(this.tmpRoot), waiting);
+  }
+
+  public async publicBackup(route: "stickertele" | "terabox", url: string) {
+    if (!this.jerexdPool.hasKeys) throw new LocalMediaError("JereXD belum dikonfigurasi oleh Owner.");
+    await assertSafePublicUrl("https://api.jerexd.my.id");
+    const { json } = await this.jerexdPool.requestJson({ path: "/api/downloader/" + route, query: { url } });
+    return json;
   }
 
   public get maxWhatsappMb(): number {
@@ -138,7 +150,7 @@ export class DownloaderService {
     return { file: saved.file, cleanup: () => discardVideo(saved) };
   }
 
-  public recordDelivery(userId: string, platform: DownloadPlatform, confirmed: number, total: number, partial: boolean): void {
+  public recordDelivery(userId: string, platform: DownloadPlatform | "mediafire" | "terabox" | "ttsticker" | "telesticker", confirmed: number, total: number, partial: boolean): void {
     const complete = total > 0 && confirmed === total && !partial;
     if (complete) this.store.incrementDownloadStat(userId, platform);
     this.audit?.record({

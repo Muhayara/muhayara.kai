@@ -35,6 +35,7 @@ export interface AppEnv {
   readonly authDbPath: string;
   readonly cookiesDir: string;
   readonly rapidApiKey: string;
+  readonly telegramBotToken?: string;
   readonly jerexdApiKeys: readonly string[];
   readonly redditProxyUrl: string;
   readonly redditProxySecret: string;
@@ -95,6 +96,7 @@ const RawEnvSchema = z.object({
   AUTH_DB_PATH: z.string().trim().min(1).default("./data/auth.db"),
   COOKIES_DIR: z.string().trim().min(1).default("./data/cookies"),
   RAPIDAPI_KEY: z.string().optional().default(""),
+  TELEGRAM_BOT_TOKEN: z.string().trim().optional(),
   JEREXD_API_KEYS: z.string().optional().default(""),
   JEREXD_API_KEY: z.string().optional().default(""),
   REDDIT_PROXY_URL: z.string().optional().default(""),
@@ -244,6 +246,7 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     authDbPath: data.AUTH_DB_PATH,
     cookiesDir: data.COOKIES_DIR,
     rapidApiKey: data.RAPIDAPI_KEY.trim(),
+    telegramBotToken: data.TELEGRAM_BOT_TOKEN,
     jerexdApiKeys: extractJerexdApiKeys(raw),
     redditProxyUrl: data.REDDIT_PROXY_URL.trim(),
     redditProxySecret: data.REDDIT_PROXY_SECRET.trim(),
