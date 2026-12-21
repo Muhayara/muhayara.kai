@@ -92,7 +92,7 @@ it("transcribes quoted audio without Gemini and suppresses link previews", async
   const f = fixture();
   const cmd = createTranscribeCommand(f.service, f.speech);
   await cmd.run(f.ctx, [], "");
-  expect(f.speech).toHaveBeenCalledWith(f.filePath, expect.stringMatching(/\.pcm$/), "id");
+  expect(f.speech).toHaveBeenCalledWith(f.filePath, expect.stringMatching(/\.ogg$/), "id");
   expect(f.cleanup).toHaveBeenCalledOnce();
   expect(f.reply).toHaveBeenCalledWith("Transkrip\nteks suara", { linkPreview: false });
   expect(f.ai.analyzeStateless).not.toHaveBeenCalled();
@@ -154,4 +154,39 @@ it("does not send an invalid image or download when Gemini is disabled", async (
   await cmd.run(f.ctx, [], "");
   expect(f.downloadMedia).toHaveBeenCalledOnce();
   expect(f.ai.analyzeStateless).not.toHaveBeenCalled();
+});
+
+it("keeps subtitle commands available without Groq and refuses audio before downloading", async () => {
+  const f = fixture();
+  const yt = createYtSummaryCommand(f.service, f.ai, undefined, ".", f.get);
+  await createTranscribeCommand(f.service, undefined).run(f.ctx, [], "");
+  await yt.run(f.ctx, ["audio", url], "");
+  expect(f.get).not.toHaveBeenCalled();
+  expect(f.downloadMedia).not.toHaveBeenCalled();
+  expect(f.reply.mock.calls.every(([text]) => text.includes("GROQ_API_KEY"))).toBe(true);
+  await yt.run(f.ctx, [url], "");
+  expect(f.ai.analyzeStateless).toHaveBeenCalledWith("summary", "teks subtitle");
+});
+
+it("shares the Groq queue between video and YouTube audio without using Gemini for transcript", async () => {
+  const f = fixture("video");
+  const queue = vi.spyOn(f.service, "queueLocalMedia");
+  f.ai.isConfigured = false;
+  f.speech.mockResolvedValueOnce("a".repeat(3201));
+  await f.yt.run(f.ctx, ["transcript", "audio", url], "");
+  expect(f.texts).toEqual(["a".repeat(3201)]);
+  expect(f.speech).toHaveBeenCalledWith(expect.stringMatching(/\.audio$/), expect.stringMatching(/\.ogg$/), "auto");
+  await createTranscribeCommand(f.service, f.speech).run(f.ctx, ["en"], "en");
+  expect(queue.mock.calls.map(c => c[0])).toEqual(["speech", "speech"]);
+  expect(f.speech).toHaveBeenLastCalledWith(f.filePath, expect.stringMatching(/\.ogg$/), "en");
+  expect(f.ai.analyzeStateless).not.toHaveBeenCalled();
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+it("does not upload private audio when the Groq notice fails", async () => {
+  const f = fixture();
+  f.reply.mockRejectedValueOnce(new Error("offline"));
+  await createTranscribeCommand(f.service, f.speech).run(f.ctx, [], "");
+  expect(f.cleanup).toHaveBeenCalledOnce();
+  expect(f.speech).not.toHaveBeenCalled();
 });

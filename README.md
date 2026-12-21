@@ -93,23 +93,19 @@ Opsi `api` memakai [kredit proyek](https://www.iloveapi.com/pricing) meskipun ha
 
 | Perintah | Pemrosesan |
 |---|---|
-| `.transcribe` | Balas VN, audio atau video. Bahasa Indonesia secara default. Gunakan `.transcribe en` atau `.transcribe auto` untuk bahasa lain. Whisper Tiny lokal, maksimal 35 MB dan 5 menit. Hasil dapat salah mengenali kata. |
+| `.transcribe` | Balas VN, audio atau video. Bahasa Indonesia secara default. Gunakan `.transcribe en` atau `.transcribe auto` untuk bahasa lain. Groq Whisper, maksimal 35 MB dan 5 menit. Hasil dapat salah mengenali kata. |
 | `.ytsummary <URL>` | Ambil subtitle video YouTube publik maksimal 60 menit. Dahulukan subtitle manual lalu otomatis. Teks hingga 24.000 karakter diringkas Gemini dalam bahasa Indonesia. |
 | `.ytsummary transcript <URL>` | Ambil teks tanpa Gemini. Transkrip lebih dari 3.200 karakter dikirim sebagai TXT. |
-| `.ytsummary audio <URL>` | Unduh audio publik maksimal 5 menit untuk ditranskripsi lokal lalu ringkas dengan Gemini. Gunakan `.ytsummary transcript audio <URL>` untuk teks saja tanpa Gemini. |
+| `.ytsummary audio <URL>` | Unduh audio publik maksimal 5 menit untuk ditranskripsi oleh Groq lalu ringkas dengan Gemini. Gunakan `.ytsummary transcript audio <URL>` untuk teks saja tanpa Gemini. |
 | `.imgprompt` | Balas gambar untuk prompt bahasa Inggris. Bot mengirim JPEG tanpa EXIF dengan sisi terpanjang hingga 1.280 piksel ke Gemini. Hindari gambar sensitif. |
 
 Kedua fitur Gemini memakai `GEMINI_API_KEY` dan kuota Gemini 3.5 Flash Lite dengan `store: false`. Sesi dan pilihan model `.ai` terpisah. Tidak menggunakan JereXD. Cache subtitle publik yang berhasil berlaku 5 menit. YouTube bisa membatasi akses meski video publik.
 
-Untuk memasang Whisper pada PC Bot 2, gunakan Python 3.11+ di lingkungan `.venv` proyek. Model [Whisper Tiny multibahasa Q5_1](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-tiny-q5_1.bin) ditempatkan di subfolder `models` di sebelah database profil aktif. Contoh untuk PC dengan `data/dev/bot.db` berikut hanya diperlukan saat penyiapan awal.
+**Pengaturan Groq Whisper** — Buat kunci di [Groq Console](https://console.groq.com/keys), isi `GROQ_API_KEY` pada `.env` tiap host, lalu mulai ulang bot. Gunakan [Whisper Large V3 Turbo](https://console.groq.com/docs/speech-to-text) untuk transkripsi multibahasa. Jika kunci kosong, perintah audio memberi tahu sebelum mengunduh media. Subtitle biasa tetap berfungsi tanpa Groq.
 
-```bash
-.venv/bin/python -m pip install -r requirements-transcribe.txt
-mkdir -p data/dev/models
-curl -fL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin -o data/dev/models/ggml-tiny-q5_1.bin
-```
+Perintah `.transcribe`, `.ytsummary audio` dan `.ytsummary transcript audio` mengirim suara ke Groq. Gunakan hanya untuk rekaman yang diizinkan dikirim ke penyedia tersebut. FFmpeg lokal mengambil trek audio pertama, membuang video dan metadata asal, lalu menyiapkan Ogg Opus mono 32 kbps dari suara yang disampel ulang ke 16 kHz. Transkrip mode ringkasan juga diteruskan ke Gemini. Whisper lokal, model dan Python tidak diperlukan untuk transkripsi.
 
-Jalankan dari root proyek dengan `scripts/transcribe.py` tersedia. Worker memverifikasi checksum sebelum memuat model. Satu proses transkripsi berjalan dalam antrean berat, dengan dua thread CPU dan batas waktu Whisper 180 detik.
+Antrean Groq menampung satu pekerjaan aktif dan maksimal lima menunggu dengan giliran per chat. Gunakan `.antrean` dan `.batal` saat menunggu. Bot menolak media tanpa suara atau lebih dari 5 menit, membatasi permintaan API hingga 60 detik dan mengikuti jeda HTTP 429. Permintaan tidak diulang otomatis. Hasil di atas 3.200 karakter dikirim sebagai TXT.
 
 ### Unduhan publik dan paket stiker
 

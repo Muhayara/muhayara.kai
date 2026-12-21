@@ -35,6 +35,7 @@ export interface AppEnv {
   readonly authDbPath: string;
   readonly cookiesDir: string;
   readonly rapidApiKey: string;
+  readonly groqApiKey?: string;
   readonly cloudConvertApiKey?: string;
   readonly ilovePdfPublicKey?: string;
   readonly telegramBotToken?: string;
@@ -98,6 +99,7 @@ const RawEnvSchema = z.object({
   AUTH_DB_PATH: z.string().trim().min(1).default("./data/auth.db"),
   COOKIES_DIR: z.string().trim().min(1).default("./data/cookies"),
   RAPIDAPI_KEY: z.string().optional().default(""),
+  GROQ_API_KEY: z.string().trim().optional(),
   CLOUDCONVERT_API_KEY: z.string().trim().optional(),
   ILOVEPDF_PUBLIC_KEY: z.string().trim().optional(),
   TELEGRAM_BOT_TOKEN: z.string().trim().optional(),
@@ -250,6 +252,7 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     authDbPath: data.AUTH_DB_PATH,
     cookiesDir: data.COOKIES_DIR,
     rapidApiKey: data.RAPIDAPI_KEY.trim(),
+    groqApiKey: data.GROQ_API_KEY,
     cloudConvertApiKey: data.CLOUDCONVERT_API_KEY,
     ilovePdfPublicKey: data.ILOVEPDF_PUBLIC_KEY,
     telegramBotToken: data.TELEGRAM_BOT_TOKEN,

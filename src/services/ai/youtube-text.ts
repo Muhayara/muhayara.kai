@@ -91,7 +91,7 @@ async function lookup(canonical: string, audioPath?: string, final = false): Pro
       } catch (err) { if (err instanceof LocalMediaError) throw err; failed = true; }
     }
     if (failed && final) throw new LocalMediaError("Subtitle YouTube gagal diambil. Coba lagi nanti.");
-    if (final && info.duration > 300) throw new LocalMediaError("Subtitle tidak tersedia. Durasi melebihi batas transkripsi lokal 5 menit.");
+    if (final && info.duration > 300) throw new LocalMediaError("Subtitle tidak tersedia. Durasi melebihi batas transkripsi 5 menit.");
     return "";
   } catch (error) {
     if (error instanceof LocalMediaError) throw error;

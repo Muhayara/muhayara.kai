@@ -671,6 +671,7 @@ function buildWhatsAppBubblePath(params: {
 
 export class StickerService {
   private readonly lightQueue = new MediaJobQueue(1, 5, "media");
+  private readonly speechQueue = new MediaJobQueue(1, 5, "provider");
   private readonly compressionQueue = new MediaJobQueue(1, 5, "provider");
   private readonly analysisQueue = new MediaJobQueue(1, 5, "provider");
   private readonly heavyQueue = new MediaJobQueue(1, 5, "media");
@@ -690,13 +691,13 @@ export class StickerService {
   }
 
   public queueLocalMedia<T>(
-    lane: "light" | "heavy" | "analysis" | "cloudconvert",
+    lane: "light" | "heavy" | "analysis" | "cloudconvert" | "speech",
     task: (tmpRoot: string) => Promise<T>,
     onQueued?: QueueWaitListener,
   ): Promise<T> {
     const queue = {
       light: this.lightQueue, heavy: this.heavyQueue,
-      analysis: this.analysisQueue, cloudconvert: this.compressionQueue,
+      analysis: this.analysisQueue, cloudconvert: this.compressionQueue, speech: this.speechQueue,
     }[lane];
     return queue.add(() => task(this.tmpRoot), onQueued);
   }
@@ -711,6 +712,7 @@ export class StickerService {
 
   public getQueueStats(): readonly QueueSnapshot[] {
     return [
+      { name: "Groq Whisper", running: this.speechQueue.pending, queued: this.speechQueue.size },
       { name: "CloudConvert", running: this.compressionQueue.pending, queued: this.compressionQueue.size },
       { name: "Analisis AI", running: this.analysisQueue.pending, queued: this.analysisQueue.size },
       { name: "Sticker (ringan)", running: this.lightQueue.pending, queued: this.lightQueue.size },

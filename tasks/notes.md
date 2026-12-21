@@ -4,6 +4,35 @@
 
 ---
 
+## Migrasi Groq dan tinjauan perubahan dari VPS
+
+Perbandingan dari `4dd7f9e` (VPS) ke `d95ca64` (delapan commit di PC) ditambah migrasi ini. Pemeriksaan SSH hanya membaca status layanan, versi, kemampuan FFmpeg dan keberadaan berkas. Belum ada deployment. RAM tersedia saat diperiksa 501 dari 887 MiB. Layanan memakai sekitar 102 MiB, puncak 122 MiB dengan batas 768 MiB. Snapshot ini diambil sebelum fitur baru berjalan di VPS.
+
+### Jalur transkripsi
+
+- Ganti Whisper Tiny dengan Groq Whisper Large V3 Turbo untuk `.transcribe` dan kedua mode audio YouTube. Buang dependensi Python khusus Whisper dari proyek. File model dan paket yang sudah tersimpan di PC tidak dihapus. Pertahankan FFmpeg untuk memisahkan trek suara, mengecek durasi sebenarnya dan menyaring senyap. Gunakan antrean Groq terpisah, beritahu pengguna sebelum unggah, tolak pengalihan alamat dan hentikan permintaan sementara ketika HTTP 429.
+- Profil Bot 2, dua CPU logis, proses baru per berkas, SQLite memori, router asli, WhatsApp simulasi, satu kali per sampel per mesin. RSS mencakup Node dan proses anak yang disampel sekitar tiap 8 ms. Ketiga permintaan Groq Live mendapat HTTP 200. Pemberitahuan awal API tercatat 2–3 ms di simulasi. Sebelumnya respons pertama langsung berupa transkrip. Waktu tabel diukur sampai command selesai, tanpa jaringan WhatsApp.
+
+| Sampel sintetis | RAM lokal → Groq | Waktu lokal → Groq | Audio terkirim |
+|---|---:|---:|---:|
+| VN Indonesia 10,15 detik | 270 → 176 MiB | 1.556 → 815 ms | 33.547 byte |
+| Video Inggris 15,33 detik | 275 → 181 MiB | 1.645 → 807 ms | 54.238 byte |
+| MP3 Indonesia otomatis 48 detik | 367 → 175 MiB | 15.370 → 1.189 ms | 161.647 byte |
+
+Pada teks sintetis, setelah menyamakan angka sembilan, kapitalisasi dan tanda baca, Groq menghasilkan satu perbedaan kata dari 17 pada VN, nol dari 41 pada video dan satu dari 88 pada MP3. Whisper Tiny lokal salah mendeteksi bahasa MP3. Sampel terbatas ini tidak menjamin akurasi pada rekaman nyata. Uji YouTube memakai simulasi tanpa permintaan tambahan ke Groq atau Gemini.
+
+### Dampak delapan commit dan migrasi pada Bot 1
+
+| Perubahan | Dampak dan kebutuhan saat deployment |
+|---|---|
+| `f0aba38` dan `054aace` | Folder pribadi diabaikan Git. Menu interaktif hanya untuk pengembangan saat berkas lokal ada. Entrypoint produksi tetap `dist/index.js`. |
+| `2fe468f` dan `d95ca64` | Brat, Bratvid, QR dan ScanQR lokal. Instalasi Node memakai lockfile baru termasuk jsQR. Semua varian `.compress` memakai `CLOUDCONVERT_API_KEY`. RAM video turun tetapi unggahan besar bisa lebih lambat. |
+| `e01416f` dan `9229290` | PDF, MergePDF dan CompressPDF membutuhkan worker Python, pikepdf dan Pillow dari `requirements-pdf.txt`, termasuk mode iLoveAPI. `ILOVEPDF_PUBLIC_KEY` opsional. Skrip update saat ini tidak memasang lingkungan Python. |
+| `f7513fe` dan migrasi Groq | `GROQ_API_KEY` untuk suara. Subtitle via yt-dlp. `GEMINI_API_KEY` untuk ringkasan dan `.imgprompt`. Opsi transcript tidak memanggil Gemini. FFmpeg, libopus, volumedetect, atrim, aresample, ffprobe dan yt-dlp tersedia pada VPS saat dicek. |
+| `12cdbfc` | MediaFire dan stiker komentar TikTok memakai sumber publik. Telegram memakai `TELEGRAM_BOT_TOKEN` atau JereXD saat opsi api dipilih. TeraBox memerlukan metadata publik valid sebelum jalur cadangan JereXD. Akses provider dari jaringan VPS belum diuji. |
+
+**Urutan berikutnya.** Cek kesiapan dependensi dan kunci tanpa memperlihatkan isinya (21). Batasi pemakaian bersama PDF, pembuatan stiker, ekstraksi audio dan normalisasi downloader (19). Perbaiki pengiriman menggantung saat koneksi putus (20). Terapkan pemantauan kuota lintas pengguna (26). CloudConvert dan Groq sudah menuntaskan migrasi penyedia pada prioritas 25. Risiko reset AI, validasi downloader dan redaksi log pada catatan terdahulu tetap terpisah.
+
 ## CloudConvert untuk semua varian `.compress` · bagian dari prioritas 19 dan 25
 
 - Atas permintaan pemilik, pindahkan kompresi foto, video, `doc` dan `24fps` ke CloudConvert. Jangan lakukan kompresi lokal saat gagal. Pertahankan validasi metadata, batas 35 MB, perlindungan berkas aktif dan konfirmasi WhatsApp. `.compresspdf` tetap terpisah.
