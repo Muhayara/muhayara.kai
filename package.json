@@ -20,6 +20,7 @@
     "@google/genai": "^3.5.0",
     "@whiskeysockets/baileys": "7.1.0",
     "dotenv": "^16.4.7",
+    "jsqr": "^1.4.0",
     "lru-cache": "^11.0.2",
     "p-queue": "^8.1.0",
     "pino": "^9.6.0",

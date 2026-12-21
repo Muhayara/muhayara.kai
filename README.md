@@ -45,6 +45,21 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
     - `./scripts/heartbeat.sh` — ping ke healthchecks.io tiap 5 menit (`HEALTHCHECK_PING_URL`), dengan status koneksi WhatsApp dari `wa-health.json` di direktori `DB_PATH`. Gunakan `WA_HEALTH_FILE` di konfigurasi cron jika service memakai jalur database khusus yang tidak ada di `.env`.
     - `deploy/journald/wa-bot-journal.conf` — batas log `journald` 200 MB agar disk tidak penuh.
 
+### Kompresi, stiker Brat, dan QR lokal
+
+Kelima command mengikuti whitelist, memakai antrean media bersama dan tidak mengirim isi file ke JereXD. Gunakan `.antrean` untuk melihat pekerjaan sendiri dan `.batal` untuk membatalkan yang masih menunggu.
+
+| Perintah | Cara pakai |
+|---|---|
+| `.compress` | Balas foto atau video, atau tulis sebagai caption. Bot menampilkan ukuran sebelum dan sesudah kompresi. Jika hasil tidak lebih kecil, bot hanya memberi tahu. |
+| `.compress 24fps doc` | Opsi `24fps` membatasi FPS video yang lebih tinggi. Tanpa opsi ini, FPS sumber dipertahankan. Opsi `doc` bisa dipakai sendiri untuk menghindari kompresi ulang WhatsApp. |
+| `.brat halo bro` | Stiker 512×512 dengan teks hitam di atas latar putih. Maksimal 200 karakter. Bisa juga membalas pesan teks. |
+| `.bratvid halo bro` | Stiker dengan latar yang sama. Teks muncul kata demi kata, maksimal 24 kata dan 200 karakter. Bisa juga membalas pesan teks. |
+| `.qr halo bro` | Buat QR PNG dari teks atau pesan yang dibalas, maksimal 1.600 byte UTF-8. |
+| `.scanqr` | Balas foto QR atau kirim foto dengan caption. Hasil dibalas sebagai teks di chat yang sama. Bot tidak membuka tautan, meminta pratinjau, atau menjalankan isi QR. Hindari memindai QR rahasia di grup. |
+
+Batas file masuk 35 MB, termasuk foto dan video yang dikirim sebagai dokumen. Foto JPG, PNG, atau WebP statis hingga 24 megapiksel. Kompresi foto menghasilkan JPEG atau PNG sebagai dokumen jika ada kanal transparansi. Video maksimal 10 menit dan 4K, dengan batas waktu proses FFmpeg 3 menit. Hasil berupa MP4 H.264 CRF 28 preset medium, yuv420p, faststart dan AAC 128 kbps bila ada audio.
+
 ### Urutan provider downloader
 
 `.dl` memilih jalur berdasarkan domain. Provider berkonfigurasi hanya dicoba jika API key, URL proxy, atau file cookie yang diperlukan tersedia.
@@ -82,7 +97,7 @@ Skrip membaca satu arsip gzip, membuka salinan SQLite sementara dalam mode baca 
 - **Node.js** `>= 22.13.0`
 - **pnpm** (atau `npm`)
 - **System binaries:** `ffmpeg` (dengan `libwebp`, `libopus`, `libvpx-vp9`, `libx264`, `libmp3lame`, `drawtext`), `ffprobe` dan `yt-dlp`
-- **Font sistem (untuk `.smeme`, `.ttp`, `.qc`):** `fonts-dejavu-core` & `fonts-liberation` (Ubuntu/Debian) atau `noto-fonts` & `ttf-liberation` (Arch Linux)
+- **Font sistem (untuk `.smeme`, `.ttp`, `.qc`, `.brat`, `.bratvid`):** `fonts-dejavu-core` & `fonts-liberation` (Ubuntu/Debian) atau `noto-fonts` & `ttf-liberation` (Arch Linux)
 - **Opsional:** `rclone` (untuk auto-backup ke Google Drive) dan GNU coreutils (`stdbuf`, `head`) bila memakai supervisor chroot.
 
 - [Gold untuk WhatsApp](gold/README.md) opsional. Pemantau Threads dan Bluesky memakai Python 3.11+ di Linux, dependensi dari `requirements.txt`, serta Chromium Playwright untuk Threads. Dependensi bot Node.js ada di `package.json` dan `pnpm-lock.yaml`.

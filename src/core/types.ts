@@ -145,7 +145,7 @@ export interface GroupContextOperations {
 }
 
 export interface MessageResponder {
-  reply(chatId: string, text: string, quotedRaw?: RawInboundMessage): Promise<string | undefined>;
+  reply(chatId: string, text: string, quotedRaw?: RawInboundMessage, options?: { linkPreview: false }): Promise<string | undefined>;
   replyWithMentions?(
     chatId: string,
     text: string,
@@ -196,7 +196,7 @@ export interface BotContext {
   readonly quoted: QuotedContext | null;
   readonly mentions: readonly string[];
   readonly group?: GroupContextOperations;
-  reply(text: string): Promise<string | undefined>;
+  reply(text: string, options?: { linkPreview: false }): Promise<string | undefined>;
   replyWithMentions?(
     text: string,
     mentions: readonly string[],

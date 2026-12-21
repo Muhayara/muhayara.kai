@@ -47,7 +47,10 @@ function bitrate(bps: number) {
 }
 
 export function formatMediaInfo(raw: unknown): string {
-  const { streams, format } = metadata.parse(raw);
+  return describeMedia(metadata.parse(raw));
+}
+
+function describeMedia({ streams, format }: z.infer<typeof metadata>): string {
   const primary = (type: string) => {
     const tracks = streams.filter(s => s.codec_type === type && !s.disposition?.attached_pic);
     return tracks.find(s => s.disposition?.default) ?? tracks[0];
@@ -87,16 +90,22 @@ export function formatMediaInfo(raw: unknown): string {
   return lines.join("\n");
 }
 
-export async function inspectMediaFile(filePath: string): Promise<string> {
+export const mediaFormats = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,flv,asf,ogg,mp3,aac,flac,wav,amr";
+
+export async function readMediaInfo(filePath: string) {
   // Restrict demuxers to local media containers. Never follow a playlist or request arbitrary tags.
   const { stdout } = await probe("ffprobe", [
     "-v", "error", "-protocol_whitelist", "file",
-    "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,flv,asf,ogg,mp3,aac,flac,wav,amr",
+    "-format_whitelist", mediaFormats,
     "-show_entries", [
       "format=duration,size,bit_rate",
       "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,display_aspect_ratio,bit_rate,duration,channels,sample_rate",
       "stream_disposition=attached_pic,default", "stream_side_data=rotation", "stream_tags=rotate",
     ].join(":"), "-of", "json", "-i", filePath,
   ], { timeout: 15000, killSignal: "SIGKILL", maxBuffer: 256 * 1024 });
-  return formatMediaInfo(JSON.parse(stdout));
+  return metadata.parse(JSON.parse(stdout));
+}
+
+export async function inspectMediaFile(filePath: string): Promise<string> {
+  return describeMedia(await readMediaInfo(filePath));
 }

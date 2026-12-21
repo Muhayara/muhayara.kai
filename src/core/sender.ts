@@ -317,6 +317,7 @@ export class Sender implements MessageResponder {
     chatId: string,
     text: string,
     quotedRaw?: RawInboundMessage,
+    options?: { linkPreview: false },
   ): Promise<string | undefined> {
     const chunks = splitLongText(text);
     let lastSentId: string | undefined;
@@ -334,7 +335,7 @@ export class Sender implements MessageResponder {
         this.intake.markBotSent(msgId);
         const sent = await sock.sendMessage(
           chatId,
-          { text: chunk },
+          { text: chunk, ...(options?.linkPreview === false ? { linkPreview: null } : {}) },
           {
             messageId: msgId,
             ...(index === 0 && quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),

@@ -394,7 +394,9 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     quoted,
     mentions,
     ...(groupOps ? { group: groupOps } : {}),
-    reply: (replyText: string) => params.responder.reply(chatId, replyText, params.msg),
+    reply: (replyText, options) => options
+      ? params.responder.reply(chatId, replyText, params.msg, options)
+      : params.responder.reply(chatId, replyText, params.msg),
     replyWithMentions: (replyText, mentionJids, options) => {
       const quotedMsg = options?.quoted === false ? undefined : params.msg;
       if (params.responder.replyWithMentions) {

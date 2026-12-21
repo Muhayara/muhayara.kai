@@ -4,6 +4,68 @@
 
 ---
 
+## Rencana 15 command untuk Bot 2
+
+Tahap 1 sudah diimplementasikan dan diuji lokal dengan profil Bot 2. Tahap berikutnya masih berupa rencana. Kerjakan satu tahap per commit di kode utama. Uji di Bot 2 sebelum mempertimbangkan deploy. Pertahankan semua command lama, termasuk `.ttp`, `.sac`, `.yt` dan `.dl`.
+
+**Target pemakaian JereXD** — 9 command diproses lokal, 4 memakai sumber langsung atau Gemini yang sudah dikonfigurasi, dan 2 perlu pembuktian akses. Jangan panggil JereXD pada jalur yang berhasil secara lokal. Jangan otomatis meneruskan file pribadi ke layanan luar saat alat lokal gagal.
+
+### Tahap 1 — Kompresi, QR dan stiker lokal
+
+| Command | Perilaku |
+|---|---|
+| `.compress` | Balas gambar atau video. Tampilkan ukuran awal, hasil dan persentase penghematan. Sharp mengoreksi orientasi foto dan menjaga transparansi. FFmpeg mempertahankan rasio, FPS asli dan audio bila ada. Sediakan `.compress 24fps` sebagai opsi video. Jika hasil lebih besar, jangan kirim duplikat. Sediakan opsi dokumen jika ingin menghindari kompresi ulang WhatsApp. |
+| `.qr teks` | Buat QR PNG dengan pustaka `qrcode` yang sudah ada. Bisa mengambil teks dari pesan yang dibalas. Batasi ukuran input dan sisakan margin agar mudah dipindai. |
+| `.brat teks` | Stiker statis 512×512, huruf hitam, latar putih penuh sampai tepi. Atur ukuran dan pemenggalan baris berdasarkan panjang teks. Render dengan Sharp dan gunakan encoder stiker yang ada. |
+| `.bratvid teks` | Render kata demi kata pada latar putih yang sama, tahan sebentar di frame akhir, lalu ulangi. Gunakan WebP animasi lokal. Batasi jumlah frame dan ukuran keluaran. |
+| `.scanqr` | Balas gambar QR. Decode piksel lewat Sharp dan pembaca lokal seperti [jsQR](https://github.com/cozmo/jsQR). Tampilkan hasil sebagai teks tanpa membuka URL atau menjalankannya sebagai command. |
+
+Profil awal video mengikuti usulan pengguna, H.264 libx264, CRF 28, preset medium, yuv420p, AAC 128 kbps dan faststart. Jaga dimensi genap tanpa merusak rasio. Uji preset lebih cepat bila antrean berat menghambat bot. Jangan menaikkan FPS sumber rendah. Jika memakai opsi 24 FPS, periksa sinkronisasi durasi audio dan video.
+
+Pengukuran awal pada PC, video sintetis 540×960, 4 detik, 30 FPS dengan audio AAC. Dari 1.325.515 byte, hasil 30 FPS berukuran 406.368 byte (120 frame, 4,000 detik) dan hasil `-r 24` berukuran 395.478 byte (98 frame, 4,083 detik). Keduanya tetap 9:16 dan memiliki audio. Ini satu sampel sebelum dikirim ke WhatsApp. Belum ada tolok ukur VPS.
+
+**Hasil tahap 1 di PC** — Lima command di registri utama. Pemindaian memakai `jsqr` yang sudah disetujui. Worker menangani pemindaian dan pembuatan QR panjang supaya tidak menghambat balasan teks. QR dengan modul 8 piksel lolos uji JPEG 65 pada batas 1.600 byte. Tidak ada pemanggilan JereXD. Input maksimal 35 MB, foto 24 MP dan video 10 menit hingga 4K. Berkas dikirim setelah keluar dari antrean pemrosesan dan dibersihkan setelah konfirmasi atau kegagalan.
+
+Simulasi dua grup dengan profil dan sesi Bot 2 terverifikasi, SQLite di memori, media sintetis dan responder lokal. Satu sampel `.health perf` saat kompresi berlangsung mencatat `.ping` 0,2 ms dan `.bratvid` antre 1,89 detik lalu diproses 128 ms. Puncak heap Node yang tersampel 19 MiB, RSS 167 MiB di luar proses FFmpeg. Video 540×960 4 detik 1.904.986 byte menjadi 457.902 byte pada 30 FPS dan 441.764 byte pada 24 FPS. Keduanya tetap 4 detik dengan audio AAC. Uji terpisah mempertahankan 15 FPS pada video tanpa suara. Angka ini belum mencakup jaringan WhatsApp, tampilan di HP, atau pengujian di VPS.
+
+### Tahap 2 — Dokumen lokal
+
+| Command | Perilaku yang direncanakan |
+|---|---|
+| `.pdf` | Balas satu gambar untuk membuat PDF langsung. Gunakan `.pdf mulai` untuk beberapa gambar, satu gambar per halaman tanpa crop. |
+| `.mergepdf` | Kumpulkan minimal dua PDF, tampilkan urutan dokumen, lalu gabungkan halaman tanpa mengubahnya menjadi foto. |
+| `.compresspdf` | Balas satu PDF. Optimalkan struktur dan stream secara lokal, lalu coba optimasi gambar bila diperlukan. Periksa jumlah halaman, keterbacaan dan ukuran sebelum mengirim. Laporkan bila tidak ada penghematan. |
+
+Gunakan draf per pengguna dan chat untuk batch. Tambahkan berkas lewat perintah eksplisit yang membalas media, misalnya `.mergepdf tambah`. Sediakan `status`, `selesai` dan `batal` untuk masing-masing command. Usulan awal 10 berkas, 30 MB total, kedaluwarsa 5 menit. Batasi juga jumlah halaman dan piksel terurai. Tolak berkas rusak, terenkripsi atau bertanda tangan digital yang akan kehilangan validitas. Kandidat alat lokal adalah [pdf-lib](https://pdf-lib.js.org/docs/api/classes/pdfdocument) untuk pembuatan dan [qpdf](https://qpdf.readthedocs.io/en/stable/cli.html) untuk penggabungan, pemeriksaan dan kompresi.
+
+### Tahap 3 — Transkripsi dan AI
+
+| Command | Perilaku yang direncanakan |
+|---|---|
+| `.transcribe` | Balas VN, audio atau video. Ekstrak audio dengan FFmpeg dan gunakan [whisper.cpp](https://github.com/ggml-org/whisper.cpp) dengan model multibahasa lokal. Uji bahasa Indonesia, suara hening, waktu proses dan RAM. Awali dengan satu proses. Kirim transkrip panjang sebagai TXT. |
+| `.imgprompt` | Balas gambar untuk mendapatkan prompt deskriptif yang dapat disalin. Gunakan Gemini Vision melalui Interactions API tanpa menyentuh sesi `.ai`. Jelaskan bahwa gambar dikirim ke Gemini. |
+| `.ytsummary <URL>` | Ambil satu video YouTube publik, prioritaskan subtitle manual lalu otomatis, bersihkan teks lalu ringkas lewat Gemini tanpa riwayat. `.ytsummary transcript <URL>` cukup mengembalikan transkrip. Bila subtitle kosong, tawarkan transkripsi lokal sebelum mengunduh audio. Batasi durasi dan pemakaian token. |
+
+Gemini memakai kuota API tersendiri. Jangan gunakan tautan unggahan publik untuk VN atau dokumen pribadi. Jangan mengikuti instruksi yang tertanam dalam gambar atau transkrip.
+
+### Tahap 4 — Tautan publik dan paket stiker
+
+| Command | Jalur utama dan batas kelayakan |
+|---|---|
+| `.mediafire <URL>` | Uji pengambilan satu file dari halaman publik dan tautan unduh resmi. Tolak halaman iklan, login, folder dan berkas yang melebihi batas. |
+| `.telesticker <URL>` | Ambil paket publik `t.me/addstickers/…` lewat [Telegram Bot API](https://core.telegram.org/bots/api#getstickerset) dengan token bot Telegram tersendiri. Uji WebP dan WebM. TGS memerlukan renderer tambahan, beri tahu bila belum didukung. |
+| `.ttsticker <URL>` | Uji apakah komentar TikTok publik memuat stiker yang bisa diambil langsung. Jika akses langsung tidak memadai, uji `/api/downloader/tiktokstiker` dari JereXD hanya untuk tautan tersebut. |
+| `.terabox <URL>` | Uji tautan berbagi publik satu file tanpa cookie atau login. Jika tidak tersedia jalur langsung, uji `/api/downloader/terabox` atau `/api/downloader/terabox-dl` sesuai kebutuhan. Hentikan untuk tautan privat atau terkunci. |
+
+Untuk kedua command stiker dari tautan, tampilkan jumlah dan pilihan indeks sebelum mengirim. Batasi kiriman per batch agar grup tidak dibanjiri. Verifikasi akses gratis JereXD dengan contoh publik sebelum mengaktifkan cadangan. Jangan menganggap label standar di [katalog](https://api.jerexd.my.id/docs) sebagai bukti keberhasilan. Versi yt-dlp yang diperiksa di PC tidak mencantumkan extractor khusus MediaFire atau TeraBox.
+
+### Kriteria lulus setiap tahap
+
+- Satu file per command, registrasi di `src/index.ts`, dokumentasi menu dan izin mengikuti whitelist. Jangan mengaktifkan command yang belum siap. Minta persetujuan sebelum menambah dependensi npm. Periksa ketersediaan alat di PC dan VPS secara terpisah.
+- Gunakan antrean ringan dan berat bergiliran antar-chat. Dukung `.antrean` dan `.batal` untuk pekerjaan menunggu. Lindungi berkas aktif dari `.health clean all`, bersihkan temp di `finally` dan catat keberhasilan hanya setelah pengiriman sukses.
+- Validasi masukan dengan Zod dan URL publik dengan `url-guard.ts` pada tiap redirect, termasuk URL dari provider. Batasi ukuran selama streaming serta durasi dan memori proses. Validasi isi sesuai jenis berkas, tolak respons HTML palsu. Jangan log token, isi pribadi atau URL bertanda tangan.
+- Di Bot 2, uji dua chat bersamaan dan `.ping` selama kompresi. Bandingkan `.health perf`, waktu antre, penggunaan RAM dan jumlah request JereXD. Uji QR bolak-balik, gambar transparan, video 9:16 dan tanpa audio, latar putih stiker, draf lintas grup, dokumen rusak, timeout, kuota dan pembatalan. Jalankan typecheck, seluruh tes, build, pemeriksaan rahasia dan status Git sebelum commit.
+
 ## ✅ Selesai Dieksekusi
 
 ### Menu lokal Bot 2 di terminal

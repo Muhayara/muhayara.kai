@@ -687,6 +687,15 @@ export class StickerService {
     return this.lightQueue.isFull;
   }
 
+  public queueLocalMedia<T>(
+    lane: "light" | "heavy",
+    task: (tmpRoot: string) => Promise<T>,
+    onQueued?: QueueWaitListener,
+  ): Promise<T> {
+    const queue = lane === "light" ? this.lightQueue : this.heavyQueue;
+    return queue.add(() => task(this.tmpRoot), onQueued);
+  }
+
   public inspectMedia(filePath: string, onQueued?: QueueWaitListener): Promise<string> {
     return this.lightQueue.add(() => inspectMediaFile(filePath), onQueued);
   }

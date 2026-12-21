@@ -54,6 +54,11 @@ import {
 } from "./commands/media/soundsticker.js";
 import { createSoundStickerCropCommand } from "./commands/media/soundstickerc.js";
 import { createStickerCommand } from "./commands/media/sticker.js";
+import { createCompressCommand } from "./commands/media/compress.js";
+import { createBratCommand } from "./commands/media/brat.js";
+import { createBratVidCommand } from "./commands/media/bratvid.js";
+import { createQrCommand } from "./commands/tools/qr.js";
+import { createScanQrCommand } from "./commands/tools/scanqr.js";
 import { createMediaInfoCommand } from "./commands/media/mediainfo.js";
 import { createToImgCommand } from "./commands/media/toimg.js";
 import { createToMp3Command } from "./commands/media/tomp3.js";
@@ -287,6 +292,11 @@ async function main(): Promise<void> {
   registry.register(createTtpCommand(stickerService, defaultPrefix));
   registry.register(createQcCommand(stickerService, defaultPrefix));
   registry.register(createQcTimpaCommand(stickerService, defaultPrefix));
+  registry.register(createCompressCommand(stickerService, defaultPrefix));
+  registry.register(createBratCommand(stickerService, defaultPrefix));
+  registry.register(createBratVidCommand(stickerService, defaultPrefix));
+  registry.register(createQrCommand(stickerService, defaultPrefix));
+  registry.register(createScanQrCommand(stickerService, defaultPrefix));
   registry.register(createMediaInfoCommand(stickerService, defaultPrefix));
   registry.register(createToImgCommand(stickerService, defaultPrefix));
   registry.register(createToMp3Command(stickerService, defaultPrefix));
