@@ -14,6 +14,8 @@ import { CommandJobs, JobCancelledError } from "../../src/services/command-jobs.
 import { cleanStaleTempFiles } from "../../src/services/health/health-service.js";
 import { MediaJobQueue } from "../../src/services/media-job-queue.js";
 import { PDF_BYTES, processPdf } from "../../src/services/media/pdf.js";
+import type { PdfApi } from "../../src/services/media/ilovepdf.js";
+import { LocalMediaError } from "../../src/services/media/local-media.js";
 
 const python = existsSync(".venv/bin/python") ? ".venv/bin/python" : "python3";
 const root = mkdtempSync(join(tmpdir(), "wa-pdf-"));
@@ -35,19 +37,21 @@ with pikepdf.open(sys.argv[1]) as doc:
   return JSON.parse(json) as [number, number, string][];
 }
 
-function fixture(downloadDir = root) {
+function fixture(downloadDir = root, api?: PdfApi) {
   const queue = new MediaJobQueue(1);
+  const lanes: string[] = [];
   const service: LocalMedia = {
     defaultPackMeta: { publisher: "test", packName: "test" },
     queueLocalMedia: (lane, task, onWait) => {
-      expect(lane).toBe("heavy");
+      lanes.push(lane);
+      if (!api) expect(lane).toBe("heavy");
       return queue.add(() => task(root), onWait);
     },
   };
-  const batches = new PdfBatches(service);
+  const batches = new PdfBatches(service, ".", api);
   const pdf = createPdfCommand(batches);
   const merge = createMergePdfCommand(batches);
-  const compress = createCompressPdfCommand(service);
+  const compress = createCompressPdfCommand(service, ".", api);
   const output = path("sent.pdf");
   const sent = vi.fn(async (media: OutboundMediaPayload, options: unknown): Promise<string | undefined> => {
     expect(options).toEqual({ requireAck: true });
@@ -73,7 +77,7 @@ function fixture(downloadDir = root) {
     } as unknown as BotContext;
     return withTempFiles(() => cmd.run(ctx, args ? [args] : [], args));
   };
-  return { pdf, merge, compress, sent, output, run, replies, queue, download };
+  return { pdf, merge, compress, sent, output, run, replies, queue, download, lanes };
 }
 
 it("makes a direct PDF and a protected batch, preserving input order and orientation", async () => {
@@ -187,12 +191,55 @@ it("compresses streams, preserves text and suppresses a larger or identical file
   expect(f.replies.at(-1)).toContain("tidak menjadi lebih kecil");
 });
 
-it("recompresses a photographic PDF and verifies it can be reopened", async () => {
+it.each(["noise.pdf", "wrapped.pdf"])("recompresses a photographic PDF %s and verifies it can be reopened", async name => {
   const f = fixture();
-  await f.run(f.compress, "", "noise.pdf");
+  await f.run(f.compress, "", name);
   expect(f.sent.mock.calls[0]?.[0]).toMatchObject({ caption: expect.stringContaining("Foto dikompresi ulang") });
-  expect(statSync(f.output).size).toBeLessThan(statSync(path("noise.pdf")).size);
+  expect(statSync(f.output).size).toBeLessThan(statSync(path(name)).size);
   expect(await processPdf("inspect", [f.output])).toMatchObject({ pages: 1 });
+});
+
+it("declines explicit API requests without a key before fetching media", async () => {
+  const f = fixture();
+  await f.run(f.compress, "api", "first.pdf");
+  await f.run(f.pdf, "api", "portrait.png");
+  await f.run(f.merge, "selesai api");
+  expect(f.download).not.toHaveBeenCalled();
+  expect(f.replies.filter(x => x.includes("belum dikonfigurasi"))).toHaveLength(3);
+});
+
+it("requires explicit API selection per operation and suppresses equal size results", async () => {
+  const api = vi.fn<PdfApi>(async (_, files, out) => {
+    copyFileSync(path("first.pdf"), out);
+    return files.length;
+  });
+  const f = fixture(root, api);
+  await f.run(f.compress, "", "first.pdf");
+  await f.run(f.pdf, "", "portrait.png");
+  await f.run(f.pdf, "tambah", "landscape.jpg");
+  expect(api).not.toHaveBeenCalled();
+  await f.run(f.pdf, "selesai api");
+  await f.run(f.pdf, "API", "portrait.png");
+  await f.run(f.compress, "api", "first.pdf");
+  expect(f.replies.at(-1)).toContain("tidak menjadi lebih kecil");
+  await f.run(f.compress, "api", "noise.pdf");
+  expect(api.mock.calls.map(([tool]) => tool)).toEqual(["imagepdf", "imagepdf", "compress", "compress"]);
+  expect(f.sent).toHaveBeenCalledTimes(5);
+  expect(f.sent.mock.calls.at(-1)?.[0]).toMatchObject({ caption: expect.stringContaining("iLoveAPI") });
+  expect(f.lanes).toEqual(["heavy", "heavy", "heavy", "analysis", "analysis", "analysis", "analysis"]);
+});
+
+it("keeps merge inputs after an API failure for local completion without another upload", async () => {
+  const api = vi.fn<PdfApi>().mockRejectedValue(new LocalMediaError("Kredit habis"));
+  const f = fixture(root, api);
+  await f.run(f.merge, "", "first.pdf");
+  await f.run(f.merge, "", "second.pdf");
+  await f.run(f.merge, "selesai api");
+  expect(f.replies.at(-1)).toContain("Kredit habis");
+  expect(api.mock.calls[0]?.slice(0, 2)).toEqual(["merge", [path("received-1"), path("received-2")]]);
+  await f.run(f.merge, "selesai");
+  expect(api).toHaveBeenCalledOnce();
+  expect(inspect(f.output)).toHaveLength(2);
 });
 
 it("protects all ten inputs during health clean all and refuses an eleventh before download", async () => {

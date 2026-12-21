@@ -56,7 +56,19 @@ Simulasi dua grup Bot 2 menggunakan sesi terverifikasi, SQLite di memori dan res
 - `.mediafire` mengambil satu dokumen publik langsung. File TXT uji 12 byte terunduh dalam 2,27 detik.
 - `.terabox` memeriksa metadata satu berkas publik. Sampel tidak memberikan tautan langsung. `.terabox api` mengizinkan cadangan JereXD setelah verifikasi metadata. Hasil uji 4.640.645 byte dalam 12,62 detik, cocok dengan ukuran sumber. Perubahan domain pihak ketiga dapat menghentikan jalur ini.
 - Uji memakai profil dan sesi Bot 2, dua grup simulasi, SQLite sementara dan pengiriman tiruan. Semua unduhan publik di atas diuji dari PC, tanpa cookie. Pemilihan stiker dibatasi per pengguna, chat dan command selama lima menit. File sementara dilindungi, antrean memakai pembatas bersama, dan statistik hanya bertambah setelah konfirmasi lengkap.
-- iLoveAPI ditinjau sebagai opsi pemrosesan PDF eksternal. PDF lokal tetap dipakai agar dokumen tidak dikirim ke layanan lain.
+
+### Cadangan PDF iLoveAPI
+
+- Pertahankan pemrosesan lokal sebagai bawaan. Aktifkan unggahan hanya lewat `.compresspdf api`, `.pdf api`, `.pdf selesai api` dan `.mergepdf selesai api`. Gunakan Public Key dari `.env`. Validasi semua masukan sebelum unggah dan jumlah halaman hasil sebelum kirim. Pertahankan draf jika gagal, tanpa mengulang permintaan berbayar otomatis.
+- Pengujian memakai profil Bot 2, SQLite di memori, responder WhatsApp simulasi, dokumen sintetis dan iLoveAPI asli. Empat kompresi, satu konversi foto dan satu penggabungan menghabiskan perkiraan 55 kredit. Hasil konversi 1 halaman dan penggabungan 6 halaman. Jumlah halaman serta teks yang diekstrak dari sampel kompresi tetap sama setelah normalisasi spasi.
+- Perbaiki kompresi lokal JPEG berlapis ASCII85 atau Flate. Hasil pindai lokal mempertahankan 1488×2105 piksel, sedangkan iLoveAPI menurunkannya menjadi 1240×1754. Pilih lokal untuk kecepatan dan privasi, gunakan API bila ukuran hasil pindai lebih penting.
+
+| Sampel sintetis | Awal (byte) | Lokal (byte / ms) | iLoveAPI (byte / ms) |
+|---|---:|---:|---:|
+| Teks 5 halaman | 31.441 | 5.469 / 139 | 6.259 / 7.967 |
+| Pindai | 1.727.128 | 478.423 / 241 | 181.470 / 10.707 |
+| Campuran | 2.160.976 | 479.647 / 245 | 182.967 / 5.290 |
+| Warna | 1.420.007 | 593.686 / 195 | 388.701 / 5.901 |
 
 ### Kriteria lulus setiap tahap
 

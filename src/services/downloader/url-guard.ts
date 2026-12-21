@@ -253,6 +253,7 @@ export async function readProviderJson(response: Response, maxBytes = 2 * 1024 *
 }
 
 type DownloadRequest = {
+  readonly maxRedirects?: number;
   readonly allowedRedirectDomains?: readonly string[];
   readonly allowPlainText?: boolean;
   readonly url: string;
@@ -282,6 +283,7 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
   const { response } = await safeFetchFollowingRedirects(params.url, {
     headers: params.headers ?? DEFAULT_HTTP_HEADERS,
     allowedRedirectDomains: params.allowedRedirectDomains,
+    maxRedirects: params.maxRedirects,
     timeoutMs: params.timeoutMs ?? 45_000,
     signal: params.signal,
   });
@@ -313,7 +315,7 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
 
   const reader = response.body.getReader();
   let written = 0;
-  const output = fs.createWriteStream(params.destPath);
+  const output = fs.createWriteStream(params.destPath, { mode: 0o600 });
 
   try {
     await pipeline(async function* () {

@@ -123,10 +123,17 @@ def optimize_photos(doc):
     for obj in doc.objects:
         if not isinstance(obj, pdf.Stream) or obj.get("/Subtype") != pdf.Name.Image:
             continue
+        # ReportLab and other writers can wrap JPEG streams in ASCII85 or Flate.
+        filters = obj.get("/Filter")
+        chain = list(filters) if isinstance(filters, pdf.Array) else [filters]
+        supported = (pdf.Name.FlateDecode, pdf.Name.DCTDecode, None)
+        if not ((len(chain) == 1 and chain[0] in supported)
+                or (len(chain) == 2 and chain[0] in (pdf.Name.ASCII85Decode, pdf.Name.FlateDecode)
+                    and chain[1] == pdf.Name.DCTDecode)):
+            continue
         # Only recompress plain, opaque 8-bit photos. Keep masks, line art and color profiles.
         if (obj.get("/ColorSpace") not in (pdf.Name.DeviceRGB, pdf.Name.DeviceGray)
                 or obj.get("/BitsPerComponent") != 8 or int(obj.get("/Length", 0)) < 65536
-                or obj.get("/Filter") not in (pdf.Name.DCTDecode, pdf.Name.FlateDecode, None)
                 or any(k in obj for k in ("/SMask", "/Mask", "/ImageMask", "/Decode"))):
             continue
         try:

@@ -1,3 +1,4 @@
+import { createPdfApi } from "./services/media/ilovepdf.js";
 import { createMediaFireCommand } from "./commands/downloader/mediafire.js";
 import { createTeraBoxCommand } from "./commands/downloader/terabox.js";
 import { createTtStickerCommand } from "./commands/downloader/ttsticker.js";
@@ -313,10 +314,11 @@ async function main(): Promise<void> {
   registry.register(createBratVidCommand(stickerService, defaultPrefix));
   registry.register(createQrCommand(stickerService, defaultPrefix));
   registry.register(createScanQrCommand(stickerService, defaultPrefix));
-  const pdfBatches = new PdfBatches(stickerService, defaultPrefix);
+  const pdfApi = createPdfApi(env.ilovePdfPublicKey);
+  const pdfBatches = new PdfBatches(stickerService, defaultPrefix, pdfApi);
   registry.register(createPdfCommand(pdfBatches));
   registry.register(createMergePdfCommand(pdfBatches));
-  registry.register(createCompressPdfCommand(stickerService, defaultPrefix));
+  registry.register(createCompressPdfCommand(stickerService, defaultPrefix, pdfApi));
   registry.register(createMediaInfoCommand(stickerService, defaultPrefix));
   registry.register(createToImgCommand(stickerService, defaultPrefix));
   registry.register(createToMp3Command(stickerService, defaultPrefix));

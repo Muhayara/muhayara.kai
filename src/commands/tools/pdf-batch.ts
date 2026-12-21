@@ -1,3 +1,4 @@
+import type { PdfApi } from "../../services/media/ilovepdf.js";
 import { z } from "zod";
 import { draftKey } from "../../core/draft-key.js";
 import type { BotContext, DownloadedInboundMedia, InboundMediaDescriptor, OutboundMediaPayload } from "../../core/types.js";
@@ -19,6 +20,7 @@ function summary(batch: Batch, cmd: string) {
   return [
     `Draf ${cmd} • ${batch.items.length}/10 berkas • ${formatBytesCompact(size)}/30 MB`,
     ...lines, `Balas media dengan ${cmd} tambah. Gunakan ${cmd} selesai atau ${cmd} batal.`,
+    "Opsi selesai api mengunggah semua berkas ke iLoveAPI dan memakai kredit.",
     batch.busy ? "Sedang diproses." : "Draf kedaluwarsa setelah 5 menit tanpa aktivitas.",
   ].join("\n");
 }
@@ -29,12 +31,13 @@ function label(media: InboundMediaDescriptor, mode: Mode, n: number) {
     || (mode === "pdf" ? "Foto " : "PDF ") + n;
 }
 
-async function makeDocument(mode: Mode, files: string[], filePath: string): Promise<OutboundMediaPayload> {
-  const { pages } = await processPdf(mode === "pdf" ? "create" : "merge", files, filePath);
+async function makeDocument(mode: Mode, files: string[], filePath: string, api?: PdfApi): Promise<OutboundMediaPayload> {
+  const pages = api ? await api(mode === "pdf" ? "imagepdf" : "merge", files, filePath)
+    : (await processPdf(mode === "pdf" ? "create" : "merge", files, filePath)).pages;
   return {
     kind: "document", filePath, mimetype: "application/pdf",
     fileName: mode === "pdf" ? "foto.pdf" : "gabungan.pdf",
-    caption: `${files.length} berkas • ${pages} halaman`,
+    caption: `${api ? "iLoveAPI • " : ""}${files.length} berkas • ${pages} halaman`,
   };
 }
 
@@ -42,7 +45,7 @@ export class PdfBatches {
   private readonly drafts = new Map<string, Batch>();
   private storedBytes = 0;
 
-  constructor(private readonly service: LocalMedia, private readonly prefix = ".") {}
+  constructor(private readonly service: LocalMedia, private readonly prefix = ".", private readonly api?: PdfApi) {}
 
   private discard(key: string, batch: Batch) {
     clearTimeout(batch.timer);
@@ -86,12 +89,19 @@ export class PdfBatches {
     const photo = mode === "pdf";
     const valid = input && (photo ? mediaKind(input) === "image" : isPdf(input));
     const hint = `Balas ${photo ? "foto" : "dokumen PDF"} dengan ${cmd} atau gunakan ${cmd} mulai untuk beberapa berkas.\n` +
-      `Pilihan: ${cmd} mulai | tambah | status | selesai | batal`;
-    const arg = raw.trim().toLowerCase();
+      `Pilihan: ${cmd} mulai | tambah | status | selesai [api] | batal. Opsi api mengunggah file ke iLoveAPI.`;
+    const text = raw.trim().toLowerCase().replace(/\s+/g, " ");
+    const remote = text === "selesai api" || (photo && text === "api");
+    const arg = remote ? (text === "api" ? "" : "selesai") : text;
+    if (remote && !this.api) {
+      await ctx.reply("iLoveAPI belum dikonfigurasi. Gunakan perintah tanpa api.");
+      return;
+    }
+    const api = remote ? this.api : undefined;
     if (photo && !arg && input && valid) {
-      await runLocalJob(ctx, this.service, "heavy", async output => {
+      await runLocalJob(ctx, this.service, api ? "analysis" : "heavy", async output => {
         const { file } = await downloadPdfInput(ctx, input);
-        try { return await makeDocument(mode, [file.filePath], output("pdf")); }
+        try { return await makeDocument(mode, [file.filePath], output("pdf"), api); }
         finally { file.cleanup(); }
       });
       return;
@@ -124,8 +134,8 @@ export class PdfBatches {
       current.busy = true;
       clearTimeout(current.timer);
       try {
-        const sent = await runLocalJob(ctx, this.service, "heavy", output =>
-          makeDocument(mode, current.items.map(x => x.file.filePath), output("pdf")));
+        const sent = await runLocalJob(ctx, this.service, api ? "analysis" : "heavy", output =>
+          makeDocument(mode, current.items.map(x => x.file.filePath), output("pdf"), api));
         if (sent) this.discard(key, current);
       } finally {
         current.busy = false;

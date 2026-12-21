@@ -1,5 +1,6 @@
 """Synthetic local files for the command tests. No third-party documents."""
 from pathlib import Path
+import base64
 import sys
 import pikepdf as p
 from PIL import Image
@@ -29,6 +30,12 @@ for case in ("first", "second", "signed", "form", "active", "locked", "many", "w
 Image.new("RGBA", (123, 300), (255, 0, 0, 120)).save(root / "portrait.png")
 Image.new("RGB", (320, 150), "green").save(root / "landscape.jpg")
 Image.merge("RGB", tuple(Image.effect_noise((800, 600), 80) for _ in range(3))).save(root / "noise.pdf", quality=99)
+with p.open(root / "noise.pdf") as doc:
+    for obj in doc.objects:
+        if isinstance(obj, p.Stream) and obj.get("/Subtype") == p.Name.Image:
+            obj.write(base64.a85encode(obj.read_raw_bytes()) + b"~>",
+                      filter=p.Array([p.Name.ASCII85Decode, p.Name.DCTDecode]))
+    doc.save(root / "wrapped.pdf")
 (root / "fake.pdf").write_text("<!doctype html>")
 (root / "broken.pdf").write_bytes((root / "first.pdf").read_bytes()[:100])
 

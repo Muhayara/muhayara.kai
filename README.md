@@ -60,7 +60,7 @@ Kelima command mengikuti whitelist, memakai antrean media bersama dan tidak meng
 
 Batas file masuk 35 MB, termasuk foto dan video yang dikirim sebagai dokumen. Foto JPG, PNG, atau WebP statis hingga 24 megapiksel. Kompresi foto menghasilkan JPEG atau PNG sebagai dokumen jika ada kanal transparansi. Video maksimal 10 menit dan 4K, dengan batas waktu proses FFmpeg 3 menit. Hasil berupa MP4 H.264 CRF 28 preset medium, yuv420p, faststart dan AAC 128 kbps bila ada audio.
 
-### Pengolahan PDF lokal
+### Pengolahan PDF lokal dan iLoveAPI
 
 | Command | Cara pakai |
 |---|---|
@@ -70,7 +70,18 @@ Batas file masuk 35 MB, termasuk foto dan video yang dikirim sebagai dokumen. Fo
 
 Untuk beberapa foto, ketik `.pdf mulai`, lalu balas tiap foto dengan `.pdf tambah`. Cek urutan dengan `.pdf status`, lalu kirim `.pdf selesai` atau `.pdf batal`. Alur yang sama berlaku untuk `.mergepdf mulai`, `.mergepdf tambah`, `.mergepdf status`, `.mergepdf selesai` dan `.mergepdf batal`. Tunggu konfirmasi tiap penambahan. Draf terpisah per pengguna, chat dan command, tersimpan selama 5 menit tanpa perubahan, serta hilang saat restart. Jika pengiriman belum terkonfirmasi, cek chat sebelum mengulangi `selesai`. Gunakan `.batal <id>` untuk pekerjaan yang masih mengantre.
 
-Batas per proses 10 berkas, 30 MB total, 100 halaman dan 100 megapiksel (maksimal 24 megapiksel per gambar). PDF terenkripsi, bertanda tangan digital, formulir, lampiran dan aksi aktif yang terdeteksi ditolak. Pemrosesan berjalan di antrean berat lokal, tanpa mengunggah file ke layanan PDF eksternal.
+Batas per proses 10 berkas, 30 MB total, 100 halaman dan 100 megapiksel (maksimal 24 megapiksel per gambar). PDF terenkripsi, bertanda tangan digital, formulir, lampiran dan aksi aktif yang terdeteksi ditolak. Secara bawaan semua berkas diproses lokal. Jika pemrosesan gagal, bot tidak mengunggah berkas secara otomatis.
+
+**Cadangan iLoveAPI** — Isi `ILOVEPDF_PUBLIC_KEY` di `.env` dengan Public Key dari [proyek iLoveAPI](https://www.iloveapi.com/user/projects), lalu mulai ulang bot. Dependensi Python PDF tetap diperlukan untuk memeriksa masukan dan hasil.
+
+| Perintah | Berkas yang diunggah ke iLoveAPI |
+|---|---|
+| `.compresspdf api` | Satu PDF, kompresi tingkat `recommended`. Cocok untuk hasil pindai jika ukuran lebih penting daripada resolusi. |
+| `.pdf api` | Satu foto yang dibalas, dalam format JPEG tanpa EXIF. |
+| `.pdf selesai api` | Semua foto dalam draf. Orientasi A4 mengikuti foto pertama. Gunakan opsi lokal untuk orientasi berbeda tiap halaman. |
+| `.mergepdf selesai api` | Semua PDF dalam draf sesuai urutan penambahan. |
+
+Opsi `api` memakai [kredit proyek](https://www.iloveapi.com/pricing) meskipun hasil kompresi tidak lebih kecil. Gunakan hanya untuk berkas yang diizinkan diunggah. Bot meminta penghapusan tugas di server setelah proses selesai atau gagal. Jika API gagal, ketik `.pdf selesai` atau `.mergepdf selesai` sebelum draf kedaluwarsa untuk melanjutkan secara lokal.
 
 ### Transkripsi, ringkasan YouTube dan prompt gambar
 

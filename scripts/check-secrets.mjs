@@ -9,7 +9,7 @@ process.chdir(git("rev-parse", "--show-toplevel").toString().trim());
 const env = fs.existsSync(".env") ? parse(fs.readFileSync(".env")) : {};
 const secrets = new Set();
 for (const [key, value] of Object.entries(env)) {
-  if (!/OWNER_NUMBERS|PAIRING_NUMBER|_JID$|API_KEYS?$|SECRET|TOKEN|PASSWORD|^jere_xd\d+$/i.test(key)) continue;
+  if (!/ILOVEPDF_PUBLIC_KEY|OWNER_NUMBERS|PAIRING_NUMBER|_JID$|API_KEYS?$|SECRET|TOKEN|PASSWORD|^jere_xd\d+$/i.test(key)) continue;
   for (const part of value.split(/[,;\s]+/)) {
     if (part.length >= 8 && !/^your_.*_here$/i.test(part)) secrets.add(part);
   }
