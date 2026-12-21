@@ -309,7 +309,7 @@ async function main(): Promise<void> {
   registry.register(createTtpCommand(stickerService, defaultPrefix));
   registry.register(createQcCommand(stickerService, defaultPrefix));
   registry.register(createQcTimpaCommand(stickerService, defaultPrefix));
-  registry.register(createCompressCommand(stickerService, defaultPrefix));
+  registry.register(createCompressCommand(stickerService, defaultPrefix, env.cloudConvertApiKey));
   registry.register(createBratCommand(stickerService, defaultPrefix));
   registry.register(createBratVidCommand(stickerService, defaultPrefix));
   registry.register(createQrCommand(stickerService, defaultPrefix));

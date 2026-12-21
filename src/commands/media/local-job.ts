@@ -36,7 +36,7 @@ export async function withInput<T>(ctx: BotContext, media: InboundMediaDescripto
 
 // Callers with a draft can discard it only after a successful submission.
 export async function runLocalJob(
-  ctx: BotContext, service: LocalMedia, lane: "light" | "heavy" | "analysis",
+  ctx: BotContext, service: LocalMedia, lane: Parameters<LocalMedia["queueLocalMedia"]>[0],
   process: (output: (ext: string) => string) => Promise<OutboundMediaPayload | string>,
 ): Promise<boolean> {
   const files: string[] = [];

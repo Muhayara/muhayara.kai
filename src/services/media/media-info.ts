@@ -17,7 +17,7 @@ const stream = z.object({
   tags: z.object({ rotate: numeric }).optional(),
 });
 const metadata = z.object({
-  format: z.object({ duration: numeric, size: numeric, bit_rate: numeric }),
+  format: z.object({ format_name: z.string().optional(), duration: numeric, size: numeric, bit_rate: numeric }),
   streams: z.array(stream),
 });
 
@@ -98,7 +98,7 @@ export async function readMediaInfo(filePath: string) {
     "-v", "error", "-protocol_whitelist", "file",
     "-format_whitelist", mediaFormats,
     "-show_entries", [
-      "format=duration,size,bit_rate",
+      "format=format_name,duration,size,bit_rate",
       "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,display_aspect_ratio,bit_rate,duration,channels,sample_rate",
       "stream_disposition=attached_pic,default", "stream_side_data=rotation", "stream_tags=rotate",
     ].join(":"), "-of", "json", "-i", filePath,

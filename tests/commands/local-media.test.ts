@@ -8,6 +8,7 @@ import sharp from "sharp";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createBratCommand } from "../../src/commands/media/brat.js";
 import { createBratVidCommand } from "../../src/commands/media/bratvid.js";
+import * as cloud from "../../src/services/media/cloudconvert.js";
 import { createCompressCommand } from "../../src/commands/media/compress.js";
 import type { LocalMedia } from "../../src/commands/media/local-job.js";
 import { createQrCommand } from "../../src/commands/tools/qr.js";
@@ -22,7 +23,7 @@ import { readMediaInfo } from "../../src/services/media/media-info.js";
 
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "local-media-")); });
-afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
 
 function fixture(kind = "image", mimetype = "image/png") {
   const queue = new MediaJobQueue(1, 1);
@@ -121,11 +122,29 @@ it("animates one word and rejects overlong or invisible Brat input", async () =>
   expect(f.reply).toHaveBeenCalledTimes(3);
 });
 
+it("requires an API key and a successful notice before uploading", async () => {
+  const f = fixture();
+  const convert = vi.spyOn(cloud, "cloudConvert").mockResolvedValue(true);
+  await createCompressCommand(f.service).run(f.ctx, [], "");
+  expect(f.downloadMedia).not.toHaveBeenCalled();
+  expect(f.reply).toHaveBeenCalledWith(expect.stringContaining("CLOUDCONVERT_API_KEY"));
+  f.reply.mockRejectedValueOnce(new Error("connection lost"));
+  await createCompressCommand(f.service, ".", "test").run(f.ctx, [], "");
+  expect(convert).not.toHaveBeenCalled();
+  expect(f.cleanup).toHaveBeenCalledOnce();
+});
+
 it.each([true, false])("compresses a photo, preserving transparency=%s", async alpha => {
   const f = fixture();
   await sharp({ create: { width: 120, height: 160, channels: alpha ? 4 : 3, background: { r: 75, g: 45, b: 18, alpha: 0.5 } } })
     .png({ compressionLevel: 0 }).toFile(f.input);
-  await createCompressCommand(f.service).run(f.ctx, [], "");
+  const convert = vi.spyOn(cloud, "cloudConvert").mockImplementation(async (_, input, output, options) => {
+    expect(options).toMatchObject({ engine: "imagemagick", input_format: "png", output_format: alpha ? "png" : "jpg", strip: true });
+    await sharp(input).toFormat(alpha ? "png" : "jpeg").toFile(output);
+    return true;
+  });
+  await createCompressCommand(f.service, ".", "fake-test").run(f.ctx, [], "");
+  expect(convert).toHaveBeenCalledOnce();
   expect(f.sendMedia).toHaveBeenCalledWith(expect.objectContaining({
     kind: alpha ? "document" : "image", caption: expect.stringContaining("hemat"),
   }), { requireAck: true });
@@ -143,8 +162,15 @@ it.each([[30, false, 30], [30, true, 24], [15, true, 15]] as const)(
     execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i",
       "testsrc2=size=270x480:duration=1:rate=" + fps, ...(audio ? ["-f", "lavfi", "-i", "sine=duration=1"] : []),
       "-c:v", "libx264", "-threads", "2", "-crf", "10", "-c:a", "aac", "-f", "mp4", f.input]);
+    vi.spyOn(cloud, "cloudConvert").mockImplementation(async (_, input, output, options) => {
+      expect(options).toMatchObject({ engine: "ffmpeg", input_format: "mp4", output_format: "mp4", crf: 28 });
+      expect("fps" in options ? options.fps : undefined).toBe(cap && fps > 24 ? 24 : undefined);
+      execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-i", input, "-c:v", "libx264", "-crf", "28",
+        "-threads", "2", "-r", String(expected), "-c:a", "aac", output]);
+      return true;
+    });
     const flags = cap ? ["24fps", "doc"] : [];
-    await createCompressCommand(f.service).run(f.ctx, flags, flags.join(" "));
+    await createCompressCommand(f.service, ".", "fake-test").run(f.ctx, flags, flags.join(" "));
     expect(f.sendMedia).toHaveBeenCalledWith(expect.objectContaining({ kind: cap ? "document" : "video" }), { requireAck: true });
     expect(f.bytes().length).toBeLessThan(readFileSync(f.input).length);
     const out = join(root, "check.mp4");
@@ -152,13 +178,31 @@ it.each([[30, false, 30], [30, true, 24], [15, true, 15]] as const)(
     const info = await readMediaInfo(out);
     expect(info.streams[0]).toMatchObject({ width: 270, height: 480, codec_name: "h264", avg_frame_rate: expected + "/1" });
     expect(info.streams.some(s => s.codec_name === "aac")).toBe(audio);
-    expect(info.format.duration).toBeCloseTo(1, 1);
+    // The Live provider added two frames converting 30 to 24 FPS, without extending AAC.
+    const tolerance = cap && fps > expected ? 2 / expected + 0.001 : 0.05;
+    expect(Math.abs(info.format.duration - 1)).toBeLessThanOrEqual(tolerance);
+    if (audio) expect(info.streams.find(s => s.codec_type === "audio")?.duration).toBeCloseTo(1, 1);
     expect(f.cleanup).toHaveBeenCalledOnce();
   });
 
+it("does not forward a smaller photo if transparency disappeared", async () => {
+  const f = fixture();
+  await sharp({ create: { width: 96, height: 96, channels: 4, background: "#ffffff80" } })
+    .png({ compressionLevel: 0 }).toFile(f.input);
+  vi.spyOn(cloud, "cloudConvert").mockImplementation(async (_, input, output) => {
+    await sharp(input).removeAlpha().png().toFile(output);
+    return true;
+  });
+  await createCompressCommand(f.service, ".", "fake-test").run(f.ctx, ["doc"], "doc");
+  expect(f.sendMedia).not.toHaveBeenCalled();
+  expect(f.reply).toHaveBeenLastCalledWith(expect.stringContaining("format berubah"));
+  expect(readdirSync(root)).toEqual(["received"]);
+});
+
 it("skips larger output and rejects bad flags, oversized input and unsupported documents", async () => {
   const f = fixture();
-  const cmd = createCompressCommand(f.service);
+  const cmd = createCompressCommand(f.service, ".", "fake-test");
+  vi.spyOn(cloud, "cloudConvert").mockResolvedValue(false);
   await sharp({ create: { width: 1, height: 1, channels: 3, background: "white" } }).png().toFile(f.input);
   await cmd.run(f.ctx, [], "");
   expect(f.reply).toHaveBeenCalledWith(expect.stringContaining("tidak lebih kecil"), { linkPreview: false });
@@ -210,7 +254,7 @@ it("cancels or refuses waiting jobs without starting a media download", async ()
 it("ignores a forged video playlist and cleans up after an expired download", async () => {
   const f = fixture("video", "video/mp4");
   writeFileSync(f.input, "#EXTM3U\n#EXTINF:6,\nhttps://example.invalid/not-media\n");
-  const cmd = createCompressCommand(f.service);
+  const cmd = createCompressCommand(f.service, ".", "fake-test");
   await cmd.run(f.ctx, [], "");
   expect(f.cleanup).toHaveBeenCalledOnce();
   expect(f.reply).toHaveBeenCalledWith(expect.stringContaining("Gagal memproses"));

@@ -45,20 +45,26 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
     - `./scripts/heartbeat.sh` — ping ke healthchecks.io tiap 5 menit (`HEALTHCHECK_PING_URL`), dengan status koneksi WhatsApp dari `wa-health.json` di direktori `DB_PATH`. Gunakan `WA_HEALTH_FILE` di konfigurasi cron jika service memakai jalur database khusus yang tidak ada di `.env`.
     - `deploy/journald/wa-bot-journal.conf` — batas log `journald` 200 MB agar disk tidak penuh.
 
-### Kompresi, stiker Brat, dan QR lokal
+### Kompresi CloudConvert, stiker Brat dan QR
 
-Kelima command mengikuti whitelist, memakai antrean media bersama dan tidak mengirim isi file ke JereXD. Gunakan `.antrean` untuk melihat pekerjaan sendiri dan `.batal` untuk membatalkan yang masih menunggu.
+Kelima command mengikuti whitelist. Stiker Brat dan QR diproses lokal. Semua varian `.compress` mengunggah file ke CloudConvert dan memakai kredit akun. Gunakan `.antrean` untuk melihat pekerjaan sendiri dan `.batal` untuk membatalkan yang masih menunggu.
 
 | Perintah | Cara pakai |
 |---|---|
-| `.compress` | Balas foto atau video, atau tulis sebagai caption. Bot menampilkan ukuran sebelum dan sesudah kompresi. Jika hasil tidak lebih kecil, bot hanya memberi tahu. |
+| `.compress` | Balas foto atau video, atau tulis sebagai caption. Bot memberi tahu saat mulai, lalu menampilkan ukuran sebelum dan sesudah kompresi. Jika hasil tidak lebih kecil, bot hanya memberi tahu. |
 | `.compress 24fps doc` | Opsi `24fps` membatasi FPS video yang lebih tinggi. Tanpa opsi ini, FPS sumber dipertahankan. Opsi `doc` bisa dipakai sendiri untuk menghindari kompresi ulang WhatsApp. |
 | `.brat halo bro` | Stiker 512×512 dengan teks hitam di atas latar putih. Maksimal 200 karakter. Bisa juga membalas pesan teks. |
 | `.bratvid halo bro` | Stiker dengan latar yang sama. Teks muncul kata demi kata, maksimal 24 kata dan 200 karakter. Bisa juga membalas pesan teks. |
 | `.qr halo bro` | Buat QR PNG dari teks atau pesan yang dibalas, maksimal 1.600 byte UTF-8. |
 | `.scanqr` | Balas foto QR atau kirim foto dengan caption. Hasil dibalas sebagai teks di chat yang sama. Bot tidak membuka tautan, meminta pratinjau, atau menjalankan isi QR. Hindari memindai QR rahasia di grup. |
 
-Batas file masuk 35 MB, termasuk foto dan video yang dikirim sebagai dokumen. Foto JPG, PNG, atau WebP statis hingga 24 megapiksel. Kompresi foto menghasilkan JPEG atau PNG sebagai dokumen jika ada kanal transparansi. Video maksimal 10 menit dan 4K, dengan batas waktu proses FFmpeg 3 menit. Hasil berupa MP4 H.264 CRF 28 preset medium, yuv420p, faststart dan AAC 128 kbps bila ada audio.
+**Pengaturan CloudConvert untuk `.compress`**
+
+1. Di [API Keys](https://cloudconvert.com/dashboard/api/v2/keys), pilih **Live** dan **Create API Key**. Beri nama sesuai bot. Centang hanya `task.read` dan `task.write` sesuai [izin Jobs API](https://cloudconvert.com/docs/api-reference/jobs).
+2. Simpan token di `CLOUDCONVERT_API_KEY=` pada `.env` masing-masing host dan mulai ulang bot. Jangan salin token ke Git, log atau chat. Jika kunci kosong, kredit habis atau layanan gagal, bot tidak menjalankan kompresi lokal.
+3. Balas media dengan `.compress` hanya jika diizinkan mengirim file asli beserta metadata ke pihak ketiga. Nama file unggahan disamarkan. Bot meminta penghapusan job setelah selesai atau gagal. Proses yang tidak menghemat ukuran tetap dapat memakai kredit. Pengguna whitelist berbagi kuota proyek.
+
+Batas masuk 35 MB termasuk dokumen media. Foto JPG, PNG atau WebP statis hingga 24 megapiksel dikonversi ke JPEG, atau PNG sebagai dokumen untuk foto transparan. Video maksimal 10 menit dan 4K dikonversi ke MP4 H.264 CRF 28 preset medium dengan AAC 128 kbps bila ada audio. Sharp dan ffprobe tetap dibutuhkan untuk pemeriksaan lokal. Antrean CloudConvert terpisah menampung satu proses aktif dan maksimal lima pekerjaan menunggu. Waktu layanan dibatasi 330 detik. Pengiriman hasil ke WhatsApp menunggu konfirmasi. Perintah `.compresspdf` tetap memiliki pilihan lokal dan iLoveAPI.
 
 ### Pengolahan PDF lokal dan iLoveAPI
 

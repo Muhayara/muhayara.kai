@@ -4,6 +4,52 @@
 
 ---
 
+## CloudConvert untuk semua varian `.compress` · bagian dari prioritas 19 dan 25
+
+- Atas permintaan pemilik, pindahkan kompresi foto, video, `doc` dan `24fps` ke CloudConvert. Jangan lakukan kompresi lokal saat gagal. Pertahankan validasi metadata, batas 35 MB, perlindungan berkas aktif dan konfirmasi WhatsApp. `.compresspdf` tetap terpisah.
+- Satu antrean CloudConvert dengan lima tempat menunggu, giliran per chat, `.antrean` dan `.batal`. Beri pemberitahuan saat proses dimulai. Batasi tujuan unggah dan unduh ke domain CloudConvert dan bucket regional miliknya. Jangan teruskan token API ke penyimpanan atau ulangi job berbayar otomatis.
+- Perbandingan satu kali per input di PC dengan dua CPU logis, profil Bot 2, router asli, SQLite memori, unduh dan kirim WhatsApp simulasi. CloudConvert Live mengonfirmasi satu kredit per konversi dan HTTP 204 untuk penghapusan kedua job. Puncak RSS diambil tiap sekitar 8 ms dari proses Node dan turunannya. Ini bukan pengukuran VPS atau waktu ke HP.
+
+| Input sintetis | RSS lokal → API | Hasil siap lokal → API | Ukuran hasil lokal → API |
+|---|---:|---:|---:|
+| Foto 3000×2000, 5.590.533 byte | 160 → 133 MiB | 1,39 → 15,57 dtk | 1.973.146 → 2.598.993 byte |
+| Video 1080p 30 FPS + AAC, 3 detik, 6.198.922 byte, `24fps doc` | 653 → 189 MiB | 1,78 → 14,80 dtk | 978.315 → 1.060.825 byte |
+
+Pemberitahuan awal API pada simulasi tiba dalam 2–4 ms. Sebelumnya respons pertama langsung berupa hasil akhir. Upload foto dan video masing-masing 10,43 dan 8,68 detik. Hasil video API terverifikasi H.264 1920×1080, 24 FPS, yuv420p dan AAC. Setelah tes Live, pemberitahuan dimulai bersamaan dengan unduhan WhatsApp dan antrean dipisahkan dari analisis. Validasi lanjutan memakai simulasi tanpa pengulangan job Live. Prioritas 19 untuk pekerjaan berat lain dan evaluasi API transkripsi masih terbuka.
+
+## Audit setelah tahap 1–4 dan iLoveAPI · rencana 19–26
+
+Audit PC pada `9229290`, VPS dibaca pada `4dd7f9e` (selisih tujuh commit). Belum ada perubahan runtime atau deployment. Tes sintetis di PC memakai SQLite memori, respons AI dan socket WhatsApp tiruan. Tidak ada unggahan atau panggilan API berbayar.
+
+### Kondisi dan risiko sebelum deploy
+
+- Snapshot VPS saat beban rendah, 2 vCPU, RAM 887 MiB, tersedia 510 MiB, swap terpakai 582 MiB. Selama dua interval satu detik tidak ada lalu lintas swap. Layanan bot memakai 102 MiB, puncak tercatat 122 MiB, batas 768 MiB. Tidak ada kejadian OOM atau restart yang tercatat untuk layanan saat pemeriksaan. Data ini belum mengukur beban fitur baru.
+- Di direktori layanan belum ada `.venv/bin/python` dan worker baru. `scripts/update-bot.sh` memasang dependensi Node dan melakukan build, tanpa persiapan Python atau model. `src/services/media/ilovepdf.ts` memanggil worker sebelum unggah dan sesudah unduh. Opsi API tetap membutuhkan validasi lokal. `src/index.ts` mencari model Whisper di direktori `models` di samping database.
+- Pengukuran PC Linux dibatasi dua CPU logis dengan RAM laptop. FFmpeg memproses video sintetis testsrc2 H.264 30 FPS selama 3 detik, tanpa audio, CRF 28. Tabel menunjukkan puncak RSS FFmpeg per proses dan waktu dinding dari satu percobaan. Profil uji memakai preset veryfast dengan `rc-lookahead=4:ref=1:bframes=2`. Kualitas visual belum dibandingkan. Jangan menyamakan angka PC dengan latensi VPS.
+
+| Resolusi | Saat ini (medium) | Profil hemat (eksperimen) |
+|---|---:|---:|
+| 720p | 307 MiB / 0,97 dtk | 169 MiB / 0,47 dtk |
+| 1080p | 550 MiB / 1,93 dtk | 272 MiB / 1,07 dtk |
+| 4K | 1.758 MiB / 7,67 dtk | 763 MiB / 3,37 dtk |
+
+Sampel terpisah pada jalur `.compress` hasil build memberi puncak 548 MiB untuk 1080p dan 1.755 MiB untuk 4K. Jeda event loop P95 di atas interval ukur 10 ms berubah dari 0,26 menjadi 1,71 ms saat memproses video 1080p enam detik. Angka ini tidak mencakup jaringan WhatsApp atau kondisi kekurangan RAM. Pada 4K, bahkan profil hemat ditambah memori dasar layanan bisa melewati batas 768 MiB.
+
+Foto JPEG sintetis 6/24 MP menghasilkan puncak RSS 138/289 MiB untuk proses Node kompresi terpisah dan 93/196 MiB untuk worker pembuat PDF. Pemeriksaan foto saja menggunakan 58/126 MiB. Whisper Tiny lokal pada nada sintetis 20 detik mencapai 167 MiB. Ini sampel proses, bukan kenaikan RAM di atas bot atau batas maksimum semua input.
+
+### Urutan kerja yang diusulkan
+
+19. **Batasi pekerjaan berat bersama sebelum deploy.** Antrean di `sticker-service.ts` dan `downloader-service.ts` berjalan independen. Satukan izin pemakaian CPU/RAM ketika FFmpeg, Whisper, Sharp gambar besar dan worker PDF aktif, termasuk normalisasi downloader dan validasi PDF API. Pertahankan giliran per chat, jalur teks, pembatalan dan batas antrean. Pindahkan foto besar dari jalur ringan. Uji dua grup dengan `.dl`, `.compress`, `.sac`, `.transcribe` dan `.ping` bersamaan. Ukur puncak seluruh proses serta P95. Jangan jalankan 4K lokal pada profil VPS kecil.
+20. **Pulihkan antrean pengiriman setelah putus koneksi.** Di `src/core/sender.ts`, `reply` dan `sendMedia` menunggu `sendMessage` tanpa batas waktu pengajuan. Timer ACK media baru berjalan setelah upload. Simulasi socket tertutup dan Promise menggantung menahan dua dari empat pengiriman lintas chat selama 11 detik hingga Promise dilepas manual. Tambahkan penanganan penutupan socket dan batas waktu sesuai jenis unggahan. Tes ACK terlambat, koneksi baru, pembersihan listener, dan pastikan pengiriman tak pasti tidak diulang otomatis atau dihitung sukses.
+21. **Periksa kesiapan fitur dan sediakan `.health resources` khusus Owner.** Periksa versi commit/build, encoder, Python, pikepdf, Pillow, pywhispercpp, model dan keberadaan kunci opsional tanpa mencetak nilainya. Tampilkan memori seluruh layanan, batas, swap, OOM, jeda event loop dan waktu antre. Tampilkan fitur yang belum siap sebelum mengunduh media. Uji dengan dependensi yang sengaja tidak tersedia di lingkungan sementara.
+22. **Perketat hasil downloader.** Di `media-normalizer.ts` JPEG sintetis yang dipotong menjadi 200 byte lolos pemeriksaan header walaupun gagal didekode. Validasi integritas dan dimensi dengan batas memori. Jika konversi video gagal atau hasilnya melebihi batas, kode dapat meneruskan video asli yang tidak kompatibel sebagai video inline. Periksa hasil dengan ffprobe, gunakan dokumen yang valid atau laporkan gagal. Uji gambar terpotong, codec tidak kompatibel, timeout dan kegagalan sebagian.
+23. **Amankan reset dan beban AI.** Simulasi `.ai reset` saat permintaan aktif menghapus sesi, lalu jawaban lama menulisnya kembali lewat `upsertAiSession`. Gunakan versi sesi per chat dan cegah permintaan lama memulihkan konteks. Batasi antrean per chat yang kini memakai `Infinity` dan jumlah permintaan global. Lakukan penerimaan sebelum mengunduh foto, hindari pembacaan sinkron hingga 12 MiB, dan uji dua chat terpisah.
+24. **Kurangi data pribadi pada log operasional.** `router.ts`, `sender.ts` dan `ai-service.ts` meneruskan beberapa JID ke logger. Uji penyamaran PN/LID, pesan galat dan URL sementara di Pino biasa serta pretty. Pertahankan fungsi audit Owner dan jangan ubah kunci identitas di database.
+25. **Uji pemrosesan eksternal secara eksplisit.** Pertahankan lokal untuk QR, stiker sederhana, foto ringan dan PDF biasa. Pertahankan iLoveAPI untuk scan bila ukuran penting. Bandingkan [CloudConvert](https://cloudconvert.com/mp4-to-mp4) untuk video besar dan [Groq](https://console.groq.com/docs/speech-to-text) untuk transkripsi opsional dengan input sintetis. Ukur unggah sampai hasil diterima, kualitas, kredit dan pemrosesan lokal yang tersisa. Tanpa persetujuan unggah, tawarkan pilihan atau tunda pekerjaan. Jangan memindahkan file privat otomatis.
+26. **Tambahkan `.health quota` khusus Owner.** Tampilkan konsumsi perkiraan per layanan terpisah dari saldo aktual, batas harian proyek, kesalahan 429 dan masa tunggu. Cegah permintaan berbayar ganda dengan reservasi yang aman saat beberapa chat aktif. Jangan simpan isi media.
+
+Uji setiap tahap di Bot 2 dengan data sintetis. Deployment, pemasangan dependensi dan pengujian beban VPS tetap dilakukan oleh pemilik.
+
 ## Rencana 15 command untuk Bot 2
 
 Tahap 1–4 sudah diimplementasikan dan diuji lokal dengan profil Bot 2. Kerjakan satu tahap per commit di kode utama. Uji di Bot 2 sebelum mempertimbangkan deploy. Pertahankan semua command lama, termasuk `.ttp`, `.sac`, `.yt` dan `.dl`.
