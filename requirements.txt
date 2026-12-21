@@ -1,4 +1,5 @@
 -r requirements-pdf.txt
+-r requirements-transcribe.txt
 
 # Optional Python collectors for Gold. Node.js dependencies use pnpm.
 -r gold/requirements.txt

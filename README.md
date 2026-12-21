@@ -72,6 +72,28 @@ Untuk beberapa foto, ketik `.pdf mulai`, lalu balas tiap foto dengan `.pdf tamba
 
 Batas per proses 10 berkas, 30 MB total, 100 halaman dan 100 megapiksel (maksimal 24 megapiksel per gambar). PDF terenkripsi, bertanda tangan digital, formulir, lampiran dan aksi aktif yang terdeteksi ditolak. Pemrosesan berjalan di antrean berat lokal, tanpa mengunggah file ke layanan PDF eksternal.
 
+### Transkripsi, ringkasan YouTube dan prompt gambar
+
+| Perintah | Pemrosesan |
+|---|---|
+| `.transcribe` | Balas VN, audio atau video. Bahasa Indonesia secara default. Gunakan `.transcribe en` atau `.transcribe auto` untuk bahasa lain. Whisper Tiny lokal, maksimal 35 MB dan 5 menit. Hasil dapat salah mengenali kata. |
+| `.ytsummary <URL>` | Ambil subtitle video YouTube publik maksimal 60 menit. Dahulukan subtitle manual lalu otomatis. Teks hingga 24.000 karakter diringkas Gemini dalam bahasa Indonesia. |
+| `.ytsummary transcript <URL>` | Ambil teks tanpa Gemini. Transkrip lebih dari 3.200 karakter dikirim sebagai TXT. |
+| `.ytsummary audio <URL>` | Unduh audio publik maksimal 5 menit untuk ditranskripsi lokal lalu ringkas dengan Gemini. Gunakan `.ytsummary transcript audio <URL>` untuk teks saja tanpa Gemini. |
+| `.imgprompt` | Balas gambar untuk prompt bahasa Inggris. Bot mengirim JPEG tanpa EXIF dengan sisi terpanjang hingga 1.280 piksel ke Gemini. Hindari gambar sensitif. |
+
+Kedua fitur Gemini memakai `GEMINI_API_KEY` dan kuota Gemini 3.5 Flash Lite dengan `store: false`. Sesi dan pilihan model `.ai` terpisah. Tidak menggunakan JereXD. Cache subtitle publik yang berhasil berlaku 5 menit. YouTube bisa membatasi akses meski video publik.
+
+Untuk memasang Whisper pada PC Bot 2, gunakan Python 3.11+ di lingkungan `.venv` proyek. Model [Whisper Tiny multibahasa Q5_1](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-tiny-q5_1.bin) ditempatkan di subfolder `models` di sebelah database profil aktif. Contoh untuk PC dengan `data/dev/bot.db` berikut hanya diperlukan saat penyiapan awal.
+
+```bash
+.venv/bin/python -m pip install -r requirements-transcribe.txt
+mkdir -p data/dev/models
+curl -fL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin -o data/dev/models/ggml-tiny-q5_1.bin
+```
+
+Jalankan dari root proyek dengan `scripts/transcribe.py` tersedia. Worker memverifikasi checksum sebelum memuat model. Satu proses transkripsi berjalan dalam antrean berat, dengan dua thread CPU dan batas waktu Whisper 180 detik.
+
 ### Urutan provider downloader
 
 `.dl` memilih jalur berdasarkan domain. Provider berkonfigurasi hanya dicoba jika API key, URL proxy, atau file cookie yang diperlukan tersedia.

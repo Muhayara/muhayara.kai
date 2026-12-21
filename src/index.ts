@@ -1,3 +1,7 @@
+import { createTranscribeCommand } from "./commands/ai/transcribe.js";
+import { createImgPromptCommand } from "./commands/ai/imgprompt.js";
+import { createYtSummaryCommand } from "./commands/ai/ytsummary.js";
+import { localSpeech } from "./services/ai/transcribe.js";
 import dns from "node:dns";
 import fs from "node:fs";
 import net from "node:net";
@@ -343,6 +347,10 @@ async function main(): Promise<void> {
   );
 
   // 4. AI Assistant & Vision Commands (Gemini Interactions API)
+  const speech = localSpeech(path.resolve(path.dirname(env.dbPath), "models/ggml-tiny-q5_1.bin"));
+  registry.register(createTranscribeCommand(stickerService, speech, defaultPrefix));
+  registry.register(createImgPromptCommand(stickerService, aiService, defaultPrefix));
+  registry.register(createYtSummaryCommand(stickerService, aiService, speech, defaultPrefix));
   registry.register(createAiCommand(aiService, defaultPrefix));
   registry.register(createAiModelCommand(aiService, defaultPrefix));
 

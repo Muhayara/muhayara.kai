@@ -6,7 +6,7 @@
 
 ## Rencana 15 command untuk Bot 2
 
-Tahap 1 dan 2 sudah diimplementasikan dan diuji lokal dengan profil Bot 2. Tahap berikutnya masih berupa rencana. Kerjakan satu tahap per commit di kode utama. Uji di Bot 2 sebelum mempertimbangkan deploy. Pertahankan semua command lama, termasuk `.ttp`, `.sac`, `.yt` dan `.dl`.
+Tahap 1–3 sudah diimplementasikan dan diuji lokal dengan profil Bot 2. Tahap berikutnya masih berupa rencana. Kerjakan satu tahap per commit di kode utama. Uji di Bot 2 sebelum mempertimbangkan deploy. Pertahankan semua command lama, termasuk `.ttp`, `.sac`, `.yt` dan `.dl`.
 
 **Target pemakaian JereXD** — 9 command diproses lokal, 4 memakai sumber langsung atau Gemini yang sudah dikonfigurasi, dan 2 perlu pembuktian akses. Jangan panggil JereXD pada jalur yang berhasil secara lokal. Jangan otomatis meneruskan file pribadi ke layanan luar saat alat lokal gagal.
 
@@ -44,13 +44,10 @@ Simulasi dua grup Bot 2 menggunakan sesi terverifikasi, SQLite di memori dan res
 
 ### Tahap 3 — Transkripsi dan AI
 
-| Command | Perilaku yang direncanakan |
-|---|---|
-| `.transcribe` | Balas VN, audio atau video. Ekstrak audio dengan FFmpeg dan gunakan [whisper.cpp](https://github.com/ggml-org/whisper.cpp) dengan model multibahasa lokal. Uji bahasa Indonesia, suara hening, waktu proses dan RAM. Awali dengan satu proses. Kirim transkrip panjang sebagai TXT. |
-| `.imgprompt` | Balas gambar untuk mendapatkan prompt deskriptif yang dapat disalin. Gunakan Gemini Vision melalui Interactions API tanpa menyentuh sesi `.ai`. Jelaskan bahwa gambar dikirim ke Gemini. |
-| `.ytsummary <URL>` | Ambil satu video YouTube publik, prioritaskan subtitle manual lalu otomatis, bersihkan teks lalu ringkas lewat Gemini tanpa riwayat. `.ytsummary transcript <URL>` cukup mengembalikan transkrip. Bila subtitle kosong, tawarkan transkripsi lokal sebelum mengunduh audio. Batasi durasi dan pemakaian token. |
-
-Gemini memakai kuota API tersendiri. Jangan gunakan tautan unggahan publik untuk VN atau dokumen pribadi. Jangan mengikuti instruksi yang tertanam dalam gambar atau transkrip.
+- `.transcribe [id|en|auto]` mengolah VN, audio dan video di PC dengan FFmpeg dan Whisper Tiny Q5_1 multibahasa via pywhispercpp. Batas 35 MB, 5 menit dan satu pekerjaan berat. Audio hening ditolak. Teks di atas 3.200 karakter dikirim sebagai TXT.
+- `.ytsummary` membaca subtitle manual lalu otomatis, satu kali percobaan ulang jika kosong, cache delapan transkrip publik selama lima menit. Gunakan `transcript` untuk hasil tanpa Gemini atau `audio` untuk memilih unduhan audio secara eksplisit.
+- `.imgprompt` mengirim gambar JPEG yang diperkecil tanpa EXIF ke Gemini setelah pemberitahuan. Kedua command analisis memakai Gemini 3.5 Flash Lite tanpa sesi, tanpa JereXD. Batas 1.500 token keluaran dan 24.000 karakter masukan ringkasan.
+- Pengujian PC dengan profil Bot 2, SQLite sementara, dua grup simulasi dan pengiriman WhatsApp lokal. YouTube publik dan Gemini diakses sungguhan. Model 3.8 Flash sempat 503 dan timeout. Uji Flash Lite menghasilkan prompt dalam 2,08 detik dan ringkasan dalam 8,50 detik, termasuk pengambilan subtitle. Uji audio YouTube pendek menghasilkan transkrip. Whisper mencapai 172,7 MiB RSS pada sampel sintetis Indonesia pendek, dengan beberapa kata keliru. Belum diuji di HP atau VPS. Akses VPS hanya untuk membaca spesifikasi.
 
 ### Tahap 4 — Tautan publik dan paket stiker
 

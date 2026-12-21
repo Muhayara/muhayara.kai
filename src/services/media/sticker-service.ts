@@ -671,6 +671,7 @@ function buildWhatsAppBubblePath(params: {
 
 export class StickerService {
   private readonly lightQueue = new MediaJobQueue(1, 5, "media");
+  private readonly analysisQueue = new MediaJobQueue(1, 5, "provider");
   private readonly heavyQueue = new MediaJobQueue(1, 5, "media");
   private readonly tmpRoot: string;
 
@@ -688,11 +689,11 @@ export class StickerService {
   }
 
   public queueLocalMedia<T>(
-    lane: "light" | "heavy",
+    lane: "light" | "heavy" | "analysis",
     task: (tmpRoot: string) => Promise<T>,
     onQueued?: QueueWaitListener,
   ): Promise<T> {
-    const queue = lane === "light" ? this.lightQueue : this.heavyQueue;
+    const queue = lane === "analysis" ? this.analysisQueue : lane === "light" ? this.lightQueue : this.heavyQueue;
     return queue.add(() => task(this.tmpRoot), onQueued);
   }
 
@@ -706,6 +707,7 @@ export class StickerService {
 
   public getQueueStats(): readonly QueueSnapshot[] {
     return [
+      { name: "Analisis AI", running: this.analysisQueue.pending, queued: this.analysisQueue.size },
       { name: "Sticker (ringan)", running: this.lightQueue.pending, queued: this.lightQueue.size },
       { name: "Sticker (berat)", running: this.heavyQueue.pending, queued: this.heavyQueue.size },
     ];
