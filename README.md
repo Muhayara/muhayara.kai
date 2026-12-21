@@ -2,6 +2,12 @@
 
 Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7** (`7.1.0`) yang dirancang ringan, aman, dan hemat RAM untuk berjalan 24/7 di Linux VPS (Ubuntu Server / Azure `B2ats_v2`), Linux PC, maupun HP Android root (Linux ARM64 / chroot, tanpa Docker dan tanpa Termux).
 
+## Antrean dan reset AI
+
+`.ai` memproses satu giliran per chat dengan maksimal tiga permintaan termasuk yang aktif. Gemini berbagi dua slot aktif dan delapan tempat total dengan terjemahan, ringkasan serta prompt foto. Foto `.ai` baru diunduh setelah mendapat giliran. `.ai reset` mengabaikan jawaban lama dan pekerjaan yang menunggu dari sesi itu. Permintaan yang telanjur terkirim ke provider masih mungkin menggunakan kuota. Chat lain tidak ikut direset.
+
+Log operasional Pino menyamarkan identitas WhatsApp, alamat media sementara dan kredensial umum sebelum ditulis ke JSON atau pretty. Audit Owner tetap memakai identitas asli untuk pencarian dan ekspor.
+
 ## Fitur Aktif
 - **Core Aman Anti-Ban & Whitelist Selektif (DM + Grup):** Login **QR Terminal** / **Pairing Code**, `markOnlineOnConnect: false` (offline saat idle), identitas dual `@s.whatsapp.net` + `@lid`, serta `ACCESS_MODE=whitelist`:
   - **User & Grup Whitelist Cerdas (`.add`, `.wl`):** Tambah nomor cepat (`.add 0812xxx` / `.add 62812xxx`), tambah grup berdasarkan pencarian nama (`.add <nama grup> [| catatan]` dengan deteksi grup ambigu), atau ketik `.add` langsung di dalam grup. Grup asing yang belum di-whitelist diabaikan **100% senyap**.
@@ -10,6 +16,9 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
   - Pencatatan terstruktur berbasis severity RFC 5424 (`info`, `warning`, `error`, `alert`), retensi otomatis 90 hari, laporan masalah 24 jam (`.logs stats`), ekspor dokumen `.csv` anti-Formula-Injection (`.logexport`), serta **notifikasi peringatan otomatis ke WA Owner** jika ada percobaan akses ilegal berulang (`5x / 10 menit`).
 - **Health Check Operasional Menyeluruh (`.health`, `.health clean`):**
   - Memeriksa koneksi WA, `creds.json` / `auth.db`, integritas SQLite (`PRAGMA quick_check`), ketersediaan `yt-dlp` / `ffmpeg` / `ffprobe` + encoder (`libwebp`, `libwebp_anim`, `libopus`, `libmp3lame`), API keys, masa berlaku file cookie, antrean proses, pembersih file temp gantung, dan telemetri 24 jam.
+  - `.health quota` khusus Owner menampilkan perkiraan permintaan CloudConvert, Groq, iLoveAPI dan Gemini untuk database bot ini, batas harian, HTTP 429 dan waktu tunggu. Penghitungan berganti hari pukul 00.00 WIB. Saldo aktual dan penggunaan oleh aplikasi atau bot lain perlu dicek di dashboard masing-masing.
+  - `CLOUDCONVERT_DAILY_LIMIT`, `GROQ_DAILY_LIMIT`, `ILOVEAPI_DAILY_LIMIT` dan `GEMINI_DAILY_LIMIT` bersifat opsional. Nilai bawaan `0` hanya memantau. Angka positif membatasi jumlah upaya tugas API per hari. Satu job CloudConvert atau iLoveAPI dihitung satu kali meski ada beberapa langkah HTTP. Pemulihan sesi Gemini yang kedaluwarsa memerlukan permintaan tambahan. Upaya yang gagal tetap masuk hitungan karena penggunaan kredit tidak selalu bisa dipastikan.
+  - SQLite mencegah pesan sama memicu tugas API yang sama selama 24 jam. Penanda berupa hash identitas pesan, tanpa isi media. Pesan baru tetap dihitung meskipun berkasnya sama. HTTP 429 mengaktifkan jeda sesuai Retry-After, dengan bawaan 60 detik.
   - `.health resources` khusus Owner menampilkan HEAD saat diperiksa, waktu build, RAM dan puncak seluruh cgroup layanan, swap, jumlah OOM kill, jeda event loop, antrean aktif dan menunggu, serta waktu tunggu median/P95. Jika cgroup v2 tidak tersedia, hanya RSS Node yang ditampilkan. Tanda ✓ pada kunci menunjukkan konfigurasi terisi. Bot tidak memakai kuota untuk pemeriksaan ini.
   - Bot menyimpan hasil pemeriksaan alat selama 60 detik. PDF lokal dan opsi `api` sama-sama membutuhkan worker Python dengan pikepdf dan Pillow untuk validasi. Groq Whisper membutuhkan FFmpeg dengan libopus dan filter audio.
   - Transkode dan validasi berat berbagi satu slot dengan lima tempat tunggu bergiliran antar-chat. Pada host atau cgroup hingga 1.536 MiB, transkode lokal dibatasi setara 1080p. Video unduhan yang tidak bisa dikonversi dapat dikirim sebagai dokumen bila sumbernya lolos pemeriksaan.

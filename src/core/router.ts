@@ -1,8 +1,9 @@
+import { ApiQuota } from "../services/health/quota.js";
 import { CommandPerf, commandFailed, markCommandFailure } from "../services/health/command-perf.js";
 import { withTempFiles } from "../services/active-temp.js";
 import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
-import type { AccessMode } from "../config/env.js";
+import type { AccessMode, AppEnv } from "../config/env.js";
 import type { AuditService } from "../services/audit/audit-service.js";
 import type { BotDatabase } from "../services/db/store.js";
 import { draftKey } from "./draft-key.js";
@@ -18,12 +19,14 @@ export interface CommandRouterOptions {
   readonly store: BotDatabase;
   readonly audit?: AuditService;
   readonly logger?: Logger;
+  readonly dailyLimits?: AppEnv["dailyLimits"];
   readonly preflight?: (command: string, args: string[], ctx: BotContext) => Promise<string | undefined>;
   readonly antiSpamMaxPerWindow?: number;
   readonly antiSpamWindowMs?: number;
 }
 
 export class CommandRouter {
+  readonly quota: ApiQuota;
   readonly jobs = new CommandJobs();
   readonly perf = new CommandPerf();
   private readonly sortedPrefixes: readonly string[];
@@ -44,6 +47,7 @@ export class CommandRouter {
     this.accessMode = options.accessMode;
     this.registry = options.registry;
     this.store = options.store;
+    this.quota = new ApiQuota(options.store, options.dailyLimits);
     this.audit = options.audit;
     this.preflight = options.preflight;
     this.logger = options.logger;
@@ -77,7 +81,7 @@ export class CommandRouter {
     }
     if (this.accessMode === "owner" && !ctx.isOwner) {
       this.logger?.info(
-        { cmd: command.name, senderId: ctx.senderId, senderPn: ctx.senderPn, senderLid: ctx.senderLid },
+        { cmd: command.name, group: ctx.isGroup },
         "Command diabaikan (mode owner): pengirim bukan Owner.",
       );
       this.audit?.logAccessDenied({
@@ -90,7 +94,7 @@ export class CommandRouter {
     }
     if (this.accessMode === "whitelist" && !ctx.isOwner && !ctx.isWhitelisted) {
       this.logger?.info(
-        { cmd: command.name, senderId: ctx.senderId, senderPn: ctx.senderPn, senderLid: ctx.senderLid },
+        { cmd: command.name, group: ctx.isGroup },
         "Command diabaikan (mode whitelist): pengirim belum ada di OWNER_NUMBERS atau whitelist.",
       );
       this.audit?.logAccessDenied({
@@ -107,7 +111,7 @@ export class CommandRouter {
       const isSenderAdmin = (await ctx.group?.isSenderAdmin()) ?? false;
       if (!isSenderAdmin) {
         this.logger?.debug(
-          { cmd: command.name, chatId: ctx.chatId, senderId: ctx.senderId },
+          { cmd: command.name, group: true },
           "Command diabaikan karena mode mute grup aktif untuk member non-admin.",
         );
         return;
@@ -121,7 +125,7 @@ export class CommandRouter {
         (ts) => now - ts < this.antiSpamWindowMs,
       );
       if (timestamps.length >= this.antiSpamMax) {
-        this.logger?.warn({ senderId: ctx.senderId, cmd: command.name }, "Rate-limited oleh anti-spam.");
+        this.logger?.warn({ cmd: command.name }, "Rate-limited oleh anti-spam.");
         this.audit?.record({
           actorId: ctx.senderId,
           actorName: ctx.pushName,
@@ -203,13 +207,14 @@ export class CommandRouter {
       const failed = await this.perf.track(command.name, () =>
         this.jobs.run(draftKey(ctx), matchedPrefix + trigger, () =>
           commandChat.run(ctx.chatId, () => withTempFiles(async () => {
-            const issue = this.preflight && await this.preflight(command.name, args, ctx);
+            const issue = this.quota.check(command.name, args, !!(ctx.media ?? ctx.quoted?.media), ctx)
+              ?? (this.preflight && await this.preflight(command.name, args, ctx));
             if (issue) {
               markCommandFailure();
               await ctx.reply(issue);
               return true;
             }
-            await command.run(ctx, args, rawArgs);
+            await this.quota.run(ctx, () => command.run(ctx, args, rawArgs));
             return commandFailed();
           })),
         ),
@@ -227,7 +232,7 @@ export class CommandRouter {
         detail: { durationMs, category: command.category },
       });
       this.logger?.info(
-        { cmd: command.name, sender: ctx.senderId, durationMs },
+        { cmd: command.name, durationMs },
         "Command selesai",
       );
     } catch (err) {
@@ -246,7 +251,7 @@ export class CommandRouter {
         severity: "error",
         detail: { durationMs, category: command.category, err: message },
       });
-      this.logger?.error({ cmd: command.name, sender: ctx.senderId, err: message }, "Command gagal");
+      this.logger?.error({ cmd: command.name, err: message }, "Command gagal");
       await ctx.reply("⚠️ Terjadi kesalahan saat menjalankan perintah.").catch(() => {});
     }
   }

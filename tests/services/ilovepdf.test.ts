@@ -1,3 +1,5 @@
+import { ApiQuota } from "../../src/services/health/quota.js";
+import { BotDatabase } from "../../src/services/db/store.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,7 +71,13 @@ it("does not retry a rate limited process, even if cleanup fails", async () => {
     .mockResolvedValueOnce(Response.json({ server_filename: "file123.pdf" }))
     .mockResolvedValueOnce(new Response("private error", { status: 429 }))
     .mockRejectedValueOnce(new Error("cleanup failed"));
-  await expect(compress()).rejects.toThrow("Kredit atau batas");
+  const db = new BotDatabase(":memory:");
+  try {
+    const ctx = { chatId: "group", senderId: "author", msgId: "job" };
+    const quota = new ApiQuota(db);
+    await expect(quota.run(ctx, compress)).rejects.toThrow("Kredit atau batas");
+    expect(quota.report()).toContain("iLoveAPI 1/∞ • 1");
+  } finally { db.close(); }
   expect(request).toHaveBeenCalledTimes(5);
   expect(request.mock.calls.at(-1)?.[1]?.method).toBe("DELETE");
 });

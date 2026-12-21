@@ -1,3 +1,4 @@
+import { rateLimited, reserveRequest } from "../health/quota.js";
 import { openAsBlob } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -44,6 +45,7 @@ async function checkResponse(response: Response) {
   if (response.ok) return;
   await response.body?.cancel().catch(() => {});
   if (response.status === 402) throw new LocalMediaError("Kredit CloudConvert habis. Hubungi Owner.");
+  if (response.status === 429) rateLimited("cloudconvert", response.headers.get("retry-after"));
   if (response.status === 429) throw new LocalMediaError("Batas permintaan CloudConvert tercapai. Coba lagi nanti.");
   if ([401, 403].includes(response.status)) throw new LocalMediaError("Akses CloudConvert ditolak. Owner perlu memeriksa kunci dan izin API.");
   if (response.status === 422) throw new LocalMediaError("Format atau opsi kompresi ditolak CloudConvert.");
@@ -55,6 +57,7 @@ async function transfer(key: string, input: string, output: string, options: Con
   const headers = { Authorization: "Bearer " + key, "Content-Type": "application/json" };
   // Create exactly one job. Neither the job nor the file upload is replayed on errors.
   await assertSafePublicUrl(jobs);
+  reserveRequest("cloudconvert");
   const created = await fetch(jobs, {
     method: "POST", headers, signal, redirect: "error",
     body: JSON.stringify({ tasks: {

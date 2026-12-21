@@ -99,6 +99,16 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     expect(JSON.stringify(db.getCommandStats())).not.toContain("compresspdf");
   });
 
+  it("only shows project quota to the Owner", async () => {
+    const report = vi.fn(() => router.quota.report());
+    registry.register(createHealthCommand({} as HealthService, undefined, ".", router.perf, undefined, undefined, report));
+    await router.dispatch({ ...makeCtx("other@s.whatsapp.net", ".hc quota"), isWhitelisted: true });
+    expect(report).not.toHaveBeenCalled();
+    await router.dispatch(makeCtx(ownerNumber + "@s.whatsapp.net", ".health quota"));
+    expect(report).toHaveBeenCalledOnce();
+    expect(replies.at(-1)?.text).toContain("CloudConvert 0/∞");
+  });
+
   it("only builds the provider report for the owner, including health aliases", async () => {
     const report = vi.fn(() => "Provider downloader");
     registry.register(createHealthCommand({} as HealthService, undefined, ".", router.perf, undefined, report));

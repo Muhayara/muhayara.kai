@@ -1,3 +1,4 @@
+import { rateLimited, reserveRequest } from "../health/quota.js";
 import { JobCancelledError } from "../command-jobs.js";
 import { MediaQueueFullError } from "../media-job-queue.js";
 import { computeQueue } from "./resources.js";
@@ -36,6 +37,7 @@ async function request(url: string, signal: AbortSignal, token?: string, payload
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     if ([401, 403].includes(response.status)) throw new LocalMediaError("Akses iLoveAPI ditolak. Periksa konfigurasi proyek.");
+    if (response.status === 429) rateLimited("iloveapi", response.headers.get("retry-after"));
     if ([402, 429].includes(response.status)) throw new LocalMediaError("Kredit atau batas permintaan iLoveAPI tercapai.");
     throw new LocalMediaError(`iLoveAPI gagal (HTTP ${response.status}). Coba perintah lokal tanpa api.`);
   }
@@ -48,6 +50,7 @@ async function run(key: string, tool: PdfTool, files: string[], output: string) 
   // Reject invalid, signed, encrypted or oversized input before external transfer.
   const source = await processPdf(tool === "imagepdf" ? "photo" : "inspect", files);
   const signal = AbortSignal.timeout(90000);
+  reserveRequest("iloveapi");
   const { token } = auth.parse(await request(base + "/auth", signal, undefined, { public_key: key }));
   const { server, task } = start.parse(await request(base + "/start/" + tool, signal, token));
   const host = "https://" + server + "/v1";

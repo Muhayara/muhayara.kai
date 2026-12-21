@@ -218,6 +218,20 @@ export class BotDatabase {
         last_used_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS api_usage (
+        service TEXT PRIMARY KEY,
+        day TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        limited INTEGER NOT NULL DEFAULT 0,
+        retry_at INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS api_reservations (
+        request_hash TEXT PRIMARY KEY,
+        expires INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_api_expiry ON api_reservations(expires);
+
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -294,6 +308,50 @@ export class BotDatabase {
         `ALTER TABLE profile_names ADD COLUMN priority INTEGER NOT NULL DEFAULT 30`,
       );
     }
+  }
+
+  public quotaUsage(service: string, day: string) {
+    const row = this.sqlite.prepare("SELECT * FROM api_usage WHERE service=?").get(service);
+    return {
+      attempts: row?.day === day ? Number(row.attempts) : 0,
+      limited: row?.day === day ? Number(row.limited) : 0,
+      retryAt: Number(row?.retry_at ?? 0),
+    };
+  }
+
+  public hasApiReservation(hash: string, now: number) {
+    return !!this.sqlite.prepare("SELECT 1 FROM api_reservations WHERE request_hash=? AND expires>?").get(hash, now);
+  }
+
+  // Commit before any network I/O. Even an unknown response may have incurred a charge.
+  public reserveApi(service: string, day: string, hash: string, limit: number, now: number) {
+    this.sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      this.sqlite.prepare("DELETE FROM api_reservations WHERE expires <= ?").run(now);
+      const usage = this.quotaUsage(service, day);
+      const blocked = usage.retryAt > now || (limit > 0 && usage.attempts >= limit);
+      const reserved = !blocked && this.sqlite.prepare(
+        "INSERT OR IGNORE INTO api_reservations(request_hash, expires) VALUES (?, ?)",
+      ).run(hash, now + 86_400_000).changes === 1;
+      if (reserved) {
+        this.sqlite.prepare(`INSERT INTO api_usage(service, day, attempts, limited) VALUES (?, ?, ?, ?)
+          ON CONFLICT(service) DO UPDATE SET day=excluded.day, attempts=excluded.attempts, limited=excluded.limited`)
+          .run(service, day, usage.attempts + 1, usage.limited);
+      }
+      this.sqlite.exec("COMMIT");
+      return reserved ? "reserved" : blocked ? "blocked" : "duplicate";
+    } catch (error) {
+      this.sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  public noteApiLimit(service: string, day: string, retryAt: number) {
+    this.sqlite.prepare(`INSERT INTO api_usage(service, day, limited, retry_at) VALUES (?, ?, 1, ?)
+      ON CONFLICT(service) DO UPDATE SET
+        attempts=CASE WHEN day=excluded.day THEN attempts ELSE 0 END,
+        limited=CASE WHEN day=excluded.day THEN limited+1 ELSE 1 END,
+        day=excluded.day, retry_at=max(retry_at, excluded.retry_at)`).run(service, day, retryAt);
   }
 
   public getSetting(key: string): string | null {

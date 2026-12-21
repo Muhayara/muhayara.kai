@@ -16,7 +16,10 @@ export type WaAuthMethod = z.infer<typeof WaAuthMethodSchema>;
 export type WaBrowserProfile = z.infer<typeof WaBrowserProfileSchema>;
 export type AuthStorage = z.infer<typeof AuthStorageSchema>;
 
+const dailyLimit = z.coerce.number().int().min(0).max(1_000_000).default(0);
+
 export interface AppEnv {
+  readonly dailyLimits?: { cloudconvert: number; groq: number; iloveapi: number; gemini: number };
   readonly botName: string;
   readonly prefixes: readonly string[];
   readonly ownerNumbers: readonly string[];
@@ -99,6 +102,10 @@ const RawEnvSchema = z.object({
   AUTH_DB_PATH: z.string().trim().min(1).default("./data/auth.db"),
   COOKIES_DIR: z.string().trim().min(1).default("./data/cookies"),
   RAPIDAPI_KEY: z.string().optional().default(""),
+  CLOUDCONVERT_DAILY_LIMIT: dailyLimit,
+  GROQ_DAILY_LIMIT: dailyLimit,
+  ILOVEAPI_DAILY_LIMIT: dailyLimit,
+  GEMINI_DAILY_LIMIT: dailyLimit,
   GROQ_API_KEY: z.string().trim().optional(),
   CLOUDCONVERT_API_KEY: z.string().trim().optional(),
   ILOVEPDF_PUBLIC_KEY: z.string().trim().optional(),
@@ -252,6 +259,10 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     authDbPath: data.AUTH_DB_PATH,
     cookiesDir: data.COOKIES_DIR,
     rapidApiKey: data.RAPIDAPI_KEY.trim(),
+    dailyLimits: {
+      cloudconvert: data.CLOUDCONVERT_DAILY_LIMIT, groq: data.GROQ_DAILY_LIMIT,
+      iloveapi: data.ILOVEAPI_DAILY_LIMIT, gemini: data.GEMINI_DAILY_LIMIT,
+    },
     groqApiKey: data.GROQ_API_KEY,
     cloudConvertApiKey: data.CLOUDCONVERT_API_KEY,
     ilovePdfPublicKey: data.ILOVEPDF_PUBLIC_KEY,

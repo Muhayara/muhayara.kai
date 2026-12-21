@@ -4,6 +4,30 @@
 
 ---
 
+## Prioritas 23–26 · Bot 2 lokal
+
+- **23.** Versi sesi per chat melindungi penulisan hasil Gemini, pemulihan sesi kedaluwarsa serta antrean lama ketika `.ai reset` dijalankan. Batas tiga permintaan percakapan per chat, dua aktif dan delapan total lintas Gemini. Foto `.ai` dibaca asinkron setelah diterima antrean. Pekerjaan menunggu tetap bisa dibatalkan lewat `.batal`.
+- **24.** Hilangkan identitas yang tidak diperlukan dari logger router, pengiriman dan AI. Samarkan JSON akhir Pino, termasuk child logger, parameter pesan, error dan URL bertanda tangan sebelum transport pretty. Identitas database dan audit Owner dipertahankan.
+- **25.** Uji satu kali masing-masing untuk video CloudConvert dan suara Groq dengan persetujuan pemilik. Jalur QR, stiker, PDF lokal dan opsi iLoveAPI tidak berubah. Semua varian `.compress` tetap ke CloudConvert sesuai keputusan sebelumnya. Tidak ada perpindahan otomatis media privat ke layanan baru.
+- **26.** Tambah `.health quota` khusus Owner. Dua tabel SQLite baru menyimpan agregat per layanan serta hash pesan dengan masa berlaku 24 jam, dibersihkan ketika ada reservasi berikutnya. Transaksi singkat sebelum pengajuan mencegah perebutan tempat terakhir dan replay lintas restart. Semua percobaan termasuk yang statusnya belum pasti masuk hitungan. Batas berlaku per database bot, bukan seluruh akun provider. Bawaan empat variabel `*_DAILY_LIMIT` adalah 0. Penghitung berganti hari pukul 00.00 WIB, jeda HTTP 429 tetap berlaku. SDK Gemini tidak mengulang otomatis permintaan berbayar yang hasilnya tidak pasti.
+
+### Pengukuran sintetis pada profil Bot 2
+
+PC lokal dengan cgroup v2, dua CPU logis, kuota CPU 200%, MemoryMax 768 MiB, swap dinonaktifkan, heap lama Node 256 MiB. Sesi Bot 2 hanya diperiksa, SQLite di memori dan WhatsApp simulasi. Tidak ada akses ke VPS pada tahap ini.
+
+| Uji | Hasil |
+|---|---|
+| Tiga grup, 10 permintaan AI foto 12.023.329 byte, 36 ping | Dua pekerjaan aktif, enam menunggu, dua ditolak sebelum unduh. Reset menghentikan dua antrean lama dan membuang satu jawaban aktif. Lima jawaban di dua grup lain. Replay tidak mengunduh lagi. Puncak cgroup 295,3 MiB, nol swap dan OOM. Gemini disimulasikan termasuk serialisasi payload. P95 ping sejak waktu terjadwal 25 ms, di router 0,2 ms. |
+| Video 1080p 30 FPS 10 detik, 20.643.818 byte, FFmpeg lokal | 5,34 detik, 3.435.087 byte, SSIM 0,987565. Puncak cgroup 533,1 MiB untuk FFmpeg mandiri. |
+| Video sama lewat `.compress doc` CloudConvert Live | 27,29 detik sampai siap. Unggah 9,37 detik. Hasil 3.692.795 byte, SSIM 0,987466. H.264 yuv420p, AAC, durasi, resolusi dan FPS cocok. Satu kredit terlapor. Penghapusan job HTTP 204. |
+| Groq Live, audio eSpeak sintetis Inggris 15,33 detik dari uji sebelumnya | FFmpeg lokal menyiapkan OGG 52.405 byte. HTTP 200 sesudah 448 ms dari POST, transkrip siap 770 ms sejak awal simulasi bersama. Seluruh 41 kata sesuai setelah normalisasi angka dan kapitalisasi. Satu permintaan, kredit aktual Groq tidak dilaporkan. |
+
+Dua panggilan Live dijalankan bersamaan dengan satu ping grup ketiga. Puncak cgroup proses uji bersama 82,2 MiB, tanpa swap dan OOM. Angka ini mencakup router, persiapan audio dan pemeriksaan video. Tidak termasuk koneksi WhatsApp atau beban lain di host. Pembanding FFmpeg hanya mengukur encoder mandiri. Hasil satu sampel tidak menjamin latensi jaringan atau biaya berkas lain.
+
+Perbandingan konfigurasi memakai salinan VPS lokal. Pertahankan lokasi data, nomor dan mode autentikasi tiap perangkat. Nilai bawaan stiker cocok dengan PC. Gold khusus laptop. Tambahkan kunci provider produksi hanya untuk fitur yang dipakai.
+
+---
+
 ## Prioritas 19–22 · implementasi dan simulasi Bot 2
 
 - **19** Satu slot komputasi dan lima tempat tunggu bergiliran antar-chat untuk stiker berat, normalisasi unduhan, FFmpeg musik IG, audio Groq, Sharp foto besar serta worker dan validasi PDF. Pekerjaan bertingkat memakai ulang slot yang sudah dipegang. Tiket yang menunggu tetap dapat dibatalkan. Foto stiker hingga 2 MP punya jalur ringan. Profil kecil membatasi transkode video hingga 2.073.600 piksel dan menolak kerja berat baru bila sisa memori efektif di bawah 160 MiB.

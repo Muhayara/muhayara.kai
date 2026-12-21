@@ -1,3 +1,4 @@
+import { rateLimited, reserveRequest } from "../health/quota.js";
 import { computeQueue } from "../media/resources.js";
 import { execFile } from "node:child_process";
 import { openAsBlob } from "node:fs";
@@ -59,6 +60,8 @@ export function groqSpeech(apiKey?: string): Speech | undefined {
       if (language !== "auto") form.set("language", language);
       form.set("file", await openAsBlob(ogg, { type: "audio/ogg" }), "audio.ogg");
       await assertSafePublicUrl(endpoint);
+      checkAvailability();
+      reserveRequest("groq");
       const response = await fetch(endpoint, {
         method: "POST", headers: { Authorization: "Bearer " + key }, body: form,
         redirect: "error", signal: AbortSignal.timeout(60_000),
@@ -66,8 +69,7 @@ export function groqSpeech(apiKey?: string): Speech | undefined {
       if (!response.ok) {
         await response.body?.cancel().catch(() => {});
         if (response.status === 429) {
-          const seconds = Number(response.headers.get("retry-after"));
-          limitedUntil = Date.now() + 1000 * (seconds > 0 ? Math.min(seconds, 86400) : 60);
+          limitedUntil = rateLimited("groq", response.headers.get("retry-after"));
           throw limited();
         }
         if ([401, 403].includes(response.status)) throw new LocalMediaError("Akses Groq ditolak. Owner perlu memeriksa kunci dan izin model.");

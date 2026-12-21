@@ -97,7 +97,7 @@ describe("Gemini Interactions API Service (.ai & .aimodel + Vision)", () => {
     expect(r1.thinkingLevel).toBe("low");
     expect(calls[0]?.previous_interaction_id).toBeUndefined();
     expect(calls[0]?.generation_config).toEqual({ thinking_level: "low" });
-    expect(calls[0]?.options).toEqual({ timeout: 45_000, maxRetries: 1 });
+    expect(calls[0]?.options).toEqual({ timeout: 45_000, maxRetries: 0 });
 
     // Turn 2: Vision + multi-turn previous_interaction_id
     const imgPath = path.join(tmpDir, "router.png");

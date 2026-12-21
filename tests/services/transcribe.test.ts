@@ -1,3 +1,5 @@
+import { ApiQuota } from "../../src/services/health/quota.js";
+import { BotDatabase } from "../../src/services/db/store.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,7 +61,13 @@ it("respects retry-after for subsequent requests without repeating uploads", asy
   const fetcher = vi.fn().mockResolvedValue(new Response("private", { status: 429, headers: { "retry-after": "30" } }));
   vi.stubGlobal("fetch", fetcher);
   const speech = groqSpeech("test")!;
-  await expect(speech(input, output, "id")).rejects.toThrow("30 detik");
+  const db = new BotDatabase(":memory:");
+  try {
+    const ctx = { chatId: "group", senderId: "author", msgId: "job" };
+    const quota = new ApiQuota(db);
+    await expect(quota.run(ctx, () => speech(input, output, "id"))).rejects.toThrow("30 detik");
+    expect(quota.report()).toContain("Groq 1/∞ • 1");
+  } finally { db.close(); }
   expect(() => speech.checkAvailability?.()).toThrow("Kuota");
   await expect(speech(input, output, "auto")).rejects.toThrow("Kuota");
   expect(fetcher).toHaveBeenCalledOnce();

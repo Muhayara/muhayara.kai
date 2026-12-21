@@ -1,3 +1,5 @@
+import { JobCancelledError } from "../../services/command-jobs.js";
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AiService } from "../../services/ai/ai-service.js";
 
@@ -92,6 +94,8 @@ export function createTranslateCommand(aiService: AiService, defaultPrefix: stri
         });
         await ctx.reply(`🌐 *Terjemahan (${targetLang}):*\n${translated}`);
       } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
+        markCommandFailure();
         void ctx.react("❌").catch(() => {});
         await ctx.reply(`❌ *Translate:* ${err instanceof Error ? err.message : String(err)}`);
       }

@@ -1,7 +1,7 @@
 import { JobCancelledError } from "../../services/command-jobs.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
-import type { AiService } from "../../services/ai/ai-service.js";
+import { AiResetError, type AiService } from "../../services/ai/ai-service.js";
 
 function pickVisionMedia(
   direct?: InboundMediaDescriptor | null,
@@ -67,35 +67,29 @@ export function createAiCommand(ai: AiService, defaultPrefix: string = "."): Com
 
       void ctx.react("🧠").catch(() => {});
 
-      let downloadedVision: { filePath: string; cleanup(): void } | null = null;
       try {
-        if (visionMedia) {
-          if (!ctx.downloadMedia) {
-            throw new Error("Modul pengunduh gambar belum siap.");
-          }
-          downloadedVision = await ctx.downloadMedia(visionMedia, 12 * 1024 * 1024);
-        }
-
         const res = await ai.ask({
           chatId: ctx.chatId,
           actorId: ctx.senderId,
           actorName: ctx.pushName,
           prompt: finalPrompt,
           quotedText: ctx.quoted?.text ?? null,
-          imageFilePath: downloadedVision?.filePath ?? null,
+          downloadImage: visionMedia ? async () => {
+            if (!ctx.downloadMedia) throw new Error("Pengunduh gambar belum siap.");
+            return ctx.downloadMedia(visionMedia, 12 * 1024 * 1024);
+          } : undefined,
           imageMimeType: visionMedia?.mimetype ?? null,
         });
 
         await ctx.reply(res.answer);
         await ctx.react("✅").catch(() => {});
       } catch (err) {
+        if (err instanceof AiResetError) { markCommandFailure(); return; }
         if (err instanceof JobCancelledError) throw err;
         markCommandFailure();
         void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *AI Error:* ${msg}`);
-      } finally {
-        downloadedVision?.cleanup();
       }
     },
   };

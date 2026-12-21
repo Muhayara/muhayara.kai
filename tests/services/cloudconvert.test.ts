@@ -1,3 +1,5 @@
+import { ApiQuota } from "../../src/services/health/quota.js";
+import { BotDatabase } from "../../src/services/db/store.js";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,4 +94,18 @@ it("rejects an upload redirect without resending the file", async () => {
   const fetcher = mock(create(), Response.redirect("https://example.invalid"));
   await expect(run()).rejects.toThrow("CloudConvert");
   expect(fetcher.mock.calls.map(c => c[1]?.method)).toEqual(["POST", "POST", "DELETE"]);
+});
+
+it("reserves one CloudConvert job across duplicate messages and observes HTTP 429", async () => {
+  const db = new BotDatabase(":memory:");
+  try {
+    const quota = new ApiQuota(db);
+    const ctx = { chatId: "room", senderId: "user", msgId: "job" };
+    const request = mock(new Response("busy", { status: 429, headers: { "retry-after": "35" } }));
+    const jobs = await Promise.allSettled([quota.run(ctx, run), quota.run(ctx, run)]);
+    expect(jobs.every(j => j.status === "rejected")).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+    expect(quota.report()).toMatch(/CloudConvert 1\/∞ • 1 • 3[45] dtk/);
+    expect(quota.check("compress", [], true, { ...ctx, chatId: "other" })).toContain("dibatasi");
+  } finally { db.close(); }
 });

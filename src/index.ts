@@ -110,7 +110,7 @@ import { ViewOnceCache } from "./services/media/view-once.js";
 import { startGoldBridge } from "./services/gold.js";
 import { SchedulerService } from "./services/scheduler/scheduler-service.js";
 import { toPnJid } from "./utils/jid.js";
-import { createLogger } from "./utils/logger.js";
+import { createLogger, safeLogText } from "./utils/logger.js";
 
 function resetTempDir(baseDir: string): string {
   const tmpDir = path.resolve(baseDir, "tmp");
@@ -169,6 +169,7 @@ async function main(): Promise<void> {
   const registry = new CommandRegistry({ enabledCommands: env.enabledCommands });
   const resources = new ResourceMonitor(env);
   const router = new CommandRouter({
+    dailyLimits: env.dailyLimits,
     preflight: (name, args, ctx) => resources.check(name, args, ctx.media ?? ctx.quoted?.media ?? undefined),
     prefixes: env.prefixes,
     accessMode: env.accessMode,
@@ -282,7 +283,7 @@ async function main(): Promise<void> {
   registry.register(createLogsCommand(audit, defaultPrefix));
   registry.register(createLogExportCommand(audit, tmpRoot, defaultPrefix));
   registry.register(createHealthCommand(healthService, audit, defaultPrefix, router.perf,
-    trigger => registry.get(trigger)?.name, () => downloader.providerReport()));
+    trigger => registry.get(trigger)?.name, () => downloader.providerReport(), () => router.quota.report()));
 
   // 2. Multi-Platform Downloader Commands (11 Platforms + Instant Song Play)
   registry.register(createDlCommand(downloader));
@@ -484,7 +485,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  const message = err instanceof Error ? err.stack ?? err.message : String(err);
+  const message = safeLogText(err instanceof Error ? err.stack ?? err.message : String(err));
   process.stderr.write(`[FATAL] Gagal menjalankan bot:\n${message}\n`);
   process.exit(1);
 });

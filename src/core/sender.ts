@@ -363,7 +363,7 @@ export class Sender implements MessageResponder {
         const sock = this.getSocket();
         if (!sock) {
           markCommandFailure();
-          this.logger.warn({ chatId }, "Tidak dapat mengirim balasan: socket belum aktif.");
+          this.logger.warn("Tidak dapat mengirim balasan: socket belum aktif.");
           return undefined;
         }
 
@@ -437,7 +437,7 @@ export class Sender implements MessageResponder {
         const sock = this.getSocket();
         if (!sock) {
           markCommandFailure();
-          this.logger.warn({ chatId }, "Tidak dapat mengirim balasan mention: socket belum aktif.");
+          this.logger.warn("Tidak dapat mengirim balasan mention: socket belum aktif.");
           return undefined;
         }
 
@@ -502,7 +502,7 @@ export class Sender implements MessageResponder {
       const sock = this.getSocket();
       if (!sock || (options?.requireAck && !sock.ws.isOpen)) {
         markCommandFailure();
-        this.logger.warn({ chatId, kind: media.kind }, "Tidak dapat mengirim media: socket belum aktif.");
+        this.logger.warn({ kind: media.kind }, "Tidak dapat mengirim media: socket belum aktif.");
         return undefined;
       }
 
@@ -546,7 +546,7 @@ export class Sender implements MessageResponder {
       const sock = this.getSocket();
       if (!sock) {
         markCommandFailure();
-        this.logger.warn({ chatId }, "Tidak dapat mengirim Sound Sticker: socket belum aktif.");
+        this.logger.warn("Tidak dapat mengirim Sound Sticker: socket belum aktif.");
         return undefined;
       }
 
