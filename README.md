@@ -60,6 +60,18 @@ Kelima command mengikuti whitelist, memakai antrean media bersama dan tidak meng
 
 Batas file masuk 35 MB, termasuk foto dan video yang dikirim sebagai dokumen. Foto JPG, PNG, atau WebP statis hingga 24 megapiksel. Kompresi foto menghasilkan JPEG atau PNG sebagai dokumen jika ada kanal transparansi. Video maksimal 10 menit dan 4K, dengan batas waktu proses FFmpeg 3 menit. Hasil berupa MP4 H.264 CRF 28 preset medium, yuv420p, faststart dan AAC 128 kbps bila ada audio.
 
+### Pengolahan PDF lokal
+
+| Command | Cara pakai |
+|---|---|
+| `.pdf` | Balas satu foto JPG, PNG atau WebP statis. Foto ditempatkan utuh di halaman A4 potret atau lanskap, dengan area transparan berwarna putih. |
+| `.mergepdf` | Balas tiap PDF sesuai urutan yang diinginkan. Gabungkan minimal 2 berkas dengan `.mergepdf selesai`. Teks tetap bisa disalin jika aslinya berupa teks. |
+| `.compresspdf` | Balas satu PDF. Bot merapikan struktur data dan bila penghematannya kurang dari 10%, mencoba mengompresi ulang foto. Kualitas foto bisa berkurang. Hanya hasil yang lebih kecil yang dikirim. |
+
+Untuk beberapa foto, ketik `.pdf mulai`, lalu balas tiap foto dengan `.pdf tambah`. Cek urutan dengan `.pdf status`, lalu kirim `.pdf selesai` atau `.pdf batal`. Alur yang sama berlaku untuk `.mergepdf mulai`, `.mergepdf tambah`, `.mergepdf status`, `.mergepdf selesai` dan `.mergepdf batal`. Tunggu konfirmasi tiap penambahan. Draf terpisah per pengguna, chat dan command, tersimpan selama 5 menit tanpa perubahan, serta hilang saat restart. Jika pengiriman belum terkonfirmasi, cek chat sebelum mengulangi `selesai`. Gunakan `.batal <id>` untuk pekerjaan yang masih mengantre.
+
+Batas per proses 10 berkas, 30 MB total, 100 halaman dan 100 megapiksel (maksimal 24 megapiksel per gambar). PDF terenkripsi, bertanda tangan digital, formulir, lampiran dan aksi aktif yang terdeteksi ditolak. Pemrosesan berjalan di antrean berat lokal, tanpa mengunggah file ke layanan PDF eksternal.
+
 ### Urutan provider downloader
 
 `.dl` memilih jalur berdasarkan domain. Provider berkonfigurasi hanya dicoba jika API key, URL proxy, atau file cookie yang diperlukan tersedia.
@@ -100,13 +112,17 @@ Skrip membaca satu arsip gzip, membuka salinan SQLite sementara dalam mode baca 
 - **Font sistem (untuk `.smeme`, `.ttp`, `.qc`, `.brat`, `.bratvid`):** `fonts-dejavu-core` & `fonts-liberation` (Ubuntu/Debian) atau `noto-fonts` & `ttf-liberation` (Arch Linux)
 - **Opsional:** `rclone` (untuk auto-backup ke Google Drive) dan GNU coreutils (`stdbuf`, `head`) bila memakai supervisor chroot.
 
+- **PDF** membutuhkan Python 3.11+ di Linux, pikepdf dan Pillow. Pasang di `.venv` pada root proyek sesuai petunjuk berikut.
 - [Gold untuk WhatsApp](gold/README.md) opsional. Pemantau Threads dan Bluesky memakai Python 3.11+ di Linux, dependensi dari `requirements.txt`, serta Chromium Playwright untuk Threads. Dependensi bot Node.js ada di `package.json` dan `pnpm-lock.yaml`.
 
 ## Cara Menjalankan
 1. Install dependensi:
    ```bash
    pnpm install
+   python3 -m venv .venv
+   .venv/bin/python -m pip install -r requirements-pdf.txt
    ```
+   Jalankan langkah Python untuk fitur dan tes PDF pada tiap host. Sertakan `scripts/pdf-worker.py` saat menjalankan hasil build. Lingkungan `gold/.venv` tetap terpisah.
 2. Salin konfigurasi contoh lalu sesuaikan:
    ```bash
    cp .env.example .env

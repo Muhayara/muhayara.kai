@@ -6,7 +6,7 @@
 
 ## Rencana 15 command untuk Bot 2
 
-Tahap 1 sudah diimplementasikan dan diuji lokal dengan profil Bot 2. Tahap berikutnya masih berupa rencana. Kerjakan satu tahap per commit di kode utama. Uji di Bot 2 sebelum mempertimbangkan deploy. Pertahankan semua command lama, termasuk `.ttp`, `.sac`, `.yt` dan `.dl`.
+Tahap 1 dan 2 sudah diimplementasikan dan diuji lokal dengan profil Bot 2. Tahap berikutnya masih berupa rencana. Kerjakan satu tahap per commit di kode utama. Uji di Bot 2 sebelum mempertimbangkan deploy. Pertahankan semua command lama, termasuk `.ttp`, `.sac`, `.yt` dan `.dl`.
 
 **Target pemakaian JereXD** — 9 command diproses lokal, 4 memakai sumber langsung atau Gemini yang sudah dikonfigurasi, dan 2 perlu pembuktian akses. Jangan panggil JereXD pada jalur yang berhasil secara lokal. Jangan otomatis meneruskan file pribadi ke layanan luar saat alat lokal gagal.
 
@@ -30,13 +30,17 @@ Simulasi dua grup dengan profil dan sesi Bot 2 terverifikasi, SQLite di memori, 
 
 ### Tahap 2 — Dokumen lokal
 
-| Command | Perilaku yang direncanakan |
+| Command | Implementasi |
 |---|---|
-| `.pdf` | Balas satu gambar untuk membuat PDF langsung. Gunakan `.pdf mulai` untuk beberapa gambar, satu gambar per halaman tanpa crop. |
-| `.mergepdf` | Kumpulkan minimal dua PDF, tampilkan urutan dokumen, lalu gabungkan halaman tanpa mengubahnya menjadi foto. |
-| `.compresspdf` | Balas satu PDF. Optimalkan struktur dan stream secara lokal, lalu coba optimasi gambar bila diperlukan. Periksa jumlah halaman, keterbacaan dan ukuran sebelum mengirim. Laporkan bila tidak ada penghematan. |
+| `.pdf` | Balas satu foto untuk PDF langsung atau pakai `.pdf mulai` dan `.pdf tambah`. Satu gambar per halaman A4, orientasi otomatis, tanpa crop. |
+| `.mergepdf` | Tambahkan 2–10 dokumen dengan membalas PDF memakai `.mergepdf` atau `.mergepdf tambah`. Pratinjau urutan dan jumlah halaman sebelum selesai. Halaman disalin tanpa rasterisasi. |
+| `.compresspdf` | Optimasi struktur dan stream, lalu kompresi ulang foto yang sesuai bila penghematan awal di bawah 10%. Periksa ulang sintaks, jumlah halaman dan ukuran. Lewati pengiriman jika ukuran tidak berkurang. |
 
-Gunakan draf per pengguna dan chat untuk batch. Tambahkan berkas lewat perintah eksplisit yang membalas media, misalnya `.mergepdf tambah`. Sediakan `status`, `selesai` dan `batal` untuk masing-masing command. Usulan awal 10 berkas, 30 MB total, kedaluwarsa 5 menit. Batasi juga jumlah halaman dan piksel terurai. Tolak berkas rusak, terenkripsi atau bertanda tangan digital yang akan kehilangan validitas. Kandidat alat lokal adalah [pdf-lib](https://pdf-lib.js.org/docs/api/classes/pdfdocument) untuk pembuatan dan [qpdf](https://qpdf.readthedocs.io/en/stable/cli.html) untuk penggabungan, pemeriksaan dan kompresi.
+Draf `.pdf` dan `.mergepdf` terpisah per pengirim dan chat. Perintah `status`, `selesai`, `batal` tersedia pada keduanya. Batas 5 menit, 30 MB, 10 file, 100 halaman dan 100 megapiksel total. Maksimal 12 draf aktif dan 120 MB file draf bersama. Lindungi file dari pembersihan sampai konfirmasi kirim, pembatalan atau kedaluwarsa. Draf tidak persisten setelah restart.
+
+Proses Python lokal memakai pikepdf dan Pillow dari `requirements-pdf.txt`, terpisah dari Gold. Batasi CPU 35 detik, waktu 45 detik dan ruang alamat proses 512 MiB. Tolak dokumen rusak, terenkripsi, bertanda tangan, formulir, lampiran dan aksi aktif yang terdeteksi. Draf maupun hasil tidak dikirim ke penyedia eksternal.
+
+Simulasi dua grup Bot 2 menggunakan sesi terverifikasi, SQLite di memori dan responder lokal. Sampel foto tunggal 161 ms, penggabungan 2 PDF 307 ms termasuk antrean dan kompresi 141–208 ms. Teks sintetis 2.088 → 1.126 byte, foto sintetis 865.546 → 291.380 byte. Hasil diperiksa dengan Poppler dan pypdf. Teks serta urutan halaman sesuai, foto potret dan lanskap utuh. Tidak mengukur transfer WhatsApp atau waktu di HP.
 
 ### Tahap 3 — Transkripsi dan AI
 

@@ -34,10 +34,11 @@ export async function withInput<T>(ctx: BotContext, media: InboundMediaDescripto
   }
 }
 
+// Callers with a draft can discard it only after a successful submission.
 export async function runLocalJob(
   ctx: BotContext, service: LocalMedia, lane: "light" | "heavy",
   process: (output: (ext: string) => string) => Promise<OutboundMediaPayload | string>,
-): Promise<void> {
+): Promise<boolean> {
   const files: string[] = [];
   let sending = false;
   try {
@@ -53,12 +54,14 @@ export async function runLocalJob(
     } else if (!await ctx.sendMedia(result, { requireAck: true })) {
       throw new LocalMediaError("Pengiriman belum dikonfirmasi WhatsApp. Periksa chat sebelum mencoba lagi.");
     }
+    return true;
   } catch (error) {
     if (error instanceof JobCancelledError) throw error;
     markCommandFailure();
     const message = error instanceof MediaQueueFullError || error instanceof LocalMediaError
       ? error.message : sending ? "Hasil gagal dikirim ke WhatsApp." : "Gagal memproses media. Periksa format dan isi berkas.";
     await ctx.reply(message);
+    return false;
   } finally {
     await Promise.all(files.map(file => rm(file, { force: true })));
   }
