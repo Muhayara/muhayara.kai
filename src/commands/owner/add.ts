@@ -171,10 +171,14 @@ export function createAddCommand(
     permission: "owner",
     cooldownMs: 0,
     async run(ctx, _args, rawArgs) {
+      if (ctx.isGroup && (rawArgs.trim() || ctx.quoted)) {
+        if (store.isGroupWhitelisted(ctx.chatId)) await ctx.reply("Tambahkan pengguna atau grup lain melalui DM Owner.");
+        return;
+      }
       const parsed = parseAddTargetInput(rawArgs);
 
       if (parsed.kind === "empty") {
-        // 1. Jika Owner me-reply pesan user (baik di DM maupun di grup) -> whitelist user tersebut
+        // 1. Jika Owner me-reply pesan user di DM -> whitelist user tersebut
         const quotedSender = ctx.quoted?.senderId ?? null;
         const quotedPn = isPnJid(quotedSender)
           ? quotedSender

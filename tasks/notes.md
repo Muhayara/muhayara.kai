@@ -4,6 +4,84 @@
 
 ---
 
+## Implementasi 44–46 · Bot 2
+
+- **44 selesai.** Pengelolaan whitelist, alias dan pencarian target lain hanya di DM Owner. Di grup yang diizinkan cukup petunjuk DM. Grup luar daftar tetap senyap kecuali Owner mengirim `.add` langsung tanpa argumen atau kutipan. Kebijakan `.health` tetap seperti sebelumnya karena perubahan akses diagnostik terpisah dari whitelist.
+- **45 selesai.** Penghapusan whitelist, pembatalan pengingat DM pending dan penghapusan referensi AI PN/LID berlangsung dalam transaksi. Sinyal akses lama dibatalkan setelah commit. Uji mencakup antrean, jawaban AI terlambat, penolakan setelah penambahan ulang, restart, Owner, mode terbuka dan tiga grup. Kiriman yang sudah diajukan dengan hasil tidak pasti tidak diulang otomatis.
+- **46 selesai.** Kunci `flock` pada database melindungi seluruh siklus backup, termasuk status akhir. Percobaan kedua keluar 75 tanpa mengubah status. Maintenance yang bertabrakan berhenti sampai dijalankan kembali. Uji dua proses, penghentian ketika unggah, retensi satu arsip dan akses konfigurasi gagal lulus. Uji terpisah dengan rclone tiruan yang menggantung berhenti setelah 35,14 detik dengan status parsial (2). Backup berikutnya berhasil (0). Memerlukan `flock` dan GNU `timeout` di host. Tidak ada konfigurasi baru di .env.
+- **Verifikasi.** Profil serta sesi Bot 2 diperiksa secara lokal. Simulasi tiga grup dan DM memakai normalizer, router, antrean dan scheduler asli dengan SQLite memori dan pengiriman tiruan. Puncak cgroup 115,9 MiB dari 768 MiB, dua CPU, swap nol, OOM nol. Tiga pekerjaan grup dan tiga pengingat grup selesai, antrean DM lama dibatalkan. Typecheck, 406 tes di 40 berkas pada batas yang sama, build dan pemindai rahasia lulus. Tidak ada akses VPS, pengiriman WhatsApp, unggahan Drive nyata atau perubahan database produksi.
+
+## Audit 5bc02c7 · Rencana prioritas 44–52
+
+**Status terkini** — 44–46 telah diimplementasikan secara lokal. 47–52 masih berupa usulan. Prioritas 1–43 tetap tercatat di bawah. Urutan mempertimbangkan privasi, keandalan backup, sumber daya dan dampak ke pengguna. Konfirmasi perubahan perilaku publik dengan Owner sebelum implementasi, terutama cakupan perintah grup dan pembatalan.
+
+### Dasar pemeriksaan
+
+- Audit lokal jalur akses, Router dan Sender, SQLite, pengingat, AI, draf, media, downloader, diagnostik, backup, deployment dan Gold pada commit `5bc02c7`. Fokus pada interaksi antarfitur. Hasil uji layanan eksternal dan kondisi VPS aktual belum dinilai dalam audit ini.
+- `pnpm typecheck`, `pnpm test --maxWorkers 1 --testTimeout 90000` (399/399 dalam 40 berkas, 74,85 detik), `pnpm build` dan 12 tes Python Gold offline lulus. Vitest dijalankan dengan batas 768 MiB, 2 CPU dan swap nonaktif. Pemindai rahasia proyek melaporkan 0 temuan pada 244 berkas kerja sebelum catatan ini ditambahkan. Pemindaian tersebut tidak mencakup seluruh riwayat Git.
+- Reproduksi di bawah memakai SQLite sementara atau memori, pesan, berkas dan respons sintetis. Pengujian tambahan ini belum menjadi tes regresi permanen. Tidak ada pesan WhatsApp nyata, unggahan Drive, perubahan database produksi, eksekusi Bot 3 atau akses VPS. Tidak ada perbaikan kode dalam audit ini.
+
+### Gelombang 1 · Privasi dan backup
+
+**44 · Batasi tujuan balasan Owner yang berisi data pribadi — tinggi, teruji.**
+
+- Router menerima `.wl list` dari Owner di grup. Balasan di grup yang sama memuat nomor pengguna, catatan dan JID grup lain. Hak menjalankan perintah sudah diperiksa, tetapi seluruh anggota bisa membaca balasannya. Jalur pengecualian grup di `src/core/connection.ts` dan `src/core/router.ts` juga mengizinkan `wl` secara umum. Lihat `src/commands/owner/whitelist.ts` dan `add.ts`.
+- Usulan awal hanya izinkan pengelolaan daftar dan pencarian target lain lewat DM Owner. Pertahankan `.add` tanpa argumen untuk grup tempat perintah dikirim. Di grup yang sudah diizinkan cukup arahkan Owner ke DM. Di grup luar daftar tetap senyap. Terapkan juga pada alias dan hasil pencarian ambigu. Tinjau apakah detail `.health` perlu kebijakan serupa.
+- Uji DM Owner, Owner PN dan LID di dua grup, grup di luar daftar serta pengguna biasa. Pastikan tidak ada nama, nomor, catatan atau JID lintas grup dalam balasan. Pastikan `.add` di grup tujuan tetap berjalan.
+
+**45 · Akhiri akses DM ketika pengguna dihapus dari whitelist — tinggi, teruji.**
+
+- Setelah `removeWhitelistedUser`, hasil pemeriksaan izin sudah negatif, tetapi satu pengingat DM jatuh tempo tetap diterima pengirim simulasi dan referensi sesi AI masih ada. `src/services/db/store.ts` hanya menghapus baris pengguna. `src/services/scheduler/scheduler-service.ts` memeriksa izin grup saja.
+- Untuk mode whitelist, tentukan kapan akses DM benar-benar berakhir. Saat itu, batalkan pengingat DM yang masih menunggu, hapus referensi AI lokal PN/LID, batalkan pekerjaan DM yang belum berjalan dan cek izin lagi sebelum pengiriman. Jaga riwayat kiriman yang sudah diajukan dengan hasil tidak pasti agar tidak dicoba otomatis. Jangan ikut menghapus pengingat grup yang masih sah. Lindungi Owner dan mode akses yang tidak bergantung pada whitelist.
+- Uji penghapusan saat menunggu antrean, respons AI terlambat, tambah ulang, restart dan identitas PN/LID. Pengingat lama tidak boleh hidup kembali. Pastikan DM lain serta grup tetap independen.
+
+**46 · Hindari status backup mundur saat pekerjaan bersamaan — tinggi, teruji.**
+
+- Dua proses `scripts/backup-db.sh` memakai database sementara yang sama dengan rclone tiruan. Proses pertama lambat dan gagal di Drive (keluar 2), proses kedua sukses lebih dahulu (keluar 0). Dua arsip tersedia, tetapi berkas status berubah dari `uploaded` ke `failed` untuk arsip lebih lama. Penggantian berkas atomik di `scripts/backup-status.mjs` belum menjamin urutan antarproses. Ini kasus terpisah dari izin baca rclone di VPS pada audit sebelumnya.
+- Koordinasikan backup manual dan terjadwal per database hingga rotasi dan unggahan selesai. Jika sibuk, kembalikan status khusus tanpa menimpa status yang sedang berjalan. Cegah hasil lama mengganti hasil baru. Selaraskan timeout `src/commands/owner/backup.ts` dengan penghentian proses anak dan penanganan di `scripts/maintain-server.sh`.
+- Uji dua proses pada detik sama dan berbeda, timeout upload, izin rclone ditolak, retensi satu arsip dan proses terputus. Status harus menunjuk snapshot terbaru yang benar. Kegagalan lokal menghentikan maintenance, sedangkan snapshot lokal valid dengan Drive gagal tetap mengizinkannya.
+
+### Gelombang 2 · Ruang sementara dan pengiriman
+
+**47 · Masukkan unduhan publik ke batas gabungan — teruji.**
+
+- `queuePublic` di `src/services/downloader/downloader-service.ts` memakai antrean tanpa membuka `DownloadWorkspace`. Dalam uji `sharedFile`, 1.024 byte ditulis ke berkas dan penghitung downloader masih 0. Jalur `.mediafire`, `.terabox` dan pengambilan paket stiker di `src/commands/downloader/public-links.ts` perlu ditinjau bersama. Batas per berkas dan pemeriksaan kapasitas Sender tetap ada.
+- Gunakan reservasi bersama untuk berkas publik sejak transfer hingga pembersihan setelah ACK. Jangan menahan slot jaringan saat menunggu ACK atau menghitung berkas fisik yang sama dua kali dalam satu anggaran.
+- Uji dua file publik dan satu album bersamaan, dengan dan tanpa Content-Length, pengiriman lambat, pembatalan dan kegagalan transfer. Pastikan 256 MiB gabungan, pengecualian satu dokumen besar saat sendirian, puncak terlihat di `.health resources` dan reservasi akhir nol.
+
+**48 · Kembalikan slot draf setelah akses grup dicabut dan batasi ukuran draf suara — teruji.**
+
+- Dua belas draf kosong `.pdf mulai` di satu grup masih memenuhi semua slot setelah pencabutan. Grup kedua ditolak sampai draf kedaluwarsa. Kunci berversi mencegah akses ke draf lama, tetapi tidak langsung membebaskan slot. Di penyimpanan draf suara, 10 berkas sintetis masing-masing 30 MiB diterima sekaligus. Total 300 MiB adalah ukuran logis berkas uji sparse, bukan pengukuran RAM atau blok disk.
+- Hubungkan siklus hidup draf di `src/commands/tools/pdf-batch.ts` dan `src/commands/media/soundsticker.ts` ke pencabutan izin. Tinjau juga tawaran video YouTube dan paket stiker. Tambahkan anggaran byte bersama untuk draf suara serta batas adil per chat setelah pengukuran. Jangan hapus berkas yang sedang dipakai proses aktif.
+- Uji pencabutan selama tambah/selesai, kedaluwarsa, pembatalan dan `.health clean all`. Grup lain langsung memperoleh slot, penanda berkas aktif dilepas tepat sekali, draf lama tidak kembali setelah tambah ulang.
+
+**49 · Pertahankan tiket untuk item yang belum dikirim saat `.ulang` berhenti — teruji.**
+
+- Tiga item berhasil disiapkan. Penolakan pertama menghentikan loop setelah satu panggilan Sender. `claim.finish` menghapus seluruh pilihan, sehingga nomor 3 tidak dapat diminta lagi. Laporan menyatukan yang belum dikirim dan yang hasilnya tidak pasti. Lihat `src/commands/downloader/ulang.ts` dan `src/services/downloader/album-retries.ts`.
+- Lacak hasil per indeks. Pertahankan sisa yang belum sempat diajukan ke Sender dengan masa berlaku asli. Bedakan gagal unduh, ditolak, belum dikirim dan ACK tidak pasti. Jangan mengulang otomatis atau memperpanjang tiket. Jangan mengirim ulang item sukses dan tidak pasti.
+- Uji penolakan awal/tengah, antrean penuh, timeout ACK, tiket serentak, pembatalan dan kedaluwarsa. Cek setiap nomor yang tersedia, jumlah panggilan CDN, serta statistik maksimal satu kali untuk album lengkap.
+
+### Gelombang 3 · Konsistensi dan efisiensi
+
+**50 · Samakan cakupan daftar dan pembatalan pengingat — perilaku teruji, kebijakan perlu dikonfirmasi.**
+
+- `.remind list` di grup hanya menampilkan isi grup tersebut. Dalam uji, pengguna yang sama dapat membatalkan pengingat miliknya di grup B lewat `.remind del` di grup A. `cancelReminderById` tidak menerima chat asal. Owner juga memiliki hak pembatalan global.
+- Usulan batasi pembatalan di grup ke grup aktif dengan syarat chat pada kueri SQLite. Pertahankan pengelolaan lintas chat milik pengguna dari DM. Sepakati apakah hak global Owner cukup dari DM. Uji nomor pengingat dari DM, dua grup, pengguna lain, alias dan pengingat yang sudah diklaim. Jangan membocorkan keberadaan pengingat di luar cakupan.
+
+**51 · Pisahkan deteksi pesan duplikat antar-chat — teruji sintetis, frekuensi nyata belum diketahui.**
+
+- Dua pesan sintetis dengan ID sama di grup berbeda menghasilkan satu diterima dan satu ditolak sebagai duplikat oleh `src/core/intake.ts`. Kunci pesan masuk dan induk HD hanya memakai ID. Belum ada bukti tabrakan ID pada trafik produksi.
+- Gunakan identitas chat yang konsisten bersama ID pesan, termasuk hubungan induk-anak HD. Tinjau penanda pesan bot sendiri secara terpisah. Uji dua grup, DM PN/LID, pengiriman ulang di chat sama, album sah dan unggahan HD ganda. Pertahankan batas cache dan pencegahan balasan ke pesan sendiri.
+
+**52 · Ukur penggunaan RAM dan jeda event loop pada respons AI — risiko dari telaah kode.**
+
+- `src/services/ai/ipv4-fetch.ts` menampung potongan respons, menggabungkannya, lalu mendekompresi secara sinkron sebelum membuat Response. Belum ada bukti gangguan VPS atau kehabisan memori dari jalur ini.
+- Ukur dua interaksi bersamaan dengan respons sintetis normal, besar, terkompresi dan terputus. Bandingkan puncak RAM, jeda event loop dan P95 `.ping`. Jika berdampak, batasi ukuran sebelum dan sesudah dekompresi serta evaluasi aliran asinkron. Pertahankan keep-alive, timeout, pembatalan dan perhitungan kuota tanpa retry tambahan.
+
+### Verifikasi saat implementasi berikutnya
+
+Mulai dari 44–46. Tambahkan tes regresi yang gagal pada versi awal untuk setiap temuan sebelum memperbaiki kode. Ulangi simulasi Bot 2 dengan tiga grup, DM, SQLite sementara, provider serta ACK tiruan, 768 MiB, dua CPU dan swap nonaktif. Catat puncak RAM, P95 teks, jumlah panggilan, berkas sisa dan hasil verifikasi. Pisahkan waktu proses internal dari waktu pesan muncul di HP. Tidak perlu mengakses produksi untuk tes ini.
+
 ## Prioritas 41–43 · Rencana Bot 2
 
 - **41.** Batasi gabungan berkas unduhan sejak respons CDN sampai pembersihan. Ukur puncak per tahap dan uji tiga grup bersamaan, CDN lambat, pembatalan, dokumen besar, P95 teks dan pembersihan.

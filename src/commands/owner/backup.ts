@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,6 +17,7 @@ function runBackupScript(
 ): Promise<{ readonly code: number | null; readonly output: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn("bash", [scriptPath], {
+      detached: process.platform !== "win32",
       env: {
         ...process.env,
         DB_PATH: path.resolve(dbPath),
@@ -24,9 +26,19 @@ function runBackupScript(
     });
 
     let combined = "";
+    // The shell may be waiting on rclone. Terminate its whole process group.
+    let force: NodeJS.Timeout | undefined;
+    const stop = (signal: NodeJS.Signals) => {
+      if (!child.pid) return;
+      try {
+        if (process.platform === "win32") child.kill(signal);
+        else process.kill(-child.pid, signal);
+      } catch { /* Already exited. */ }
+    };
     const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-    }, 60_000);
+      stop("SIGTERM");
+      force = setTimeout(() => stop("SIGKILL"), 3000);
+    }, 75_000);
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -43,6 +55,7 @@ function runBackupScript(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(force);
       resolve({ code, output: combined.trim() });
     });
   });
@@ -77,6 +90,11 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
         const res = await runBackupScript(scriptPath, deps.dbPath);
         const durationSec = ((Date.now() - startedAt) / 1000).toFixed(1);
 
+        if (res.code !== 0) markCommandFailure();
+        if (res.code === 75) {
+          await ctx.reply("Backup database ini masih berjalan. Periksa `.health backup` setelah selesai.");
+          return;
+        }
         if (res.code === 2) {
           deps.audit?.record({
             actorId: ctx.senderId,
@@ -140,6 +158,7 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
           ].join("\n"),
         );
       } catch {
+        markCommandFailure();
         void ctx.react("❌").catch(() => {});
         await ctx.reply("❌ *Backup gagal.* Periksa log layanan dan izin menjalankan skrip backup.");
       }

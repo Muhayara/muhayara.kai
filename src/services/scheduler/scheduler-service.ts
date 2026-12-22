@@ -160,6 +160,7 @@ export interface SchedulerServiceDeps {
   readonly logger: Logger;
   readonly audit?: AuditService;
   readonly isConnected?: () => boolean;
+  readonly canSendToDm?: (chatId: string) => boolean;
   readonly canSendToGroup?: (chatId: string) => boolean;
   readonly sendReminder: (params: ReminderDelivery) => Promise<ReminderResult>;
   readonly tickIntervalMs?: number;
@@ -231,8 +232,10 @@ export class SchedulerService {
         if (this.stopping) break;
         const isGroup = isGroupJid(row.chatId);
         // The batch and the Sender queue can each outlive a cancellation.
-        const hasAccess = () => !isGroup ||
-          (this.deps.canSendToGroup?.(row.chatId) ?? this.deps.store.isGroupWhitelisted(row.chatId));
+        const grant = !isGroup && this.deps.canSendToDm ? this.deps.store.grants.capture(row.chatId) : undefined;
+        const hasAccess = () => isGroup
+          ? (this.deps.canSendToGroup?.(row.chatId) ?? this.deps.store.isGroupWhitelisted(row.chatId))
+          : !grant?.signal.aborted && (this.deps.canSendToDm?.(row.chatId) ?? true);
         const canSend = () => {
           const { store } = this.deps;
           if (!store.isReminderPending(row.id)) return false;

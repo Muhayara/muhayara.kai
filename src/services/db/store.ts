@@ -152,7 +152,10 @@ export class BotDatabase {
   private readonly sqlite: DatabaseSync;
   private readonly resolvedDbPath: string | null;
 
-  constructor(dbPath: string, logger?: Logger) {
+  constructor(dbPath: string, logger?: Logger, private readonly dmPolicy: {
+    whitelist: boolean;
+    isOwner: (jid: string) => boolean;
+  } = { whitelist: true, isOwner: () => false }) {
     if (dbPath !== ":memory:") {
       const resolved = path.resolve(dbPath);
       this.resolvedDbPath = resolved;
@@ -461,8 +464,40 @@ export class BotDatabase {
   public removeWhitelistedUser(pnOrDigits: string): boolean {
     const pn = toPnJid(pnOrDigits);
     if (!pn) return false;
-    const res = this.sqlite.prepare(`DELETE FROM whitelisted_users WHERE pn = ?`).run(pn);
-    return Number(res.changes) > 0;
+    const revoked: string[] = [];
+    this.sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.sqlite.prepare("DELETE FROM whitelisted_users WHERE pn = ? RETURNING lid").get(pn);
+      if (row && this.dmPolicy.whitelist) {
+        const peers = new Set([pn]);
+        if (typeof row.lid === "string" && isLidJid(row.lid) && (this.getPnForLid(row.lid) ?? pn) === pn)
+          peers.add(row.lid);
+        for (const mapping of this.sqlite.prepare("SELECT lid FROM jid_mappings WHERE pn = ?").all(pn))
+          peers.add(String(mapping.lid));
+        if (![...peers].some(this.dmPolicy.isOwner)) {
+          for (const peer of peers) {
+            if (this.canSendDm(peer)) continue;
+            this.clearAiSession(peer);
+            this.sqlite.prepare("UPDATE reminders SET status='cancelled' WHERE chat_id=? AND status='pending'").run(peer);
+            revoked.push(peer);
+          }
+        }
+      }
+      this.sqlite.exec("COMMIT");
+      if (!row) return false;
+    } catch (error) {
+      this.sqlite.exec("ROLLBACK");
+      throw error;
+    }
+    for (const peer of revoked) this.grants.revoke(peer);
+    return true;
+  }
+
+  public canSendDm(peer: string): boolean {
+    if (!this.dmPolicy.whitelist || this.dmPolicy.isOwner(peer)) return true;
+    const lid = isLidJid(peer) ? peer : this.getLidForPn(peer);
+    const pn = isLidJid(peer) ? this.getPnForLid(peer) : peer;
+    return !!(pn && this.dmPolicy.isOwner(pn)) || this.isUserWhitelisted({ pn, lid });
   }
 
   public listWhitelistedUsers(): WhitelistedUserRow[] {

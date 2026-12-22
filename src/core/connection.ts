@@ -219,6 +219,12 @@ export class ConnectionManager {
     }
   }
 
+  public isOwnerPeer(jid: string): boolean {
+    const self = this.getBotSelfIdentifiers();
+    return jid === self.pn || jid === self.lid || this.ownerLids.has(jid) ||
+      (isPnJid(jid) && this.deps.env.ownerNumbers.includes(jidToDigits(jid)));
+  }
+
   public getActiveSocket(): WASocket | null {
     return this.activeSocket;
   }
@@ -803,8 +809,7 @@ export class ConnectionManager {
     const matchedPrefix = this.deps.env.prefixes.find((p) => text.startsWith(p));
     if (!matchedPrefix) return false;
 
-    const cmdWord = text.slice(matchedPrefix.length).trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-    return cmdWord === "add" || cmdWord === "wl" || cmdWord === "whitelist";
+    return text.slice(matchedPrefix.length).trim().toLowerCase() === "add";
   }
 
   /**

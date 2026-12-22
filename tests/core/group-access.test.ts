@@ -150,3 +150,37 @@ it("isolates View-Once messages, stubs and resend waiters by peer and grant", as
   cache.remember("123:4@lid", "id", media("dm"));
   expect(cache.get(pn, "id")?.caption).toBe("dm");
 });
+
+it("cancels queued DM jobs and leaves all three groups running", async () => {
+  const pn = "11111111@s.whatsapp.net";
+  const c = "3@g.us";
+  allow(c);
+  db.addWhitelistedUser({ pn, addedBy: "fixture" });
+  const queue = new MediaJobQueue(1);
+  const hold = gate();
+  const busy = queue.add(() => hold.promise);
+  const ran: string[] = [];
+  registry.register({ name: "test", category: "media", description: "fixture", cooldownMs: 0,
+    async run(ctx) { await queue.add(async () => { ran.push(ctx.chatId); }); },
+  });
+  const work = [a,b,c,pn].map(id => router.dispatch({ ...context(id), isGroup: id !== pn, senderId: pn }));
+  expect(queue.size).toBe(4);
+  db.removeWhitelistedUser(pn);
+  db.addWhitelistedUser({ pn, addedBy: "fixture" });
+  expect(queue.size).toBe(3);
+  hold.release();
+  await Promise.all([busy, ...work]);
+  expect(ran).toEqual([a,b,c]);
+});
+
+it.each([true,false])("preserves independent access for owner or open mode (owner=%s)", owner => {
+  const pn = "11111111@s.whatsapp.net";
+  const store = new BotDatabase(":memory:", undefined, { whitelist: owner, isOwner: id => owner && id === pn });
+  try {
+    store.addWhitelistedUser({ pn, addedBy: "fixture" });
+    const id = store.createReminder({ userId: pn, chatId: pn, message: "test", triggerAt: 1 }).id;
+    store.removeWhitelistedUser(pn);
+    expect(store.canSendDm(pn)).toBe(true);
+    expect(store.isReminderPending(id)).toBe(true);
+  } finally { store.close(); }
+});

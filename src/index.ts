@@ -149,14 +149,17 @@ async function main(): Promise<void> {
     ensureSoundStickerProtoPatched();
   }
 
-  const store = new BotDatabase(env.dbPath, logger);
+  let connectionRef: ConnectionManager | null = null;
+  const store = new BotDatabase(env.dbPath, logger, {
+    whitelist: env.accessMode === "whitelist",
+    isOwner: jid => connectionRef?.isOwnerPeer(jid) ?? false,
+  });
   const audit = new AuditService({ store, logger });
   audit.purgeExpired();
   store.purgeStaleAiSessions();
 
   const isSelfMode = env.accessMode === "self";
   const envBlacklistedGroupSet = new Set(env.blacklistedGroups ?? []);
-  let connectionRef: ConnectionManager | null = null;
   const intake = new IntakeFilter({
     dmOnly: env.dmOnly,
     selfOnly: isSelfMode,
@@ -229,6 +232,7 @@ async function main(): Promise<void> {
     audit,
     tmpRoot,
     isConnected: () => connection.getConnectionStatus().connected,
+    canSendToDm: jid => store.canSendDm(jid),
     canSendToGroup: (jid) => isSelfMode
       ? !envBlacklistedGroupSet.has(jid) && !store.isGroupBlacklisted(jid)
       : store.isGroupWhitelisted(jid),

@@ -1,4 +1,3 @@
-import { isGroupJid } from "../../utils/jid.js";
 import { requireAccess } from "../group-access.js";
 import { MediaJobQueue, MediaQueueFullError } from "../media-job-queue.js";
 import { readFile, stat } from "node:fs/promises";
@@ -575,7 +574,7 @@ export class AiService {
     if (state.count >= MAX_CHAT_REQUESTS) throw new MediaQueueFullError();
     const version = state.version;
     // Keep the original grant even for callers outside the router's async scope.
-    const grant = isGroupJid(params.chatId) ? this.store.grants.capture(params.chatId) : undefined;
+    const grant = this.store.grants.capture(params.chatId);
     const checkVersion = () => {
       requireAccess();
       grant?.signal.throwIfAborted();

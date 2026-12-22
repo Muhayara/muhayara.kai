@@ -26,6 +26,10 @@ export function createWhitelistCommand(
     permission: "owner",
     cooldownMs: 0,
     async run(ctx, args) {
+      if (ctx.isGroup) {
+        if (store.isGroupWhitelisted(ctx.chatId)) await ctx.reply("Kelola whitelist melalui DM Owner.");
+        return;
+      }
       const sub = (args[0] ?? "").trim().toLowerCase();
 
       if (!sub || sub === "help") {

@@ -80,12 +80,14 @@ export class CommandRouter {
 
     const self = this.accessMode === "self";
     const control = self ? command.name === "bl" && ctx.raw.key?.fromMe
-      : ctx.isOwner && (command.name === "add" || command.name === "wl");
+      : ctx.isOwner && command.name === "add" && parts.length === 1 && !ctx.quoted;
     if (ctx.isGroup && !control) {
       if (accessRevoked()) return;
       if (self ? this.store.isGroupBlacklisted(ctx.chatId) : !this.store.isGroupWhitelisted(ctx.chatId)) return;
     }
-    const grant = ctx.isGroup && !control ? this.store.grants.capture(ctx.chatId) : undefined;
+    const managedDm = !ctx.isGroup && !ctx.isOwner && ctx.isWhitelisted && this.accessMode === "whitelist";
+    const grant = managedDm ? this.store.grants.capture(ctx.senderId)
+      : ctx.isGroup && !control ? this.store.grants.capture(ctx.chatId) : undefined;
     const rawArgs = withoutPrefix.slice(parts[0]!.length).trim();
     return groupAccess.run(grant, () => this.execute(ctx, command, matchedPrefix, parts, rawArgs));
   }

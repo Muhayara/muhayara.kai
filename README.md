@@ -10,7 +10,8 @@ Log operasional Pino menyamarkan identitas WhatsApp, alamat media sementara dan 
 
 ## Fitur Aktif
 - **Core Aman Anti-Ban & Whitelist Selektif (DM + Grup):** Login **QR Terminal** / **Pairing Code**, `markOnlineOnConnect: false` (offline saat idle), identitas dual `@s.whatsapp.net` + `@lid`, serta `ACCESS_MODE=whitelist`:
-  - **User & Grup Whitelist Cerdas (`.add`, `.wl`):** Tambah nomor cepat (`.add 0812xxx` / `.add 62812xxx`), tambah grup berdasarkan pencarian nama (`.add <nama grup> [| catatan]` dengan deteksi grup ambigu), atau ketik `.add` langsung di dalam grup. Grup asing yang belum di-whitelist diabaikan **100% senyap**.
+  - Owner mengelola `.wl`, `.whitelist`, penambahan nomor dan pencarian grup melalui DM. Untuk mengizinkan grup saat ini, kirim `.add` di grup tanpa argumen dan tanpa membalas pesan. Grup di luar daftar tetap senyap untuk perintah lain.
+  - Ketika akses DM pengguna dicabut dalam mode whitelist, bot membatalkan pengingat DM yang menunggu, melepas antrean DM dan menghapus referensi sesi AI lokal. Akses grup yang sah tetap berjalan. Kiriman yang sudah diajukan ke WhatsApp tidak dapat ditarik kembali.
 - **Database `node:sqlite` Bawaan Node.js (`>= 22.13.0`):** Mode WAL tanpa kompilasi C++ (`node-gyp`), dilengkapi tabel `profile_names` untuk menyimpan nama profil WhatsApp asli (`pushName` / `notify`) lintas LID ↔ PN.
 - **Audit Log Standar Syslog/AAA & Auto Security Alert (`.logs`, `.logexport`):**
   - Laporan dan CSV hanya tersedia di DM Owner, termasuk lewat alias. Di grup, Owner mendapat petunjuk membuka DM. Anti-Link mencatat jenis tautan dan hasil penghapusan. Saat laporan dibaca, bot menyamarkan kode undangan di catatan lama tanpa mengubah SQLite.
@@ -175,6 +176,8 @@ Jika laporan album TikTok atau Instagram menawarkan tiket, pengirim asli dapat m
 `.health resources` memperlihatkan byte yang dipesan dan puncak berkas saat mengunduh, menormalisasi dan menunggu pengiriman. Downloader membatasi gabungan unduhan HTTP album hingga 256 MiB. Satu dokumen besar dapat memakai batas `MAX_MEDIA_MB` saat sendirian. Hasil alat eksternal diperiksa saat berganti tahap sehingga angka ini tidak mencakup semua penulisan sementara di sistem operasi.
 
 ### Versi layanan dan akses backup
+
+Backup memakai `flock` (util-linux) dan `timeout` (GNU coreutils). Satu proses memegang kunci per database hingga rotasi dan unggahan selesai. Kode keluar 75 berarti ada backup yang sedang berjalan. Maintenance yang bertabrakan berhenti dan perlu dijalankan lagi setelah backup selesai. Batas waktu unggah Drive 35 detik. Jika terlampaui, periksa `.health backup` dan Drive sebelum mencoba lagi.
 
 Jalankan `pnpm build` setelah memperbarui kode. Di mode produksi, `.health resources` membandingkan HEAD Git dengan identitas build di disk dan build yang dimuat proses. Jika HEAD berbeda, build ulang. Jika proses masih memakai build lama, restart layanan setelah build berhasil. Identitas commit tidak mendeteksi perubahan lokal yang belum di-commit.
 

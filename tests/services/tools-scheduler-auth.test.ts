@@ -515,3 +515,35 @@ describe("Slice 5 — SqliteAuthProvider (WAL Atomicity) & MultiFile -> SQLite 1
     }
   });
 });
+
+it("checks DM permission again at claim and never requeues an old rejection after re-add", async () => {
+  const store = new BotDatabase(":memory:");
+  try {
+    const pn = "10000001@s.whatsapp.net", lid = "10000002@lid";
+    const user = { pn, lid, addedBy: "fixture" };
+    store.addWhitelistedUser(user);
+    const create = () => store.createReminder({ chatId: lid, userId: pn, message: "test", triggerAt: 100 });
+    const first = create();
+    const scheduler = new SchedulerService({
+      store, logger: silentLogger, tmpRoot: os.tmpdir(), canSendToDm: id => store.canSendDm(id),
+      sendReminder: async delivery => {
+        if (store.isReminderPending(first.id)) {
+          store.removeWhitelistedUser(pn);
+          store.addWhitelistedUser(user);
+          expect(delivery.claim()).toBe(false);
+          return "skipped";
+        }
+        expect(delivery.claim()).toBe(true);
+        store.removeWhitelistedUser(pn);
+        store.addWhitelistedUser(user);
+        return "rejected";
+      },
+    });
+    await scheduler.processDueReminders(101);
+    expect(store.isReminderPending(first.id)).toBe(false);
+    const second = create();
+    await scheduler.processDueReminders(102);
+    expect(store.isReminderPending(second.id)).toBe(false);
+    expect(store.settleReminder(second.id, "pending")).toBe(false);
+  } finally { store.close(); }
+});

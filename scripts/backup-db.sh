@@ -25,6 +25,20 @@ if [ ! -f "${DB_FILE}" ]; then
   exit 1
 fi
 
+# One advisory lock per database inode, shared by cron and the Owner command.
+# Acquire before installing the status trap so a busy attempt cannot overwrite it.
+exec 9<"$DB_FILE"
+if flock -n -E 75 9; then
+  :
+else
+  lock_exit=$?
+  if [ "$lock_exit" = 75 ]; then
+    echo "[backup] Backup database ini masih berjalan." >&2
+    exit 75
+  fi
+  exit 1
+fi
+
 # Status is best effort. It must never change the backup/maintenance exit code.
 drive_status=local-failure
 write_status() {
@@ -40,6 +54,7 @@ finish_backup() {
 }
 staging=
 trap finish_backup EXIT
+trap 'if [[ "$drive_status" == failed || "$drive_status" == pending ]]; then drive_status=failed; exit 2; fi; exit 1' TERM INT
 
 mkdir -p "${BACKUP_DIR}"
 chmod 700 "${BACKUP_DIR}"
@@ -117,7 +132,7 @@ if (( ${#RCLONE_CFG_ARGS[@]} )) && [[ ! -f "${RCLONE_CFG_ARGS[1]}" || ! -r "${RC
   exit 2
 fi
 
-if ! RCLONE_REMOTES="$(rclone "${RCLONE_CFG_ARGS[@]}" listremotes)"; then
+if ! RCLONE_REMOTES="$(timeout --foreground -k 2s 8s rclone "${RCLONE_CFG_ARGS[@]}" listremotes)"; then
   echo "⚠️  [backup] Google Drive: GAGAL membaca daftar remote (backup lokal tetap aman)." >&2
   exit 2
 fi
@@ -129,12 +144,12 @@ if ! grep -Fxq -- "${RCLONE_REMOTE_NAME}:" <<< "${RCLONE_REMOTES}"; then
 fi
 
 echo "☁️  [backup] Mengunggah ke ${RCLONE_DEST} via rclone..."
-if ! rclone "${RCLONE_CFG_ARGS[@]}" copy "${GZ_OUT}" "${RCLONE_DEST}"; then
+if ! timeout --foreground -k 2s 35s rclone "${RCLONE_CFG_ARGS[@]}" copy "${GZ_OUT}" "${RCLONE_DEST}"; then
   echo "⚠️  [backup] Google Drive: GAGAL unggah ke ${RCLONE_DEST} (backup lokal tetap aman)." >&2
   exit 2
 fi
 
 drive_status=uploaded
 # Bersihkan arsip Google Drive pada folder host ini yang lebih lama dari 35 hari
-rclone "${RCLONE_CFG_ARGS[@]}" delete "${RCLONE_DEST}" --include "bot-*.db.gz" --min-age 35d >/dev/null 2>&1 || true
+timeout --foreground -k 2s 6s rclone "${RCLONE_CFG_ARGS[@]}" delete "${RCLONE_DEST}" --include "bot-*.db.gz" --min-age 35d >/dev/null 2>&1 || true
 echo "✅ [backup] Google Drive: Berhasil diunggah ke ${RCLONE_DEST}"

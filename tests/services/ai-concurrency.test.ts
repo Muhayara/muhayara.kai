@@ -148,3 +148,43 @@ it("rolls back whitelist removal when the session cannot be deleted", () => {
   expect(db.isGroupWhitelisted(jid)).toBe(true);
   expect(original.signal.aborted).toBe(false);
 });
+
+it("revokes DM sessions and reminders by PN and LID through re-add and restart", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dm-revoke-"));
+  const file = path.join(tmp, "test.db");
+  let store = new BotDatabase(file);
+  const pn = "11111111@s.whatsapp.net", lid = "22222222@lid";
+  const user = { pn, lid, addedBy: "fixture" };
+  const wait = barrier();
+  try {
+    store.addWhitelistedUser(user);
+    const ai = makeAi(async req => {
+      if (req.input === "late") await wait.promise;
+      return { id: "fixture", output_text: "answer" };
+    }, store);
+    const chats = [pn, lid, "1@g.us", "2@g.us", "3@g.us", "33333333@s.whatsapp.net"];
+    for (const chatId of chats) {
+      await ai.ask({ ...input, chatId });
+      store.createReminder({ chatId, userId: pn, message: "fixture", triggerAt: 1 });
+    }
+    const outstanding = store.createReminder({ chatId: lid, userId: pn, message: "sent", triggerAt: 1 });
+    store.updateReminderStatus(outstanding.id, "unconfirmed");
+    const late = ai.ask({ ...input, chatId: lid, prompt: "late" });
+    const pending = Promise.allSettled([late]);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(store.removeWhitelistedUser(pn)).toBe(true);
+    expect(store.canSendDm(lid)).toBe(false);
+    store.addWhitelistedUser(user);
+    wait.release();
+    expect((await pending)[0]?.status).toBe("rejected");
+    store.close();
+    store = new BotDatabase(file);
+    expect(store.listDuePendingReminders(2, 20).map(r => r.chatId)).toEqual(chats.slice(2));
+    expect(store.settleReminder(outstanding.id, "done")).toBe(true);
+    expect(chats.map(id => Boolean(store.getAiSession(id)))).toEqual([false,false,true,true,true,true]);
+  } finally {
+    wait.release();
+    store.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

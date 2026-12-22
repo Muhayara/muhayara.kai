@@ -188,6 +188,26 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     expect(replies.at(-1)?.text).toMatch(/khusus owner/i);
   });
 
+  it("only allows bare .add in unlisted groups and redirects sensitive owner controls to DM", async () => {
+    const owner = ownerNumber + "@s.whatsapp.net";
+    db.upsertJidMapping("101@lid", owner);
+    db.addWhitelistedUser({ pn: "123456789", note: "secret-note", addedBy: owner });
+    const [a,b,c] = participatingGroups.map(g => g.jid) as [string,string,string];
+    for (const chat of [a,b]) await router.dispatch(makeCtx(owner, ".add", chat));
+    replies.length = 0;
+    for (const sender of [owner, "101@lid"]) {
+      for (const text of [".wl list", "!whitelist ls", ".add Tim NOC", ".wl del Keluarga Besar"]) {
+        await router.dispatch(makeCtx(sender, text, c));
+        await router.dispatch(makeCtx(sender, text, a));
+      }
+    }
+    expect(replies).toHaveLength(8);
+    expect(replies.every(r => r.chatId === a && r.text.includes("DM Owner"))).toBe(true);
+    expect(db.listWhitelistedGroups()).toHaveLength(2);
+    await router.dispatch(makeCtx(owner, ".wl list"));
+    expect(replies.at(-1)?.text).toContain("secret-note");
+  });
+
   it("supports Slice 2 group whitelist via .add <nama grup>, ambiguous match protection, in-group .add, .wl list, and .wl del", async () => {
     const ownerJid = `${ownerNumber}@s.whatsapp.net`;
     const memberJid = "628777111222@s.whatsapp.net";

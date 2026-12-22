@@ -18,6 +18,7 @@ bash "${SCRIPT_DIR}/backup-db.sh" || backup_exit=$?
 case "$backup_exit" in
   0) ;;
   2) echo "⚠️  [maintain] Snapshot lokal berhasil. Maintenance lanjut meski backup Drive gagal." >&2 ;;
+  75) echo "[maintain] Backup lain masih berjalan. Maintenance ditunda." >&2; exit 75 ;;
   *) exit "$backup_exit" ;;
 esac
 

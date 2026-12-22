@@ -1,6 +1,7 @@
 import { BotDatabase } from "../../src/services/db/store.js";
 import { backupReport } from "../../src/services/health/backup-status.js";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -226,3 +227,44 @@ it("checks the rclone config before upload and keeps paths and command output ou
     expect(reply).not.toContain("/private");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+it("locks the database across manual and scheduled backups through Drive and releases on termination", async () => {
+  const { setTimeout: sleep } = await import("node:timers/promises");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wa-lock-"));
+  const file = path.join(root, "test.db");
+  const status = file + ".backup-status.json";
+  const env = { PATH: root + ":" + process.env.PATH, DB_PATH: file, BACKUP_DIR: root + "/archives",
+    RCLONE_CONFIG: root + "/mock.conf", BACKUP_KEEP_COUNT: "1", TEST_ROOT: root };
+  let child: import("node:child_process").ChildProcess | undefined;
+  try {
+    new BotDatabase(file).close();
+    fs.writeFileSync(env.RCLONE_CONFIG, "");
+    fs.writeFileSync(root + "/sudo", "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    fs.writeFileSync(root + "/rclone", `#!/bin/sh
+case "$3" in
+  listremotes) echo gdrive: ;;
+  copy) if [ "$HOLD" = yes ]; then touch "$TEST_ROOT/started"; exec sleep 20; fi ;;
+esac
+`, { mode: 0o700 });
+    child = spawn("bash", ["scripts/backup-db.sh"], { detached: true, env: { ...env, HOLD: "yes" }, stdio: "ignore" });
+    const done = once(child, "close");
+    for (let i=0; i<100 && !fs.existsSync(root + "/started"); i++) await sleep(50);
+    expect(fs.existsSync(root + "/started")).toBe(true);
+    const pending = fs.readFileSync(status, "utf8");
+    for (const script of ["backup-db.sh", "maintain-server.sh"]) {
+      // Keep maintenance isolated even if a future change removes the lock.
+      expect(spawnSync("bash", ["scripts/" + script], { env }).status).toBe(75);
+      expect(fs.readFileSync(status, "utf8")).toBe(pending);
+      await sleep(1050);
+    }
+    process.kill(-child.pid!, "SIGTERM");
+    expect((await done)[0]).toBe(2);
+    expect(JSON.parse(fs.readFileSync(status, "utf8")).snapshot.drive).toBe("failed");
+    expect(spawnSync("bash", ["scripts/backup-db.sh"], { env }).status).toBe(0);
+    expect(JSON.parse(fs.readFileSync(status, "utf8")).snapshot.drive).toBe("uploaded");
+    expect(fs.readdirSync(env.BACKUP_DIR)).toHaveLength(1);
+  } finally {
+    if (child?.pid && child.exitCode === null && !child.signalCode) process.kill(-child.pid, "SIGKILL");
+    fs.rmSync(root, { recursive:true, force:true });
+  }
+}, 15000);

@@ -18,7 +18,7 @@ export class GroupGrants {
     const old = this.grants.get(chatId);
     if (!old) return;
     this.replace(chatId, old.access.version + 1);
-    old.controller.abort(new Error("Akses grup telah dicabut."));
+    old.controller.abort(new Error("Akses chat telah dicabut."));
   }
 
   private replace(chatId: string, version: number) {
