@@ -36,7 +36,11 @@ async function failure(ctx: BotContext, err: unknown, limit: number, progress = 
 }
 
 async function send(ctx: BotContext, payload: OutboundMediaPayload) {
-  if (!await ctx.sendMedia(payload, { requireAck: true }).catch(() => undefined))
+  const sent = await ctx.sendMedia(payload, { requireAck: true }).catch(err => {
+    if (err instanceof MediaQueueFullError || err instanceof JobCancelledError) throw err;
+    return undefined;
+  });
+  if (!sent)
     throw new LocalMediaError("Pengiriman belum dikonfirmasi WhatsApp. Periksa chat sebelum mencoba lagi.");
 }
 

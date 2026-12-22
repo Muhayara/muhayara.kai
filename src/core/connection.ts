@@ -1,3 +1,4 @@
+import { InFlight } from "../services/in-flight.js";
 import { accessRevoked, groupAccess, requireAccess } from "../services/group-access.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -140,6 +141,7 @@ export class ConnectionManager {
   private totalReconnects = 0;
   private isConnected = false;
   private socketGeneration = 0;
+  private readonly inbound = new InFlight();
   private stopping = false;
   private disconnectedSinceMs: number | null = null;
   private botSelfName: string | null = null;
@@ -1380,7 +1382,7 @@ export class ConnectionManager {
         event: BaileysEventMap["group-participants.update"],
       ): void => {
         this.groupMetadataCache.delete(event.id);
-        if (this.deps.env.accessMode === "self") {
+        if (this.stopping || this.deps.env.accessMode === "self") {
           return;
         }
 
@@ -1394,7 +1396,7 @@ export class ConnectionManager {
         if (isJoin && !groupSettings.welcome) return;
         if (!isJoin && !groupSettings.goodbye) return;
 
-        void groupAccess.run(this.deps.store.grants.capture(event.id), async () => {
+        void this.inbound.track(groupAccess.run(this.deps.store.grants.capture(event.id), async () => {
           try {
             const rawParticipants = Array.isArray(event.participants) ? event.participants : [];
             const botSelf = this.getBotSelfIdentifiers();
@@ -1433,7 +1435,7 @@ export class ConnectionManager {
               "Gagal mengirim pesan welcome/goodbye grup",
             );
           }
-        });
+        }));
       };
       sock.ev.on("group-participants.update", onGroupParticipantsUpdate);
       this.socketDisposers.push(() =>
@@ -1632,8 +1634,9 @@ export class ConnectionManager {
       this.socketDisposers.push(() => sock.ev.off("messages.update", onMessagesUpdate));
 
       const onMessagesUpsert = (upsert: BaileysEventMap["messages.upsert"]): void => {
+        if (this.stopping) return;
         const receivedAtMonotonicMs = performance.now();
-        void (async () => {
+        void this.inbound.track((async () => {
           if (generation !== this.socketGeneration || this.stopping) return;
 
           // Simpan metadata View-Once ke RAM pada tipe "notify" maupun "append" (offline sync / PDO resend)
@@ -1716,7 +1719,7 @@ export class ConnectionManager {
               });
             }
           }));
-        })().catch((err: unknown) => {
+        })()).catch((err: unknown) => {
           this.deps.logger.error({ err: String(err) }, "Error pada handler messages.upsert");
         });
       };
@@ -1741,6 +1744,11 @@ export class ConnectionManager {
         this.scheduleReconnect(Math.min(3_000 * 2 ** (this.retryAttempt - 1), 60_000));
       });
     }, delayMs);
+  }
+
+  public stopAccepting(): Promise<void> {
+    this.stopping = true;
+    return this.inbound.idle();
   }
 
   public async stop(): Promise<void> {

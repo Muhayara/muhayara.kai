@@ -337,6 +337,7 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
   beforeEach(() => {
     db = new BotDatabase(":memory:");
     workDir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-delivery-"));
+    for (const file of ["a.jpg", "b.jpg", "sample.jpg"]) fs.writeFileSync(path.join(workDir, file), "fixture");
     delivery = new DownloaderService(parseEnv({ OWNER_NUMBERS: "12345678", DB_PATH: path.join(workDir, "test.db") }),
       db, createLogger("silent"));
   });
@@ -467,13 +468,13 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
       let socket = { ws, sendMessage: send } as unknown as WASocket;
       const sender = new Sender(() => socket, new IntakeFilter({ dmOnly: false }), createLogger("silent"), workDir);
       const text = sender.reply("a@g.us", "old");
-      const upload = sender.sendMedia("a@g.us", { kind: "image", filePath: "a.jpg" }, undefined, { requireAck: true });
+      const upload = sender.sendMedia("a@g.us", { kind: "image", filePath: path.join(workDir, "a.jpg") }, undefined, { requireAck: true });
       await vi.advanceTimersByTimeAsync(1);
       expect(send).toHaveBeenCalledTimes(2);
       const fresh = vi.fn(async () => ({ key: { id: "new" } }));
       socket = { ws: Object.assign(new EventEmitter(), { isOpen: true }), sendMessage: fresh } as unknown as WASocket;
       const reply = sender.reply("b@g.us", "next");
-      const next = sender.sendMedia("b@g.us", { kind: "image", filePath: "b.jpg" });
+      const next = sender.sendMedia("b@g.us", { kind: "image", filePath: path.join(workDir, "b.jpg") });
       if (mode === "disconnect") ws.emit("close");
       else {
         await vi.advanceTimersByTimeAsync(15_001);
@@ -511,7 +512,7 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
       const ctx = makeCtx([], []);
       const cleanup = vi.fn(async () => {});
       vi.spyOn(delivery, "download").mockResolvedValue({
-        files: [{ kind: "image", filePath: "sample.jpg" }], errors: [], cleanup,
+        files: [{ kind: "image", filePath: path.join(workDir, "sample.jpg") }], errors: [], cleanup,
       });
       vi.useFakeTimers();
       try {
@@ -527,6 +528,54 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
         vi.useRealTimers();
       }
     });
+
+  it.each(["accepted", "rejected", "missing", "deadline"])("drains pending ACKs on shutdown without replay (%s)", async mode => {
+    const ws = Object.assign(new EventEmitter(), { isOpen: true });
+    let id = "";
+    const sendMessage = vi.fn(async (_chat: string, _data: unknown, options: { messageId: string }) => {
+      id = options.messageId;
+      return { key: { id } };
+    });
+    const socket = { ws, sendMessage } as unknown as WASocket;
+    const sender = new Sender(() => socket, new IntakeFilter({ dmOnly: false }), createLogger("silent"), workDir);
+    const ctx = makeCtx([], []);
+    const cleanup = vi.fn(async () => {});
+    vi.spyOn(delivery, "download").mockResolvedValue({
+      files: [{ kind: "image", filePath: path.join(workDir, "sample.jpg") }], errors: [], cleanup,
+    });
+    vi.useFakeTimers();
+    try {
+      const job = createDlCommand(delivery).run({
+        ...ctx, sendMedia: (media, options) => sender.sendMedia(ctx.chatId, media, undefined, options),
+      }, [], ctx.text);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(id).toBeTruthy();
+      expect(sender.getQueueStats().every(q => !q.running && !q.queued)).toBe(true);
+      let done = false;
+      const drained = sender.drain(mode === "deadline" ? 50 : 12000).then(ok => { done = true; return ok; });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(done).toBe(false);
+      expect(sender.mediaCapacity.snapshot().outstanding).toBe(1);
+      expect(db.getUserDownloadStats(ctx.senderId)).toEqual([]);
+      const ack = () => ws.emit("TAG:" + id, { tag: "ack", attrs: {
+        class: "message", id, error: mode === "rejected" ? "403" : undefined,
+      } });
+      if (mode === "deadline") {
+        await vi.advanceTimersByTimeAsync(31);
+        expect(await drained).toBe(false);
+        ws.emit("close");
+      } else if (mode === "missing") await vi.advanceTimersByTimeAsync(10_001);
+      else ack();
+      expect(await drained).toBe(mode !== "deadline");
+      ack();
+      await job;
+      expect(db.getUserDownloadStats(ctx.senderId)[0]?.count ?? 0).toBe(mode === "accepted" ? 1 : 0);
+      expect(sender.mediaCapacity.snapshot().outstanding).toBe(0);
+      expect(sendMessage).toHaveBeenCalledOnce();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(ws.eventNames()).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
 
   it("does not count partial albums, thrown uploads or missing ACKs, and counts document fallback once", async () => {
     const file = { kind: "video" as const, filePath: "video.mp4", sizeBytes: 75 * 1024 * 1024 };

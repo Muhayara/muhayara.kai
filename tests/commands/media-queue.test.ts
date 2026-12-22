@@ -28,6 +28,8 @@ import { CommandRouter } from "../../src/core/router.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 import { Sender } from "../../src/core/sender.js";
 import type { BotContext, InboundMediaDescriptor } from "../../src/core/types.js";
+import { CommandJobs, replyGuard } from "../../src/services/command-jobs.js";
+import { MediaCapacity } from "../../src/services/media-capacity.js";
 import { commandChat, MediaJobQueue, MediaQueueFullError } from "../../src/services/media-job-queue.js";
 import { StickerService } from "../../src/services/media/sticker-service.js";
 
@@ -71,6 +73,103 @@ function makeCtx(kind: "sticker" | "video" | "audio") {
 }
 
 describe("Media queue admission", () => {
+  it("bounds upload bytes including sound pairs and frees reservations after failure", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-capacity-"));
+    const cap = new MediaCapacity(8, 2);
+    const audio = path.join(dir, "sound");
+    const image = path.join(dir, "image");
+    fs.writeFileSync(audio, "12345");
+    fs.writeFileSync(image, "123");
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const active = cap.upload([image, audio], () => hold);
+      expect(cap.snapshot()).toMatchObject({ outstanding: 1, bytes: 8 });
+      const expensive = vi.fn(async () => {});
+      await expect(cap.upload([image], expensive)).rejects.toBeInstanceOf(MediaQueueFullError);
+      await expect(cap.run(makeCtx("video"), expensive)).rejects.toBeInstanceOf(MediaQueueFullError);
+      expect(expensive).not.toHaveBeenCalled();
+      release();
+      await active;
+      await expect(cap.upload([audio], async () => { throw new Error("offline"); })).rejects.toThrow("offline");
+      expect(cap.snapshot()).toEqual({ outstanding: 0, bytes: 0, waiting: 0 });
+    } finally {
+      release();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows a large single file exclusively and limits the number of small uploads", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-large-"));
+    const cap = new MediaCapacity(8, 2, 12);
+    const file = path.join(root, "big");
+    const small = path.join(root, "small");
+    fs.writeFileSync(file, "123456789012");
+    fs.writeFileSync(small, "1");
+    const send = vi.fn(async () => {});
+    try {
+      await cap.upload([file], async () => {
+        expect(cap.snapshot().bytes).toBe(12);
+        await expect(cap.upload([small], send)).rejects.toBeInstanceOf(MediaQueueFullError);
+        await expect(cap.run(makeCtx("video"), send)).rejects.toBeInstanceOf(MediaQueueFullError);
+      });
+      await cap.upload([small], async () => {
+        await expect(cap.upload([file], send)).rejects.toBeInstanceOf(MediaQueueFullError);
+        await cap.upload([small], async () => {
+          await expect(cap.upload([small], send)).rejects.toBeInstanceOf(MediaQueueFullError);
+        });
+      });
+      fs.appendFileSync(file, "x");
+      await expect(cap.upload([file], send)).rejects.toBeInstanceOf(MediaQueueFullError);
+      expect(send).not.toHaveBeenCalled();
+      expect(cap.snapshot().bytes).toBe(0);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("bounds producers before rendering and lets the owner cancel a waiter", async () => {
+    const cap = new MediaCapacity(100, 1);
+    const jobs = new CommandJobs();
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const first = cap.run(makeCtx("video"), () => hold);
+    const render = vi.fn(async () => {});
+    const waiting = jobs.run("second", "brat", () => cap.run(makeCtx("video"), render));
+    try {
+      await expect(cap.run(makeCtx("video"), render)).rejects.toBeInstanceOf(MediaQueueFullError);
+      const [job] = jobs.list("second");
+      expect(job?.waiting).toBe(true);
+      expect(jobs.cancel("first", job!.id)).toBe("missing");
+      expect(jobs.cancel("second", job!.id)).toBe("cancelled");
+      await expect(waiting).rejects.toThrow("dibatalkan");
+      expect(render).not.toHaveBeenCalled();
+      expect(cap.snapshot().waiting).toBe(0);
+    } finally { release(); await first; }
+  });
+
+  it("drops a stale yt reply at dequeue and shares the shutdown deadline with producers", async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const sendMessage = vi.fn(async () => { await hold; return { key: { id: "sent" } }; });
+    const socket = { sendMessage } as unknown as WASocket;
+    const sender = new Sender(() => socket, new IntakeFilter({ dmOnly: false }), pino({ level: "silent" }), os.tmpdir());
+    try {
+      const first = sender.reply("a@g.us", "busy");
+      let current = true;
+      const stale = replyGuard.run(() => current, () => sender.reply("b@g.us", "menu"));
+      current = false;
+      const producer = new Promise<void>(resolve => setTimeout(resolve, 40));
+      const draining = sender.drain(50, producer);
+      await vi.advanceTimersByTimeAsync(51);
+      expect(await draining).toBe(false);
+      release();
+      expect(await first).toBe("sent");
+      expect(await stale).toBeUndefined();
+      expect(sendMessage).toHaveBeenCalledOnce();
+      expect(await sender.drain()).toBe(true);
+    } finally { release(); vi.useRealTimers(); }
+  });
+
   it("lets a simultaneous reply start first and preserves reaction order", async () => {
     const order: string[] = [];
     const socket = {
@@ -408,7 +507,8 @@ describe("Chat isolation and temp cleanup", () => {
   const other = "10002@s.whatsapp.net";
 
   function chat(chatId: string, senderId = user, kind: "sticker" | "audio" = "audio") {
-    return { ...makeCtx(kind), chatId, isGroup: chatId.endsWith("@g.us"), senderId, senderPn: senderId };
+    const ctx = makeCtx(kind);
+    return { ...ctx, quoted: { ...ctx.quoted, stanzaId: "reply" }, chatId, isGroup: chatId.endsWith("@g.us"), senderId, senderPn: senderId };
   }
 
   it("limits queue control to sender + chat, returns slots immediately and preserves turns", async () => {
@@ -748,6 +848,89 @@ describe("Chat isolation and temp cleanup", () => {
       await yt.run(chat(b), ["0"], "0");
       for (const ctx of contexts) await yt.run(ctx, ["1"], "1");
       expect(download.mock.calls.map(([arg]) => arg.url)).toEqual([0, 2, 3].map(i => "https://youtu.be/GoldTest00" + i));
+    } finally {
+      store.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels a yt search during preflight without waiting for the command cooldown", async () => {
+    const store = groupStore();
+    const registry = new CommandRegistry();
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const router = new CommandRouter({
+      prefixes: ["."], accessMode: "whitelist", registry, store,
+      preflight: async (_, args) => { if (args[0] !== "0") await hold; return undefined; },
+    });
+    const run = vi.fn(async () => {});
+    registry.register({ ...createYtCommand({} as DownloaderService), run });
+    const ctx = { ...chat(a), isOwner: false, quoted: null };
+    try {
+      const delayed = router.dispatch({ ...ctx, text: ".yt https://youtu.be/GoldTest001" });
+      await router.dispatch({ ...ctx, text: ".yt 0" });
+      release();
+      await delayed;
+      expect(run).toHaveBeenCalledOnce();
+      expect(run).toHaveBeenCalledWith(expect.anything(), ["0"], "0");
+    } finally { release(); store.close(); }
+  });
+
+  it("only publishes the newest yt menu, even after cancellation, stale replies or a late alternative", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-order-"));
+    const store = groupStore();
+    try {
+      const service = new DownloaderService(parseEnv({ OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "bot.db") }), store, pino({ level: "silent" }));
+      const yt = createYtCommand(service);
+      const old = "https://youtu.be/GoldTest001";
+      const latest = "https://youtu.be/GoldTest002";
+      const ctx = { ...chat(a), quoted: null, reply: vi.fn(async (_text: string): Promise<string | undefined> => "new") };
+      const key = draftKey(ctx);
+      let resume!: () => void;
+      const delay = () => new Promise<void>(resolve => { resume = resolve; });
+      vi.spyOn(service, "analyzeYoutube").mockImplementation(async url => {
+        if (url === old) await delay();
+        return { url, title: url, id: "test", durationSec: 10, uploader: "Test",
+          options: [{ key: "720", label: "720p", estimatedBytes: null }] };
+      });
+      const older = yt.run(ctx, [old], old);
+      await yt.run(ctx, [latest], latest);
+      resume();
+      await older;
+      expect(ctx.reply).toHaveBeenCalledOnce();
+      const download = vi.spyOn(service, "download");
+      for (const arg of ["1", "0"]) {
+        await yt.run({ ...ctx, quoted: { ...chat(a).quoted, stanzaId: "old" } }, [arg], arg);
+        expect(service.getPendingYoutubeChoice(key)?.url).toBe(latest);
+      }
+      expect(download).not.toHaveBeenCalled();
+      const cancelled = yt.run(ctx, [old], old);
+      await yt.run(ctx, ["0"], "0");
+      resume();
+      await cancelled;
+      expect(service.getPendingYoutubeChoice(key)).toBeUndefined();
+      ctx.reply.mockResolvedValueOnce(undefined);
+      await yt.run(ctx, [latest], latest);
+      expect(service.getPendingYoutubeChoice(key)).toBeUndefined();
+
+      const filePath = path.join(root, "late.mp4");
+      const cleanup = vi.fn(async () => { fs.rmSync(filePath, { force: true }); });
+      download.mockImplementationOnce(async () => {
+        await delay();
+        fs.writeFileSync(filePath, "video");
+        return { youtubeAlternative: { height: 360, file: { kind: "video", filePath } },
+          files: [], errors: [], cleanup };
+      });
+      const late = yt.run(ctx, ["1080", old], "1080 " + old);
+      await yt.run(ctx, [latest], latest);
+      resume();
+      await late;
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(ctx.reply).not.toHaveBeenCalledWith(expect.stringContaining("360p"));
+      expect(service.getPendingYoutubeChoice(key)).toMatchObject({ menuId: "new", url: latest });
+      download.mockResolvedValue({ files: [], errors: ["fixture"], async cleanup() {} });
+      await yt.run({ ...ctx, quoted: { ...chat(a).quoted, stanzaId: "new" } }, ["1"], "1");
+      expect(download.mock.calls.at(-1)?.[0].url).toBe(latest);
     } finally {
       store.close();
       fs.rmSync(root, { recursive: true, force: true });

@@ -2,6 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { groupAccess } from "./group-access.js";
 import { randomInt } from "node:crypto";
 
+// A menu can become stale while it waits for the text queue.
+export const replyGuard = new AsyncLocalStorage<() => boolean>();
+
 export class JobCancelledError extends Error {
   constructor() {
     super("Pekerjaan dibatalkan.");

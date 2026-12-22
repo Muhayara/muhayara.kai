@@ -1,4 +1,5 @@
-import { JobCancelledError } from "../../services/command-jobs.js";
+import type { MediaCapacity } from "../../services/media-capacity.js";
+import { JobCancelledError, replyGuard } from "../../services/command-jobs.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import { MEDIA_QUEUE_FULL_MESSAGE, MediaQueueFullError } from "../../services/media-job-queue.js";
 import { draftKey } from "../../core/draft-key.js";
@@ -31,6 +32,7 @@ function formatSizeEst(bytes: number | null, maxWhatsappMb: number): string {
 export function createYtCommand(
   downloader: DownloaderService,
   defaultPrefix: string = ".",
+  capacity?: MediaCapacity,
 ): Command {
   return {
     name: "yt",
@@ -43,21 +45,25 @@ export function createYtCommand(
     async run(ctx, args, rawArgs) {
       const key = draftKey(ctx);
       const firstArg = args[0]?.trim().toLowerCase();
+      const admit = (task: () => Promise<void>) => capacity ? capacity.run(ctx, task) : task();
+      const outdated = () => ctx.reply("Menu YouTube ini sudah tidak aktif. Gunakan menu terbaru di chat ini.");
 
       // 1. User memilih nomor dari hasil analisa `.yt <link>` sebelumnya (contoh: `.yt 2` atau `.yt 0`)
       if (firstArg && /^\d+$/.test(firstArg) && args.length === 1) {
         const pending = downloader.getPendingYoutubeChoice(key);
+        if (ctx.quoted?.stanzaId && ctx.quoted.stanzaId !== pending?.menuId) {
+          await outdated();
+          return;
+        }
+        const choiceNum = Number(firstArg);
+        if (choiceNum === 0 && downloader.cancelYoutubeRequest(key)) {
+          await ctx.reply("🚫 Pilihan YouTube dibatalkan.");
+          return;
+        }
         if (!pending) {
           await ctx.reply(
             `Tidak ada pilihan kualitas YouTube yang aktif (atau sudah lewat 10 menit). Kirim ulang \`${defaultPrefix}yt <link>\`.`,
           );
-          return;
-        }
-
-        const choiceNum = Number(firstArg);
-        if (choiceNum === 0) {
-          downloader.clearPendingYoutubeChoice(key);
-          await ctx.reply("🚫 Unduhan YouTube dibatalkan.");
           return;
         }
 
@@ -69,30 +75,32 @@ export function createYtCommand(
           return;
         }
 
-        const saved = downloader.takeYoutubeVideo(key);
-        if (saved) {
-          try {
-            if (!await deliverFiles(ctx, downloader, "yt", [saved.file])) return;
-            await ctx.react("✅").catch(() => {});
-          } finally {
-            saved.cleanup();
+        await admit(async () => {
+          // Admission may have waited behind several uploads. Never consume a replacement menu.
+          if (downloader.getPendingYoutubeChoice(key) !== pending) {
+            await outdated();
+            return;
           }
-          return;
-        }
-
-        if (downloader.isQueueFull) {
-          markCommandFailure();
-          await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
-          return;
-        }
-        downloader.clearPendingYoutubeChoice(key);
-        await runAndDeliverDownload({
-          ctx,
-          downloader,
-          platform: "yt",
-          url: pending.url,
-          quality: chosen.key,
-          youtubePrefix: defaultPrefix,
+          const saved = downloader.takeYoutubeVideo(key);
+          if (saved) {
+            try {
+              if (await deliverFiles(ctx, downloader, "yt", [saved.file])) await ctx.react("✅").catch(() => {});
+            } finally {
+              saved.cleanup();
+            }
+            return;
+          }
+          if (downloader.isQueueFull) {
+            markCommandFailure();
+            await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
+            return;
+          }
+          await downloader.withYoutubeRequest(key, async current => {
+            await runAndDeliverDownload({
+              ctx, downloader, platform: "yt", url: pending.url, quality: chosen.key,
+              youtubePrefix: defaultPrefix, youtubeCurrent: current,
+            });
+          });
         });
         return;
       }
@@ -114,17 +122,15 @@ export function createYtCommand(
       }
 
       if (directQuality) {
-        for (const url of urls) {
-          const accepted = await runAndDeliverDownload({
-            ctx,
-            downloader,
-            platform: "yt",
-            url,
-            quality: directQuality,
-            youtubePrefix: defaultPrefix,
-          });
-          if (accepted === false) break;
-        }
+        await downloader.withYoutubeRequest(key, current => admit(async () => {
+          for (const url of urls) {
+            const accepted = await runAndDeliverDownload({
+              ctx, downloader, platform: "yt", url, quality: directQuality,
+              youtubePrefix: defaultPrefix, youtubeCurrent: current,
+            });
+            if (accepted === false) break;
+          }
+        }));
         return;
       }
 
@@ -132,59 +138,47 @@ export function createYtCommand(
       const targetUrl = urls[0];
       if (!targetUrl) return;
 
-      void ctx.react("🔍").catch(() => {});
-      try {
-        const info = await downloader.analyzeYoutube(targetUrl, id =>
-          ctx.reply(`Pencarian kualitas YouTube #${id} mengantre. Ketik \`${defaultPrefix}batal ${id}\` untuk membatalkan.`),
-        );
-        downloader.setPendingYoutubeChoice(key, {
-          url: targetUrl,
-          title: info.title,
-          options: info.options.map((o) => ({ key: o.key, label: o.label })),
-        });
-
-        if ("unverified" in info) {
-          await ctx.reply([
+      await downloader.withYoutubeRequest(key, async current => {
+        void ctx.react("🔍").catch(() => {});
+        try {
+          const info = await downloader.analyzeYoutube(targetUrl, id =>
+            current() && ctx.reply(`Pencarian kualitas YouTube #${id} mengantre. Ketik \`${defaultPrefix}batal ${id}\` untuk membatalkan.`),
+          );
+          if (!current()) return;
+          const lines = "unverified" in info ? [
             "*YouTube* • Daftar kualitas belum bisa diperiksa.",
             "Pilih target untuk dicoba dengan bantuan penyedia cadangan. Ketersediaan belum pasti.",
             ...info.options.map((opt, idx) => `${idx + 1}. *${opt.label}*`),
             "0. Batal",
             "",
             `Ketik \`${defaultPrefix}yt 4\` untuk mencoba 1080p. Pilihan berlaku 10 menit.`,
-          ].join("\n"));
-          await ctx.react("📋").catch(() => {});
-          return;
+          ] : [
+            `🎬 *${info.title}*`,
+            `👤 ${info.uploader} • ⏱️ ${formatClock(info.durationSec)}`,
+            "",
+            "*Pilih kualitas (berlaku 10 menit):*",
+            ...info.options.map((opt, idx) =>
+              `${idx + 1}. *${opt.label}* (${formatSizeEst(opt.estimatedBytes, downloader.maxWhatsappMb)})`),
+            "0. Batal",
+            "",
+            `👉 Balas dengan mengetik \`${defaultPrefix}yt <angka>\` (contoh: \`${defaultPrefix}yt 1\`).`,
+          ];
+          const menuId = await replyGuard.run(current, () => ctx.reply(lines.join("\n")));
+          if (!menuId || !current()) return;
+          downloader.setPendingYoutubeChoice(key, {
+            menuId, url: targetUrl, title: info.title,
+            options: info.options.map(o => ({ key: o.key, label: o.label })),
+          });
+          await ctx.react("unverified" in info ? "📋" : "✅").catch(() => {});
+        } catch (err) {
+          if (!current()) return;
+          if (err instanceof JobCancelledError) throw err;
+          markCommandFailure();
+          void ctx.react("❌").catch(() => {});
+          const msg = err instanceof Error ? err.message : String(err);
+          await ctx.reply(err instanceof MediaQueueFullError ? MEDIA_QUEUE_FULL_MESSAGE : `❌ *YouTube:* ${msg}`);
         }
-
-        const optionLines = info.options.map(
-          (opt, idx) =>
-            `${idx + 1}. *${opt.label}* (${formatSizeEst(opt.estimatedBytes, downloader.maxWhatsappMb)})`,
-        );
-
-        const msg = [
-          `🎬 *${info.title}*`,
-          `👤 ${info.uploader} • ⏱️ ${formatClock(info.durationSec)}`,
-          "",
-          "*Pilih kualitas (berlaku 10 menit):*",
-          ...optionLines,
-          "0. Batal",
-          "",
-          `👉 Balas dengan mengetik \`${defaultPrefix}yt <angka>\` (contoh: \`${defaultPrefix}yt 1\`).`,
-        ];
-
-        await ctx.reply(msg.join("\n"));
-        await ctx.react("✅").catch(() => {});
-      } catch (err) {
-        if (err instanceof JobCancelledError) throw err;
-        markCommandFailure();
-        void ctx.react("❌").catch(() => {});
-        if (err instanceof MediaQueueFullError) {
-          await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
-          return;
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        await ctx.reply(`❌ *YouTube:* ${msg}`);
-      }
+      });
     },
   };
 }

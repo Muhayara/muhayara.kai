@@ -9,11 +9,13 @@ import type { AuditService } from "../services/audit/audit-service.js";
 import type { BotDatabase } from "../services/db/store.js";
 import { draftKey } from "./draft-key.js";
 import { CommandJobs, JobCancelledError } from "../services/command-jobs.js";
-import { commandChat } from "../services/media-job-queue.js";
+import { producesMedia, type MediaCapacity } from "../services/media-capacity.js";
+import { commandChat, MediaQueueFullError } from "../services/media-job-queue.js";
 import type { CommandRegistry } from "./registry.js";
 import type { BotContext, Command } from "./types.js";
 
 export interface CommandRouterOptions {
+  readonly mediaCapacity?: MediaCapacity;
   readonly prefixes: readonly string[];
   readonly accessMode: AccessMode;
   readonly registry: CommandRegistry;
@@ -39,6 +41,8 @@ export class CommandRouter {
   private readonly antiSpamMax: number;
   private readonly antiSpamWindowMs: number;
 
+  private readonly mediaCapacity?: MediaCapacity;
+  private readonly checkingYoutube = new Map<string, symbol>();
   private readonly preflight?: CommandRouterOptions["preflight"];
   private readonly cooldownMap = new LRUCache<string, number>({ max: 5_000, ttl: 1000 * 60 * 10 });
   private readonly spamWindowMap = new LRUCache<string, number[]>({ max: 2_000, ttl: 1000 * 60 });
@@ -51,6 +55,7 @@ export class CommandRouter {
     this.quota = new ApiQuota(options.store, options.dailyLimits);
     this.audit = options.audit;
     this.preflight = options.preflight;
+    this.mediaCapacity = options.mediaCapacity;
     this.logger = options.logger;
     this.antiSpamMax = options.antiSpamMaxPerWindow ?? 8;
     this.antiSpamWindowMs = options.antiSpamWindowMs ?? 10_000;
@@ -201,7 +206,8 @@ export class CommandRouter {
 
     // 4. Per-Command Cooldown
     const cooldownMs = command.cooldownMs ?? 1_500;
-    if (!ctx.isOwner && cooldownMs > 0) {
+    const cancelYt = command.name === "yt" && rawArgs === "0";
+    if (!ctx.isOwner && cooldownMs > 0 && !cancelYt) {
       const cdKey = `${ctx.senderId}:${command.name}`;
       const expiresAt = this.cooldownMap.get(cdKey) ?? 0;
       if (now < expiresAt) {
@@ -216,20 +222,35 @@ export class CommandRouter {
     const args = parts.slice(1);
     const trigger = parts[0]!.toLowerCase();
     const startedAt = Date.now();
+    const owner = draftKey(ctx);
 
     try {
       const failed = await this.perf.track(command.name, () =>
-        this.jobs.run(draftKey(ctx), matchedPrefix + trigger, () =>
+        this.jobs.run(owner, matchedPrefix + trigger, () =>
           commandChat.run(ctx.chatId, () => withTempFiles(async () => {
-            const issue = this.quota.check(command.name, args, !!(ctx.media ?? ctx.quoted?.media), ctx)
-              ?? (this.preflight && await this.preflight(command.name, args, ctx));
+            // A cold FFprobe check can outlive a newer search or a plain .yt 0.
+            // Once admitted, the downloader owns the menu version.
+            const checking = command.name === "yt" && rawArgs && !/^\d+$/.test(rawArgs);
+            const token = checking ? Symbol() : undefined;
+            if (token) this.checkingYoutube.set(owner, token);
+            if (cancelYt && !ctx.quoted) this.checkingYoutube.delete(owner);
+            let issue: string | undefined;
+            try {
+              issue = this.quota.check(command.name, args, !!(ctx.media ?? ctx.quoted?.media), ctx)
+                ?? (this.preflight && await this.preflight(command.name, args, ctx));
+              if (token && this.checkingYoutube.get(owner) !== token) return true;
+            } finally {
+              if (token && this.checkingYoutube.get(owner) === token) this.checkingYoutube.delete(owner);
+            }
             if (issue) {
               markCommandFailure();
               await ctx.reply(issue);
               return true;
             }
             requireAccess();
-            await this.quota.run(ctx, () => command.run(ctx, args, rawArgs));
+            const run = () => this.quota.run(ctx, () => command.run(ctx, args, rawArgs));
+            if (this.mediaCapacity && producesMedia(command, args)) await this.mediaCapacity.run(ctx, run);
+            else await run();
             requireAccess();
             return commandFailed();
           })),
@@ -253,6 +274,10 @@ export class CommandRouter {
       );
     } catch (err) {
       if (accessRevoked()) return;
+      if (err instanceof MediaQueueFullError) {
+        await ctx.reply(err.message).catch(() => {});
+        return;
+      }
       if (err instanceof JobCancelledError) {
         await ctx.react("🚫").catch(() => {});
         return;

@@ -168,12 +168,14 @@ export interface SchedulerServiceDeps {
 export class SchedulerService {
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private housekeepingTimer: ReturnType<typeof setInterval> | null = null;
-  private tickInFlight = false;
+  private stopping = false;
+  private idle?: Promise<void>;
 
   constructor(private readonly deps: SchedulerServiceDeps) {}
 
   public start(): void {
     if (this.tickTimer) return;
+    this.stopping = false;
     const intervalMs = this.deps.tickIntervalMs ?? 15_000;
 
     void this.processDueReminders();
@@ -195,7 +197,8 @@ export class SchedulerService {
     this.housekeepingTimer.unref?.();
   }
 
-  public stop(): void {
+  public stop(): Promise<void> {
+    this.stopping = true;
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
@@ -204,17 +207,19 @@ export class SchedulerService {
       clearInterval(this.housekeepingTimer);
       this.housekeepingTimer = null;
     }
+    return this.idle ?? Promise.resolve();
   }
 
   public async processDueReminders(nowMs: number = Date.now()): Promise<{
     readonly sent: number;
     readonly missed: number;
   }> {
-    if (this.tickInFlight) return { sent: 0, missed: 0 };
+    if (this.stopping || this.idle) return { sent: 0, missed: 0 };
     if (this.deps.isConnected && !this.deps.isConnected()) {
       return { sent: 0, missed: 0 };
     }
-    this.tickInFlight = true;
+    let resolveIdle!: () => void;
+    this.idle = new Promise(resolve => { resolveIdle = resolve; });
 
     let sent = 0;
     let missed = 0;
@@ -223,6 +228,7 @@ export class SchedulerService {
       const dueRows: ReminderRow[] = this.deps.store.listDuePendingReminders(nowMs, 20);
 
       for (const row of dueRows) {
+        if (this.stopping) break;
         const isGroup = isGroupJid(row.chatId);
         // The batch and the Sender queue can each outlive a cancellation.
         const hasAccess = () => !isGroup ||
@@ -300,7 +306,8 @@ export class SchedulerService {
         }
       }
     } finally {
-      this.tickInFlight = false;
+      resolveIdle();
+      this.idle = undefined;
     }
 
     return { sent, missed };

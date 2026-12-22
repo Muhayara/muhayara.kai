@@ -1,3 +1,4 @@
+import { replyGuard } from "../../services/command-jobs.js";
 import { draftKey } from "../../core/draft-key.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import fs from "node:fs";
@@ -9,7 +10,7 @@ import {
   type DownloadedMediaFile,
   type DownloadPlatform,
 } from "../../services/downloader/types.js";
-import { formatQueueWait, MEDIA_QUEUE_FULL_MESSAGE } from "../../services/media-job-queue.js";
+import { formatQueueWait, MEDIA_QUEUE_FULL_MESSAGE, MediaQueueFullError } from "../../services/media-job-queue.js";
 import { extractUrlsFromText } from "../../services/downloader/url-guard.js";
 
 export const DIRECT_DOCUMENT_THRESHOLD_BYTES = 100 * 1024 * 1024;
@@ -68,7 +69,7 @@ async function sendSingleDownloadedFile(ctx: BotContext, file: DownloadedMediaFi
   } catch (err) {
     // Preserve the inline upload fallback. An absent ACK returns undefined
     // instead of throwing, so an uncertain delivery is never retried here.
-    if (sizeBytes > INLINE_FALLBACK_RETRY_THRESHOLD_BYTES) return document();
+    if (!(err instanceof MediaQueueFullError) && sizeBytes > INLINE_FALLBACK_RETRY_THRESHOLD_BYTES) return document();
     throw err;
   }
 }
@@ -111,6 +112,7 @@ export async function runAndDeliverDownload(params: {
   readonly quality?: string;
   readonly notifyQueue?: boolean;
   readonly youtubePrefix?: string;
+  readonly youtubeCurrent?: () => boolean;
 }): Promise<false | void> {
   const { ctx, downloader, platform, url, quality } = params;
   const label = PLATFORM_LABELS[platform];
@@ -141,16 +143,19 @@ export async function runAndDeliverDownload(params: {
       const { file, height } = outcome.youtubeAlternative;
       const key = draftKey(ctx);
       const prefix = params.youtubePrefix ?? ".";
-      if (!downloader.offerYoutubeVideo(key, url, file, height)) {
+      const current = params.youtubeCurrent;
+      if (!current?.()) return false;
+      if (!downloader.canOfferYoutubeVideo(file)) {
         markCommandFailure();
         await ctx.reply(`1080p belum tersedia. Video ${height}p melebihi batas penyimpanan sementara.`);
         return false;
       }
-      await ctx.reply([
+      const menuId = await replyGuard.run(current, () => ctx.reply([
         `1080p belum tersedia. Video *${height}p* dengan audio sudah siap.`,
         `Ketik \`${prefix}yt 1\` untuk mengirim ${height}p atau \`${prefix}yt 0\` untuk membatalkan.`,
         "Pilihan berlaku 10 menit di chat ini.",
-      ].join("\n"));
+      ].join("\n")));
+      if (menuId && current()) downloader.offerYoutubeVideo(key, url, file, height, menuId);
       return false;
     }
     if (outcome.files.length === 0) {

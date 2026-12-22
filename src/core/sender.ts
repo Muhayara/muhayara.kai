@@ -1,3 +1,6 @@
+import { replyGuard } from "../services/command-jobs.js";
+import { MediaCapacity } from "../services/media-capacity.js";
+import { InFlight, withinDeadline } from "../services/in-flight.js";
 import { queueNotice } from "../services/media-job-queue.js";
 import { markCommandFailure, markFirstResponse, queuedTask } from "../services/health/command-perf.js";
 import type { ReminderDelivery, ReminderResult } from "../services/scheduler/scheduler-service.js";
@@ -210,6 +213,8 @@ function buildQuotedContextInfo(
 }
 
 export class Sender implements MessageResponder {
+  private readonly deliveries = new InFlight();
+  private nextNoticeAt = 0;
   private readonly textQueue = new ChatQueue({
     concurrency: 1,
     interval: 1_000,
@@ -233,6 +238,7 @@ export class Sender implements MessageResponder {
     private readonly logger: Logger,
     private readonly tmpRoot: string = path.resolve("./data/tmp"),
     private readonly chatKey: (chat: string) => string = chat => chat,
+    readonly mediaCapacity = new MediaCapacity(),
   ) {
     fs.mkdirSync(this.tmpRoot, { recursive: true });
   }
@@ -346,7 +352,11 @@ export class Sender implements MessageResponder {
   }
 
   // Release the text slot while Gold waits for the server acknowledgment.
-  public async sendGoldAlert(chatId: string, text: string): Promise<boolean> {
+  public sendGoldAlert(chatId: string, text: string): Promise<boolean> {
+    return this.deliveries.track(this.deliverGold(chatId, text));
+  }
+
+  private async deliverGold(chatId: string, text: string): Promise<boolean> {
     const queuedAt = performance.now();
     const result = await this.textQueue.add(async () => {
       const startedAt = performance.now();
@@ -389,14 +399,19 @@ export class Sender implements MessageResponder {
       // A brief wait often ends during the current upload. Avoid sending a
       // stale ticket or using a rate-limited slot for an already running job.
       await sleep(350);
-      if (!notice.waiting) return undefined;
+      // Leave room in the three-per-second text budget for interactive replies.
+      while (notice.waiting && this.nextNoticeAt > performance.now()) {
+        await sleep(Math.ceil(this.nextNoticeAt - performance.now()));
+      }
+      if (!notice.waiting || accessRevoked()) return undefined;
+      this.nextNoticeAt = performance.now() + 1_050;
     }
     const chunks = splitLongText(text);
     let lastSentId: string | undefined;
 
     for (const [index, chunk] of chunks.entries()) {
       const sentId = await this.textQueue.add(queuedTask(async () => {
-        if (notice && !notice.waiting) return undefined;
+        if ((notice && !notice.waiting) || replyGuard.getStore()?.() === false) return undefined;
         const sock = this.getSocket();
         if (!sock) {
           markCommandFailure();
@@ -435,7 +450,11 @@ export class Sender implements MessageResponder {
   }
 
   // Reminder bodies are capped at 500 characters, so one ACK covers the whole reminder.
-  public async sendReminder({ chatId, text, mentions, claim }: ReminderDelivery): Promise<ReminderResult> {
+  public sendReminder(reminder: ReminderDelivery): Promise<ReminderResult> {
+    return this.deliveries.track(this.deliverReminder(reminder));
+  }
+
+  private async deliverReminder({ chatId, text, mentions, claim }: ReminderDelivery): Promise<ReminderResult> {
     const submitted = await this.textQueue.add(async () => {
       const sock = this.getSocket();
       if (!sock?.ws?.isOpen) return;
@@ -529,7 +548,17 @@ export class Sender implements MessageResponder {
     }, "send"), { chatId, priority: TEXT_MESSAGE_PRIORITY });
   }
 
-  public async sendMedia(
+  public sendMedia(
+    chatId: string,
+    media: OutboundMediaPayload,
+    quotedRaw?: RawInboundMessage,
+    options?: { requireAck: boolean },
+  ): Promise<string | undefined> {
+    return this.deliveries.track(this.mediaCapacity.upload([media.filePath],
+      () => this.deliverMedia(chatId, media, quotedRaw, options)));
+  }
+
+  private async deliverMedia(
     chatId: string,
     media: OutboundMediaPayload,
     quotedRaw?: RawInboundMessage,
@@ -575,7 +604,16 @@ export class Sender implements MessageResponder {
     return submitted.id;
   }
 
-  public async sendSoundSticker(
+  public sendSoundSticker(
+    chatId: string,
+    payload: SoundStickerOutboundPayload,
+    quotedRaw?: RawInboundMessage,
+  ): Promise<string | undefined> {
+    return this.deliveries.track(this.mediaCapacity.upload([payload.stickerFilePath, payload.audioFilePath],
+      () => this.deliverSoundSticker(chatId, payload, quotedRaw)));
+  }
+
+  private async deliverSoundSticker(
     chatId: string,
     payload: SoundStickerOutboundPayload,
     quotedRaw?: RawInboundMessage,
@@ -654,10 +692,12 @@ export class Sender implements MessageResponder {
     }), { chatId });
   }
 
-  public async drain(timeoutMs: number = 8_000): Promise<void> {
-    await Promise.race([
-      Promise.all([this.textQueue.onIdle(), this.mediaQueue.onIdle()]),
-      sleep(timeoutMs),
-    ]);
+  public async drain(timeoutMs = 12_000, producers: Promise<unknown> = Promise.resolve()): Promise<boolean> {
+    // Wait for producers first. They may still enqueue results or update stats after an ACK.
+    const idle = producers.then(async () => {
+      await this.deliveries.idle();
+      await Promise.all([this.textQueue.onIdle(), this.mediaQueue.onIdle()]);
+    });
+    return withinDeadline(idle, timeoutMs);
   }
 }

@@ -6,7 +6,7 @@
 
 ## Audit 8b87a10 · Rencana prioritas 27–34
 
-Prioritas 27–30 sudah diterapkan dan diuji di PC. Prioritas 31–34 masih usulan. Reproduksi memakai berkas sintetis, SQLite sementara, soket WhatsApp dan API tiruan di PC. Tidak ada pesan sungguhan atau panggilan API berbayar. Pemeriksaan VPS hanya baca. Saat diperiksa, HEAD sama dengan PC, layanan aktif, RAM layanan sekitar 79 MiB dengan puncak 398 MiB dan batas 768 MiB. Ini satu pengamatan, belum menggambarkan beban puncak jangka panjang.
+Prioritas 27–33 sudah diterapkan dan diuji di PC. Prioritas 34 masih usulan. Reproduksi memakai berkas sintetis, SQLite sementara, soket WhatsApp dan API tiruan di PC. Tidak ada pesan sungguhan atau panggilan API berbayar. Pemeriksaan VPS hanya baca. Saat diperiksa, HEAD sama dengan PC, layanan aktif, RAM layanan sekitar 79 MiB dengan puncak 398 MiB dan batas 768 MiB. Ini satu pengamatan, belum menggambarkan beban puncak jangka panjang.
 
 ### Gelombang 1 · Akses dan ketahanan
 
@@ -33,6 +33,29 @@ Prioritas 27–30 sudah diterapkan dan diuji di PC. Prioritas 31–34 masih usul
 | 32 · Restart saat menunggu konfirmasi | `Sender.drain()` kembali saat satu konfirmasi server masih ditunggu. Simulasi menerima ACK sesudah drain selesai. | Hentikan penerimaan tugas baru saat shutdown. Tunggu proses aktif dan ACK dengan tenggat bersama sebelum menutup SQLite. Uji ACK terlambat, hilang, dan ditolak. Statistik hanya naik sekali jika terkonfirmasi. Jangan kirim ulang otomatis ketika hasil tidak pasti. |
 | 33 · Pilihan `.yt` | Dua pencarian pengguna yang sama dalam satu chat selesai B lalu A. Hasil lama A menimpa menu B. | Beri versi pada pencarian dan tawaran kualitas cadangan. Hanya permintaan terbaru boleh memperbarui pilihan. Uji pembatalan saat pencarian, balasan ke menu lama, dua grup dan pencarian metadata bersama. |
 | 34 · Diagnostik Owner | `.health` selalu menuliskan `creds.json`, termasuk saat memakai SQLite. `.health perf` mencatat balasan pertama yang bisa berupa pemberitahuan persiapan. | Sesuaikan label sesi dengan penyimpanan, bedakan waktu pemberitahuan dan hasil akhir terkonfirmasi, tampilkan jumlah ACK tertunda serta byte menunggu unggah. Usulan `.health backup` menampilkan usia snapshot terverifikasi dan status Drive tanpa isi arsip atau kredensial. |
+
+### Hasil 31–33 · Bot 2 lokal dibandingkan dengan 447519d
+
+- **31.** Enam tugas media boleh aktif sampai hasilnya dikirim dan dibersihkan. Enam lagi dapat menunggu sebelum konversi dengan rotasi antar-chat dan pembatalan lewat `.batal`. Jalur teks dan pencarian metadata tetap terpisah. Pemberitahuan antrean dibatasi satu per 1,05 detik dan dilewati jika pekerjaan sudah dimulai.
+- Sender menghitung ukuran berkas aktual, termasuk kedua bagian stiker suara, hingga pengiriman atau ACK selesai. Anggaran bersama 256 MiB. Satu berkas lebih besar sampai `MAX_MEDIA_MB` (1.024 MiB pada Bot 2) hanya dapat masuk saat tak ada unggahan lain. Jika hasil tidak muat, bot menolak pengiriman. Batas ini tidak mencakup semua berkas input, draf, hasil lain dalam album, atau RAM proses.
+- **32.** Saat berhenti, bot menolak pekerjaan masuk baru dan menunggu pekerjaan aktif, pengingat, Gold, antrean kirim dan konfirmasi dengan satu tenggat 12 detik sebelum menutup koneksi dan SQLite. Jika lewat tenggat, log mencatat peringatan. Hasil yang belum pasti tidak dikirim ulang otomatis. Tes mencakup ACK terlambat, ganda, ditolak, hilang, tenggat habis, serta pengingat berikutnya yang harus tetap menunggu.
+- **33.** Pilihan dan tawaran kualitas alternatif `.yt` memakai versi permintaan per pengirim dan chat serta ID pesan menu. `.yt 0` dapat membatalkan saat pemeriksaan awal atau pencarian. Hasil lama dibuang tanpa mengganggu pencarian metadata bersama. Balasan ke menu lama tidak memilih atau membatalkan menu yang lebih baru.
+
+Profil dan sesi Bot 2 diperiksa lokal. Simulasi memakai tiga grup sintetis, SQLite di memori, render stiker asli, transport WhatsApp dan penyedia YouTube tiruan. Batas cgroup 768 MiB, CPU 0–1 dengan kuota 200%, tanpa swap. Dua belas `.brat` tiap 100 ms dan 20 `.ping` tiap 500 ms. Unggahan pertama ditahan sampai detik 2,5. Angka berikut dari pasangan uji terakhir.
+
+| Metrik | 447519d | Setelah 31–33 |
+|---|---:|---:|
+| File sementara pada detik 1,75 | 12 | 6 |
+| Ukuran sementara pada detik 1,75 | 69.134 byte | 34.048 byte |
+| Unggahan aktif + menunggu di Sender | 1 + 11 | 1 + 5 |
+| P95 hasil siap hingga unggahan mulai | 7.910,5 ms | 4.459,5 ms |
+| P95 total perintah stiker | 7.956,1 ms | 7.956,2 ms |
+| P95 `.ping` lokal | 1,9 ms | 2,7 ms |
+| Puncak RAM cgroup | 129,6 MiB | 143,9 MiB |
+
+Kedua versi menyelesaikan 12/12 stiker dalam urutan A–B–C empat kali, tanpa OOM atau sisa file. Sebagian waktu tunggu berpindah ke sebelum render. Puncak RAM bervariasi antar-pengulangan, sehingga belum ada bukti penghematan RAM. Waktu lokal tidak mengukur jaringan WhatsApp sampai ke HP.
+
+Uji `.yt` terpisah dengan satu pengirim di tiga grup menghasilkan dua menu aktif, satu pencarian dibatalkan dan nol unduhan dari menu usang. Dua unggahan menunggu konfirmasi. Hanya satu masuk statistik setelah satu diterima dan satu ditolak, termasuk saat ACK diulang. Puncak RAM 102,3 MiB, nol OOM dan nol file tersisa. Seluruh 86 tes terarah lulus dengan batas yang sama. Tidak ada akses VPS atau pengiriman pesan WhatsApp sungguhan pada pengerjaan 31–33.
 
 ## Brat rata kiri · Bot 2 lokal
 

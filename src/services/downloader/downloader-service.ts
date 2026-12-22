@@ -48,6 +48,7 @@ function discardVideo(video: SavedVideo): void {
 }
 
 export interface PendingYoutubeChoice {
+  readonly menuId: string;
   readonly saved?: SavedVideo;
   readonly url: string;
   readonly title: string;
@@ -61,6 +62,7 @@ export class DownloaderService {
   private readonly maxMediaBytes: number;
   private readonly jerexdPool: JereXdKeyPool;
 
+  private readonly youtubeRequests = new Map<string, symbol>();
   private readonly pendingYtByChatSender = new LRUCache<string, PendingYoutubeChoice>({
     max: 500,
     maxSize: 256 * 1024 * 1024,
@@ -117,6 +119,20 @@ export class DownloaderService {
     };
   }
 
+  public async withYoutubeRequest<T>(key: string, task: (current: () => boolean) => Promise<T>) {
+    const token = Symbol();
+    this.youtubeRequests.set(key, token);
+    this.pendingYtByChatSender.delete(key);
+    const current = () => this.youtubeRequests.get(key) === token;
+    try { return await task(current); }
+    finally { if (current()) this.youtubeRequests.delete(key); }
+  }
+
+  public cancelYoutubeRequest(key: string): boolean {
+    const active = this.youtubeRequests.delete(key);
+    return this.pendingYtByChatSender.delete(key) || active;
+  }
+
   public setPendingYoutubeChoice(key: string, pending: PendingYoutubeChoice): void {
     this.pendingYtByChatSender.set(key, pending);
   }
@@ -129,18 +145,21 @@ export class DownloaderService {
     this.pendingYtByChatSender.delete(key);
   }
 
-  public offerYoutubeVideo(key: string, url: string, file: DownloadedMediaFile, height: number): boolean {
+  public canOfferYoutubeVideo(file: DownloadedMediaFile): boolean {
+    const size = fs.statSync(file.filePath).size;
+    return size > 0 && size <= this.pendingYtByChatSender.maxSize;
+  }
+
+  public offerYoutubeVideo(key: string, url: string, file: DownloadedMediaFile, height: number, menuId: string): void {
     const sizeBytes = fs.statSync(file.filePath).size;
-    if (!sizeBytes || sizeBytes > this.pendingYtByChatSender.maxSize) return false;
     // Move only the verified result out of the job that is about to be cleaned.
     const filePath = tempPath(this.tmpRoot, `yt_offer_${crypto.randomUUID()}.mp4`);
     fs.renameSync(file.filePath, filePath);
     protectDraft(filePath);
     this.setPendingYoutubeChoice(key, {
-      url, title: "YouTube", options: [{ key: String(height), label: `${height}p` }],
+      menuId, url, title: "YouTube", options: [{ key: String(height), label: `${height}p` }],
       saved: { file: { ...file, filePath, sizeBytes } },
     });
-    return true;
   }
 
   public takeYoutubeVideo(key: string) {

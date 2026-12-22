@@ -201,6 +201,32 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
       }
     });
 
+  it("waits for an active reminder on shutdown and leaves the next row pending", async () => {
+    for (const message of ["one", "two"]) {
+      db.createReminder({ userId: "fixture", chatId: "fixture", triggerAt: 1, message });
+    }
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const scheduler = new SchedulerService({
+      store: db, tmpRoot: os.tmpdir(), logger: silentLogger,
+      sendReminder: async ({ claim }) => {
+        if (!claim()) return "skipped";
+        await hold;
+        return "accepted";
+      },
+    });
+    const tick = scheduler.processDueReminders(1);
+    let idle = false;
+    const stopped = scheduler.stop().then(() => { idle = true; });
+    await Promise.resolve();
+    expect(idle).toBe(false);
+    release();
+    await stopped;
+    expect((await tick).sent).toBe(1);
+    expect((await scheduler.processDueReminders(2)).sent).toBe(0);
+    expect(db.listDuePendingReminders(2)).toHaveLength(1);
+  });
+
   it("does not requeue a rejected submission if its group was revoked and re-added", async () => {
     const group = { jid: "42@g.us", name: "Test", addedBy: "fixture" };
     db.addWhitelistedGroup(group);

@@ -98,6 +98,7 @@ import { ConnectionManager, EXIT_CODE_LOGGED_OUT } from "./core/connection.js";
 import { IntakeFilter } from "./core/intake.js";
 import { CommandRegistry } from "./core/registry.js";
 import { CommandRouter } from "./core/router.js";
+import { MediaCapacity } from "./services/media-capacity.js";
 import { Sender } from "./core/sender.js";
 import { AiService } from "./services/ai/ai-service.js";
 import { AuditService } from "./services/audit/audit-service.js";
@@ -168,7 +169,9 @@ async function main(): Promise<void> {
 
   const registry = new CommandRegistry({ enabledCommands: env.enabledCommands });
   const resources = new ResourceMonitor(env);
+  const mediaCapacity = new MediaCapacity(256 * 1024 * 1024, 6, env.maxMediaMb * 1024 * 1024);
   const router = new CommandRouter({
+    mediaCapacity,
     dailyLimits: env.dailyLimits,
     preflight: (name, args, ctx) => resources.check(name, args, ctx.media ?? ctx.quoted?.media ?? undefined),
     prefixes: env.prefixes,
@@ -204,7 +207,7 @@ async function main(): Promise<void> {
         }
       },
     },
-    (getSocket) => new Sender(getSocket, intake, logger, tmpRoot, chatKey),
+    (getSocket) => new Sender(getSocket, intake, logger, tmpRoot, chatKey, mediaCapacity),
   );
   connectionRef = connection;
 
@@ -294,7 +297,7 @@ async function main(): Promise<void> {
   registry.register(createTeleStickerCommand(downloader, stickerService, env.telegramBotToken, defaultPrefix));
   registry.register(createTikTokCommand(downloader, defaultPrefix));
   registry.register(createIgCommand(downloader));
-  registry.register(createYtCommand(downloader, defaultPrefix));
+  registry.register(createYtCommand(downloader, defaultPrefix, mediaCapacity));
   registry.register(createYtaCommand(downloader));
   registry.register(createPlayCommand(downloader));
   registry.register(createXCommand(downloader));
@@ -435,7 +438,8 @@ async function main(): Promise<void> {
 
     logger.info({ signal, exitCode }, "Menerima sinyal berhenti, menutup koneksi dan menyimpan WAL SQLite...");
     try {
-      scheduler.stop();
+      const commands = connection.stopAccepting();
+      const reminders = scheduler.stop();
       const goldClosed = gold && new Promise<void>((resolve) => gold.close(() => resolve()));
       audit.record({
         actorId: "system",
@@ -446,11 +450,11 @@ async function main(): Promise<void> {
         severity: "info",
         detail: { signal, exitCode },
       });
-      await connection.sender.drain(8_000);
+      const drained = await connection.sender.drain(12_000, Promise.all([commands, reminders, goldClosed]));
+      if (!drained) logger.warn("Tenggat shutdown tercapai. Pengiriman tanpa konfirmasi tidak diulang.");
       await connection.stop();
-      await goldClosed;
       store.checkpointAndClose();
-      logger.info({ exitCode }, "Shutdown bersih selesai.");
+      logger.info({ exitCode, drained }, "Shutdown selesai.");
       process.exit(exitCode);
     } catch (err) {
       logger.error({ err: String(err) }, "Terjadi error saat shutdown");
