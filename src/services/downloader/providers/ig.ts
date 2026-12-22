@@ -1,3 +1,4 @@
+import { workspace } from "../temp-budget.js";
 import { JobCancelledError } from "../../command-jobs.js";
 import { computeQueue } from "../../media/resources.js";
 import { measuredYtDlp, beginProvider, supplementOnly } from "../provider-metrics.js";
@@ -9,7 +10,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { isMetaDashOnlyTrackUrl, type JereXdKeyPool } from "../jerexd-client.js";
 import { LOCAL_MEDIA_INPUT_ARGS, probeMediaFile } from "../media-normalizer.js";
-import type { AlbumPlan, DownloadedMediaFile } from "../types.js";
+import type { AlbumPlan, AlbumSource, DownloadedMediaFile } from "../types.js";
 import { DEFAULT_HTTP_HEADERS, FileTooLargeError, readProviderJson, streamHttpDownload } from "../url-guard.js";
 import { hasSystemBinary, listDownloadedFiles } from "../ytdlp-runner.js";
 
@@ -714,7 +715,7 @@ export async function downloadInstagramMedia(params: {
   readonly jerexdPool?: JereXdKeyPool;
   readonly cookiesDir: string;
   readonly logger?: Logger;
-}): Promise<{ files: DownloadedMediaFile[]; errors: string[]; album?: AlbumPlan }> {
+}): Promise<{ files: DownloadedMediaFile[]; errors: string[]; album?: AlbumPlan; sources?: AlbumSource[] }> {
   const match = /instagram\.com\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i.exec(params.url);
   if (!match?.[1]) {
     return {
@@ -766,12 +767,14 @@ export async function downloadInstagramMedia(params: {
   type ProviderResult = { items: ExtractedIgMedia[]; music: ExtractedIgMusicTrack | null; mediaId?: string };
   let files: DownloadedMediaFile[] = [];
   let albumSize = 0;
+  let sources: AlbumSource[] | undefined;
   function completed() {
     if (!albumSize) return { files, errors };
     // Optional MP4/MP3 companions come after the original positions.
     let requested = albumSize;
     const outputs = files.map(file => file.sourceIndex ? file : { ...file, sourceIndex: ++requested });
-    return { files: outputs, errors, album: { requested, skipped: 0 } };
+    const incompleteExtra = foundMusic && files.every(file => file.kind === "image");
+    return { files: outputs, errors, sources, album: { requested, skipped: 0, ...(incompleteExtra && { incompleteExtra }) } };
   }
   let foundMusic = false;
   let savedMusic: ExtractedIgMusicTrack | null = null;
@@ -786,12 +789,16 @@ export async function downloadInstagramMedia(params: {
     // Keep the first successful photo download. Later responses only need to supply audio.
     if (!files.length && result.items.length) {
       const start = errors.length;
+      const job = workspace.getStore();
+      if (job && result.items.length > 1) job.album = true;
       files = await downloadItemsBatch(result.items);
       if (files.length) {
         albumSize = result.items.length;
+        sources = result.items.map(({ url, kind }, i) => ({ url, kind, sourceIndex: i + 1 }));
         if (start) errors.splice(0, start); // Previous providers delivered nothing.
       }
     }
+    if (workspace.getStore()?.limited) return true;
     if (!files.length) return false;
     if (files.some((file) => file.kind === "video")) return true;
 

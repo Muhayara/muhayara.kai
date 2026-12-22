@@ -112,7 +112,7 @@ if ! command -v rclone >/dev/null 2>&1; then
   exit 0
 fi
 
-if [ -n "${RCLONE_CONFIG:-}" ] && [ ! -r "${RCLONE_CONFIG}" ]; then
+if (( ${#RCLONE_CFG_ARGS[@]} )) && [[ ! -f "${RCLONE_CFG_ARGS[1]}" || ! -r "${RCLONE_CFG_ARGS[1]}" ]]; then
   echo "⚠️  [backup] Google Drive: Berkas konfigurasi rclone tidak dapat dibaca (backup lokal tetap aman)." >&2
   exit 2
 fi

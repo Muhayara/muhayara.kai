@@ -201,3 +201,28 @@ esac
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("checks the rclone config before upload and keeps paths and command output out of WhatsApp", async () => {
+  const { createBackupCommand } = await import("../../src/commands/owner/backup.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wa-backup-config-"));
+  try {
+    const file = path.join(root, "db.sqlite");
+    new BotDatabase(file).close();
+    fs.writeFileSync(path.join(root, "rclone"), "#!/bin/sh\necho executed\nexit 1\n", { mode: 0o700 });
+    const result = spawnSync("bash", ["scripts/backup-db.sh"], { encoding: "utf8", env: {
+      PATH: root + ":" + process.env.PATH, DB_PATH: file, BACKUP_DIR: path.join(root, "backup"),
+      RCLONE_CONFIG: path.join(root, "missing.conf"),
+    } });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("konfigurasi rclone tidak dapat dibaca");
+    expect(result.stdout).not.toContain("executed");
+    const scriptPath = path.join(root, "backup.sh");
+    fs.writeFileSync(scriptPath, "echo '/private/rclone.conf: permission denied' >&2\nexit 2\n");
+    let reply = "";
+    const cmd = createBackupCommand({ dbPath: file, scriptPath });
+    await cmd.run({ react: async () => {}, reply: async (text: string) => { reply = text; } } as never, [], "");
+    expect(reply).toContain("Backup Parsial");
+    expect(reply).toContain("kepemilikan");
+    expect(reply).not.toContain("/private");
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

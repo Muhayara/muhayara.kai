@@ -9,6 +9,7 @@ import type { DownloaderService } from "../../services/downloader/downloader-ser
 import {
   PLATFORM_LABELS,
   type AlbumPlan,
+  type AlbumSource,
   type DownloadedMediaFile,
   type DownloadPlatform,
 } from "../../services/downloader/types.js";
@@ -53,7 +54,7 @@ function resolveFileSizeBytes(file: DownloadedMediaFile): number {
   }
 }
 
-async function sendSingleDownloadedFile(ctx: BotContext, file: DownloadedMediaFile) {
+export async function sendSingleDownloadedFile(ctx: BotContext, file: DownloadedMediaFile) {
   const mimetype = file.documentMime ?? inferMimeType(file.filePath, file.kind);
   const fileName = file.fileName ?? path.basename(file.filePath);
   const filePath = file.filePath;
@@ -83,15 +84,17 @@ export async function deliverFiles(
   files: readonly DownloadedMediaFile[],
   errors: readonly string[] = [],
   album?: AlbumPlan,
+  sources?: readonly AlbumSource[],
 ): Promise<boolean> {
   const requested = album?.requested ?? files.length;
   const skipped = album?.skipped ?? 0;
   const positions = files.map((file, i) => file.sourceIndex ?? i + 1);
   const present = new Set(positions);
   const missing = Array.from({ length: requested }, (_, i) => i + 1).filter(i => !present.has(i));
-  const partial = !!(missing.length || errors.length || skipped);
+  const partial = !!(missing.length || errors.length || skipped || album?.incompleteExtra);
   let confirmed = 0;
   let failure = "";
+  let definiteFailure = false;
   try {
     for (const file of files) {
       try {
@@ -103,8 +106,12 @@ export async function deliverFiles(
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
         if (err instanceof DeliveryError) {
+          definiteFailure = err.status === "rejected";
           failure = err.status === "rejected" ? "Ditolak WhatsApp" : "Belum dikonfirmasi WhatsApp";
-        } else if (err instanceof MediaQueueFullError) failure = "Antrean penuh";
+        } else if (err instanceof MediaQueueFullError) {
+          definiteFailure = true;
+          failure = "Antrean penuh";
+        }
         else if (requested > 1) failure = "Pengiriman belum dikonfirmasi";
         else throw err;
         break;
@@ -126,6 +133,14 @@ export async function deliverFiles(
     if (rest.length) lines.push("Belum dikirim • nomor " + rest.join(", "));
   }
   if (errors.length) lines.push(errors.join(" | "));
+  if (album && sources) {
+    const retryable = definiteFailure ? [...missing, positions[confirmed]!] : missing;
+    const eligible = !skipped && !album.incompleteExtra && confirmed + retryable.length === requested;
+    const ticket = downloader.retries.offer(draftKey(ctx), platform, requested + skipped, confirmed, eligible, retryable, sources);
+    if (ticket) {
+      lines.push(`Ulangi nomor ${ticket.indices.join(", ")} • ketik \`${downloader.prefix}ulang ${ticket.id}\` (5 menit, sekali per item).`);
+    }
+  }
   lines.push("Statistik belum bertambah.");
   await ctx.reply(lines.join("\n"), { linkPreview: false });
   return false;
@@ -193,7 +208,7 @@ export async function runAndDeliverDownload(params: {
       return;
     }
 
-    if (!await deliverFiles(ctx, downloader, platform, outcome.files, outcome.errors, outcome.album)) return false;
+    if (!await deliverFiles(ctx, downloader, platform, outcome.files, outcome.errors, outcome.album, outcome.sources)) return false;
     await ctx.react("✅").catch(() => {});
   } finally {
     await outcome.cleanup();

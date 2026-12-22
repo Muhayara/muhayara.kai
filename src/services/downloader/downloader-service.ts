@@ -1,3 +1,6 @@
+import { AlbumRetries } from "./album-retries.js";
+import { requireAccess } from "../group-access.js";
+import { DownloadBudget, workspace, TempLimitError } from "./temp-budget.js";
 import { computeQueue } from "../media/resources.js";
 import { ProviderMetrics, noProviderResult } from "./provider-metrics.js";
 import { JobCancelledError } from "../command-jobs.js";
@@ -26,12 +29,13 @@ import { downloadTwitterMedia } from "./providers/x.js";
 import { YoutubeMetadataQueue } from "./youtube-metadata-queue.js";
 import { analyzeYoutubeVideo, canonicalYoutubeUrl, downloadYoutubeMedia } from "./providers/youtube.js";
 import type {
+  AlbumSource,
   DownloadedMediaFile,
   DownloadOutcome,
   DownloadPlatform,
 } from "./types.js";
 import { LocalMediaError } from "../media/local-media.js";
-import { assertSafePublicUrl, isAllowedPlatformUrl } from "./url-guard.js";
+import { assertSafePublicUrl, DEFAULT_HTTP_HEADERS, isAllowedPlatformUrl, streamHttpDownload } from "./url-guard.js";
 
 interface SavedVideo {
   readonly file: DownloadedMediaFile;
@@ -57,6 +61,7 @@ export interface PendingYoutubeChoice {
 
 export class DownloaderService {
   private readonly queue: MediaJobQueue;
+  readonly retries = new AlbumRetries();
   private readonly metadata: YoutubeMetadataQueue;
   private readonly tmpRoot: string;
   private readonly maxMediaBytes: number;
@@ -79,6 +84,7 @@ export class DownloaderService {
     private readonly store: BotDatabase,
     private readonly logger: Logger,
     private readonly audit?: AuditService,
+    readonly tempBudget = new DownloadBudget(),
   ) {
     this.queue = new MediaJobQueue(env.downloadConcurrency);
     this.metadata = new YoutubeMetadataQueue(Math.min(2, env.downloadConcurrency));
@@ -187,6 +193,8 @@ export class DownloaderService {
 
   private readonly metrics = new ProviderMetrics();
 
+  get prefix() { return this.env.prefixes[0] ?? "."; }
+
   public providerReport(): string {
     return this.metrics.report(this.jerexdPool.health, this.jerexdPool.cooldowns(), this.jerexdPool.size);
   }
@@ -210,12 +218,16 @@ export class DownloaderService {
     fetchFiles: () => Promise<T>,
     onQueued?: QueueWaitListener,
   ) {
-    return this.queue.add(async () => {
+    const job = this.tempBudget.open(jobDir, this.maxMediaBytes);
+    return this.queue.add(() => workspace.run(job, async () => {
       const result = await measure("provider", () => this.metrics.run(platform, async () => {
         const response = await fetchFiles();
         if (!response.files.length) noProviderResult();
         return response;
       }));
+      requireAccess();
+      job.album ||= result.files.length > 1;
+      job.reconcile("normalize");
       const normalized = result.files.length
         ? await computeQueue.add(() => normalizeDownloadedFilesForWhatsApp({
             files: result.files,
@@ -224,8 +236,11 @@ export class DownloaderService {
             logger: this.logger,
           }), onQueued)
         : { files: [], droppedReasons: [] };
+      job.reconcile("ready");
+      if (job.limited && !result.files.length) throw new TempLimitError();
+      if (job.limited && job.album) normalized.droppedReasons.push(new TempLimitError().message);
       return { result, normalized };
-    }, onQueued);
+    }), onQueued);
   }
 
   public async download(params: {
@@ -266,8 +281,8 @@ export class DownloaderService {
       try {
         fs.rmSync(jobDir, { recursive: true, force: true });
       } catch {
-        // Ignore cleanup errors
-      }
+        this.logger.warn("Pembersihan direktori unduhan gagal.");
+      } finally { this.tempBudget.close(jobDir); }
     };
 
     try {
@@ -276,6 +291,7 @@ export class DownloaderService {
         files: DownloadedMediaFile[];
         errors: string[];
         album?: DownloadOutcome["album"];
+        sources?: DownloadOutcome["sources"];
       }> => {
         switch (params.platform) {
           case "x":
@@ -388,6 +404,7 @@ export class DownloaderService {
       return {
         files: finalFiles,
         album: result.album,
+        sources: result.sources,
         errors: finalErrors,
         cleanup,
       };
@@ -418,6 +435,44 @@ export class DownloaderService {
     }
   }
 
+  public async retryAlbum(platform: DownloadPlatform, sources: readonly AlbumSource[],
+    current: () => boolean, onQueued: QueueWaitListener): Promise<DownloadOutcome> {
+    const jobDir = tempPath(this.tmpRoot, "dl_retry_" + crypto.randomUUID());
+    fs.mkdirSync(jobDir, { recursive: true });
+    const cleanup = async () => {
+      try { fs.rmSync(jobDir, { recursive: true, force: true }); }
+      finally { this.tempBudget.close(jobDir); }
+    };
+    try {
+      const { normalized } = await this.queueDownload(jobDir, platform, async () => {
+        const job = workspace.getStore()!;
+        job.album = true;
+        const files: DownloadedMediaFile[] = [];
+        for (const item of sources) {
+          requireAccess();
+          if (!current()) break;
+          const filePath = path.join(jobDir, item.sourceIndex + (item.kind === "video" ? ".mp4" : ".jpg"));
+          try {
+            const ok = await streamHttpDownload({
+              url: item.url, destPath: filePath, maxBytes: this.maxMediaBytes, timeoutMs: 15_000,
+              headers: item.referer ? { ...DEFAULT_HTTP_HEADERS, Referer: item.referer } : undefined,
+            });
+            if (ok) files.push({ filePath, kind: item.kind, sourceIndex: item.sourceIndex });
+          } catch (error) {
+            requireAccess();
+            if (error instanceof JobCancelledError) throw error;
+            // Expired or inaccessible CDN URLs never trigger another provider lookup.
+          }
+        }
+        return { files };
+      }, onQueued);
+      return { files: normalized.files, errors: normalized.droppedReasons, cleanup };
+    } catch (err) {
+      await cleanup();
+      throw err;
+    }
+  }
+
   public async playSong(params: {
     readonly userId: string;
     readonly query: string;
@@ -434,7 +489,8 @@ export class DownloaderService {
     const jobDir = tempPath(this.tmpRoot, `dl_play_${jobId}`);
     fs.mkdirSync(jobDir, { recursive: true });
     const cleanup = async (): Promise<void> => {
-      fs.rmSync(jobDir, { recursive: true, force: true });
+      try { fs.rmSync(jobDir, { recursive: true, force: true }); }
+      finally { this.tempBudget.close(jobDir); }
     };
 
     try {

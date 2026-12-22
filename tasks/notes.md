@@ -4,6 +4,22 @@
 
 ---
 
+## Prioritas 41–43 · Rencana Bot 2
+
+- **41.** Batasi gabungan berkas unduhan sejak respons CDN sampai pembersihan. Ukur puncak per tahap dan uji tiga grup bersamaan, CDN lambat, pembatalan, dokumen besar, P95 teks dan pembersihan.
+- **42.** Simpan identitas commit hasil build. Bedakan HEAD saat diperiksa, build di disk dan kode yang dimuat proses. Uji pull tanpa build dan build tanpa restart.
+- **43.** Sediakan tiket sementara untuk mengulang item album yang pasti gagal. Ikat ke chat, pengirim dan izin grup. Cegah pengiriman ganda, pengulangan ACK tidak pasti dan penghitungan ganda.
+- **Backup Drive.** Periksa hak baca konfigurasi layanan di VPS secara baca saja. Perbaiki diagnosis lokal tanpa mencetak lokasi file atau keluaran mentah rclone ke chat.
+
+### Hasil implementasi dan pengujian 41–43
+
+- **41.** Downloader memesan byte dari Content-Length dan mengecek setiap potongan HTTP sebelum ditulis. Pemakaian tetap dihitung selama normalisasi dan pengiriman sampai pembersihan. Batas gabungan 256 MiB berlaku untuk album. Dalam uji terpisah tiga aliran sintetis tanpa Content-Length menulis 128 + 96 + 32 MiB dan permintaan tambahan ditolak. Dokumen 300 MiB berhasil saat sendirian dengan batas uji 320 MiB. Pemakaian akhir nol. Hasil alat eksternal dicocokkan dengan isi direktori saat berganti tahap, sehingga penulisan sesaat di luar aliran HTTP dapat melampaui anggaran.
+- **42.** `pnpm build` menyimpan commit, waktu dan ID build di `dist/build-info.json` setelah TypeScript berhasil. Uji modul produksi dalam direktori sementara memicu peringatan build setelah HEAD berubah, peringatan restart setelah build diganti, dan tidak ada peringatan setelah modul dimuat ulang. Perubahan lokal tanpa commit tidak dibedakan dari HEAD berdasarkan SHA.
+- **43.** `.ulang <kode> [nomor]` mengakses kembali item yang pasti gagal dari tautan CDN album TikTok atau Instagram. Tiket RAM bertahan hingga lima menit untuk chat dan pengirim asal, sekali per item, maksimum 100 tiket dan 20 item per tiket. Penolakan eksplisit bisa diulang. Konfirmasi tidak pasti, item sukses, pengguna lain, grup lain, tiket kedaluwarsa serta akses yang dicabut lalu diberikan kembali ditolak. Tautan yang sudah kedaluwarsa tidak memicu permintaan API baru.
+- **Simulasi Bot 2.** Profil dan sesi diperiksa di PC. Dua pengujian tiga grup menggunakan SQLite sementara, router dan Sender asli, soket WhatsApp dan provider tiruan, batas cgroup 768 MiB, dua CPU, tanpa swap. Puncak RAM 133,6 dan 147,0 MiB, nol OOM. P95 lokal dari 20 perintah teks saat CDN tertahan masing-masing 2,77 dan 2,41 ms. Satu pekerjaan dibatalkan sebelum provider. Dua panggilan provider dan tujuh transfer CDN termasuk satu gagal dan satu pengulangan menghasilkan enam konfirmasi media dan dua statistik album. Puncak gabungan berkas 5 MiB. Tidak ada sisa berkas atau reservasi. Angka waktu tidak mengukur latensi jaringan ke HP.
+- **Backup.** Pemeriksaan baca saja di VPS menemukan layanan berjalan sebagai `muhayara`, sedangkan `rclone.conf` milik root dengan izin 600. Akun layanan tidak dapat membaca file. Perbaikan kepemilikan dan pengujian unggahan nyata oleh pengelola VPS masih diperlukan. Skrip lokal mengecek keterbacaan konfigurasi. DM Owner tidak memuat keluaran mentah proses. Tes memakai rclone tiruan dan database sementara.
+- **Verifikasi lokal.** Instalasi dependensi dengan lockfile, typecheck, 399 tes dalam 40 berkas pada batas 768 MiB dan 2 CPU, build, pengecekan diff dan pemindaian rahasia lulus. Tidak ada perubahan yang di-stage.
+
 ## Prioritas 38–40 · Rencana dan verifikasi Bot 2
 
 - **38 · Memori AI.** Hapus sesi lokal dalam transaksi pencabutan whitelist. Uji pencabutan lewat nama dan JID, respons terlambat, penambahan ulang, restart, isolasi grup dan DM.

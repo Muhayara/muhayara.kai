@@ -168,6 +168,18 @@ Untuk TikTok, lookup TikWM dibatasi 4,5 detik dan lookup JereXD 7 detik untuk se
 
 Untuk foto Instagram, bot menyimpan foto pertama yang berhasil diunduh sambil mencari URL musik dari provider berikutnya. Jika audionya berhasil diambil, satu foto dikirim bersama MP4 bersuara, sedangkan carousel foto dikirim bersama audio.
 
+### Album parsial dan berkas sementara
+
+Jika laporan album TikTok atau Instagram menawarkan tiket, pengirim asli dapat mengetik `.ulang <kode>` untuk semua nomor yang ditawarkan atau `.ulang <kode> 2` untuk nomor 2. Tiket hanya berlaku di chat asal selama maksimal lima menit, sekali per item. Bot tidak mengulang kiriman sukses atau yang konfirmasinya belum pasti. Bot memakai kembali tautan CDN yang tersedia tanpa memanggil API pencari lagi. Tautan bisa kedaluwarsa lebih cepat. Restart dan pencabutan akses grup membatalkan tiket. Statistik bertambah sekali ketika seluruh album terkonfirmasi.
+
+`.health resources` memperlihatkan byte yang dipesan dan puncak berkas saat mengunduh, menormalisasi dan menunggu pengiriman. Downloader membatasi gabungan unduhan HTTP album hingga 256 MiB. Satu dokumen besar dapat memakai batas `MAX_MEDIA_MB` saat sendirian. Hasil alat eksternal diperiksa saat berganti tahap sehingga angka ini tidak mencakup semua penulisan sementara di sistem operasi.
+
+### Versi layanan dan akses backup
+
+Jalankan `pnpm build` setelah memperbarui kode. Di mode produksi, `.health resources` membandingkan HEAD Git dengan identitas build di disk dan build yang dimuat proses. Jika HEAD berbeda, build ulang. Jika proses masih memakai build lama, restart layanan setelah build berhasil. Identitas commit tidak mendeteksi perubahan lokal yang belum di-commit.
+
+Jika `.backup` melaporkan konfigurasi rclone tidak terbaca, periksa pemilik file dan akses direktori untuk akun yang menjalankan bot. Pertahankan izin file `600`. Periksa `rclone listremotes` sebagai akun layanan dengan konfigurasi yang sama, lalu uji `.backup` dari DM Owner dan periksa `.health backup`.
+
 ### Memeriksa arsip backup
 
 ```bash

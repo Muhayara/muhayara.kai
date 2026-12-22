@@ -98,3 +98,18 @@ it.each(["timeout", "oversize"])("delivers VP9 only as a document on %s", async 
   await deliverFiles({sendMedia} as unknown as BotContext, {recordDelivery: vi.fn()} as unknown as DownloaderService, "yt", result.files);
   expect(sendMedia).toHaveBeenCalledWith(expect.objectContaining({kind:"document", filePath}), {requireAck:true});
 });
+
+it("distinguishes pull, fresh build, restart and same-commit rebuild", async () => {
+  const { describeVersion } = await import("../../src/services/health/version.js");
+  const a = { id: "first", commit: "a".repeat(40), builtAt: "2026-01-01" };
+  const b = { ...a, id: "second", commit: "b".repeat(40) };
+  const pull = describeVersion(b.commit, a, a, a.commit);
+  expect(pull).toContain("pnpm build");
+  expect(pull).not.toContain("Restart");
+  const compiled = describeVersion(b.commit, b, a, a.commit);
+  expect(compiled).toContain("Restart");
+  expect(compiled).not.toContain("pnpm build");
+  expect(describeVersion(b.commit, b, b, b.commit)).not.toContain("⚠");
+  expect(describeVersion(b.commit, { ...b, id: "new" }, b)).toContain("Restart");
+  expect(describeVersion()).toContain("tidak tersedia");
+});

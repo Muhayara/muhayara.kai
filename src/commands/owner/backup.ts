@@ -94,7 +94,11 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
               "• Lokal: ✅ Berhasil",
               "• Google Drive: ❌ Backup offsite gagal",
               "",
-              res.output || "Cek konfigurasi rclone di server.",
+              /konfigurasi rclone tidak dapat dibaca|permission denied/i.test(res.output)
+                ? "Akun layanan tidak dapat membaca konfigurasi rclone. Periksa kepemilikan dan izin rclone.conf."
+                : res.output.includes("GAGAL membaca daftar remote")
+                  ? "rclone gagal membaca daftar remote. Periksa konfigurasi akun layanan."
+                  : "Periksa akses Google Drive dan koneksi rclone.",
             ].join("\n"),
           );
           return;
@@ -111,7 +115,7 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
             detail: { code: res.code, durationMs: Date.now() - startedAt },
           });
           void ctx.react("❌").catch(() => {});
-          await ctx.reply(`❌ *Backup Gagal* (kode ${res.code ?? "timeout"}):\n${res.output || "Tidak ada output."}`);
+          await ctx.reply(`❌ *Backup Gagal* (kode ${res.code ?? "timeout"}). Periksa log backup dan verifikasi arsip lokal.`);
           return;
         }
 
@@ -132,13 +136,12 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
             "• Lokal: ✅ Berhasil",
             `• Google Drive: ${driveUploaded ? "✅ Berhasil diunggah" : "ℹ️ Dilewati (tidak terkonfigurasi)"}`,
             "",
-            res.output || "✅ Snapshot tersimpan.",
+            "Snapshot lokal lolos verifikasi.",
           ].join("\n"),
         );
-      } catch (err) {
+      } catch {
         void ctx.react("❌").catch(() => {});
-        const msg = err instanceof Error ? err.message : String(err);
-        await ctx.reply(`❌ *Backup error:* ${msg}`);
+        await ctx.reply("❌ *Backup gagal.* Periksa log layanan dan izin menjalankan skrip backup.");
       }
     },
   };

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
+import { versionReport } from "./version.js";
 import { promisify } from "node:util";
 import type { AppEnv } from "../../config/env.js";
 import type { InboundMediaDescriptor } from "../../core/types.js";
@@ -18,7 +18,7 @@ async function probe(bin: string, args: string[]) {
   } catch { return ""; }
 }
 const mb = (value?: number) => value === undefined ? "n/a" : Math.ceil(value / 1048576) + " MiB";
-const download = new Set(["dl","ig","tt","yt","yta","play","x","reddit","fb","threads","pin","capcut","spotify","soundcloud"]);
+const download = new Set(["dl","ulang","ig","tt","yt","yta","play","x","reddit","fb","threads","pin","capcut","spotify","soundcloud"]);
 
 export class ResourceMonitor {
   private readonly cache = new Map<string, { until: number; result: Promise<string> }>();
@@ -88,9 +88,7 @@ export class ResourceMonitor {
   async report(queues: readonly QueueSnapshot[]) {
     const enc = await this.encoders();
     const py = await this.pdf();
-    const commit = (await this.get("git", "rev-parse", "--short", "HEAD")).trim();
-    const entry = fileURLToPath(new URL("../../index.js", import.meta.url));
-    const built = statSync(entry, { throwIfNoEntry: false })?.mtime.toISOString() ?? "dev";
+    const version = await versionReport();
     const keys = { Groq: this.env.groqApiKey, CloudConvert: this.env.cloudConvertApiKey,
       iLoveAPI: this.env.ilovePdfPublicKey, Telegram: this.env.telegramBotToken,
       Gemini: this.env.geminiApiKey, JereXD: this.env.jerexdApiKeys?.length, RapidAPI: this.env.rapidApiKey };
@@ -101,7 +99,7 @@ export class ResourceMonitor {
     const mem = serviceMemory();
     return [
       "*Sumber daya layanan*",
-      "HEAD " + (/^[a-f0-9]{7,40}$/.test(commit) ? commit : "n/a") + " • build " + built,
+      version,
       mem ? "RAM cgroup " + mb(mem.current) + " / " + mb(mem.limit) + " • puncak " + mb(mem.peak)
         : "RSS Node " + mb(process.memoryUsage().rss) + " • cgroup tidak tersedia",
       "Swap " + mb(mem?.swap) + " • OOM kill " + (mem?.oom ?? "n/a") + " • event loop " + lag.toFixed(1) + " ms",

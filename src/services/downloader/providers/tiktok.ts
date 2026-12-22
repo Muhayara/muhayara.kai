@@ -1,3 +1,4 @@
+import { workspace } from "../temp-budget.js";
 import { measuredYtDlp } from "../provider-metrics.js";
 import { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
@@ -6,7 +7,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import type { JereXdKeyPool } from "../jerexd-client.js";
 import { probeMediaFile } from "../media-normalizer.js";
-import type { AlbumPlan, DownloadedMediaFile } from "../types.js";
+import type { AlbumPlan, AlbumSource, DownloadedMediaFile } from "../types.js";
 import {
   assertSafePublicUrl,
   DEFAULT_HTTP_HEADERS,
@@ -337,15 +338,24 @@ export async function downloadTikTokMedia(params: {
   readonly jerexdPool?: JereXdKeyPool;
   readonly cookiesDir: string;
   readonly logger: Logger;
-}): Promise<{ files: DownloadedMediaFile[]; errors: string[]; album?: AlbumPlan }> {
+}): Promise<{ files: DownloadedMediaFile[]; errors: string[]; album?: AlbumPlan; sources?: AlbumSource[] }> {
   const mode: "auto" | "audio" =
     params.quality?.toLowerCase() === "audio" || params.quality?.toLowerCase() === "mp3"
       ? "audio"
       : "auto";
 
   // HD and standard video URLs are alternatives for one item, never an album.
-  const album = (source: { items: readonly { kind: string }[]; requestedCount?: number; truncatedCount: number }): AlbumPlan | undefined =>
-    source.items[0]?.kind === "image" ? { requested: source.requestedCount ?? source.items.length, skipped: source.truncatedCount } : undefined;
+  function plan(source: { items: readonly TikTokExtractedCandidate[]; requestedCount?: number; truncatedCount: number },
+    referer: AlbumSource["referer"]) {
+    if (source.items[0]?.kind !== "image") return {};
+    const album = { requested: source.requestedCount ?? source.items.length, skipped: source.truncatedCount };
+    const job = workspace.getStore();
+    if (job && album.requested + album.skipped > 1) job.album = true;
+    const sources: AlbumSource[] = source.items.map((item, i) => ({
+      kind: "image", url: item.url, referer, sourceIndex: item.sourceIndex ?? i + 1,
+    }));
+    return { album, sources };
+  }
   let triedCompatibleVideo = false;
 
   async function prepareProviderFiles(files: DownloadedMediaFile[]): Promise<DownloadedMediaFile[]> {
@@ -382,9 +392,10 @@ export async function downloadTikTokMedia(params: {
       if (compatible) return { files: [compatible], errors: [] };
     }
 
+    const selection = plan(media, "https://www.tikwm.com/");
     const primary = await downloadTikWmMedia({ ...params, media });
-    if (primary.files.length > 0) {
-      return { files: await prepareProviderFiles(primary.files), errors: [], album: album(media) };
+    if (primary.files.length > 0 || workspace.getStore()?.limited) {
+      return { files: await prepareProviderFiles(primary.files), errors: [], ...selection };
     }
   } catch (err) {
     if (err instanceof FileTooLargeError) {
@@ -404,6 +415,7 @@ export async function downloadTikTokMedia(params: {
   if (params.jerexdPool?.hasKeys) {
     try {
       const jereRes = await params.jerexdPool.fetchTikTokMedia(params.url, mode, AbortSignal.timeout(JEREXD_API_BUDGET_MS));
+      const selection = plan(jereRes, "https://www.tiktok.com/");
       const jereFiles: DownloadedMediaFile[] = [];
       const transferBudget = AbortSignal.timeout(CDN_BATCH_BUDGET_MS);
 
@@ -437,8 +449,8 @@ export async function downloadTikTokMedia(params: {
         }
       }
 
-      if (jereFiles.length > 0) {
-        return { files: await prepareProviderFiles(jereFiles), errors: [], album: album(jereRes) };
+      if (jereFiles.length > 0 || workspace.getStore()?.limited) {
+        return { files: await prepareProviderFiles(jereFiles), errors: [], ...selection };
       }
     } catch (err) {
       if (err instanceof FileTooLargeError) {

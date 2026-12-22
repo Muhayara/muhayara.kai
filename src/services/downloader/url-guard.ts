@@ -1,3 +1,4 @@
+import { workspace, TempLimitError } from "./temp-budget.js";
 import { withGroupSignal } from "../group-access.js";
 import { measure } from "../health/command-perf.js";
 import dns from "node:dns/promises";
@@ -281,6 +282,11 @@ export function streamHttpDownload(params: DownloadRequest): Promise<boolean> {
 }
 
 async function downloadToDisk(params: DownloadRequest, onProgress: () => void): Promise<boolean> {
+  const job = workspace.getStore();
+  if (job && job.available(params.destPath) === 0) {
+    job.limited = true;
+    throw new TempLimitError();
+  }
   fs.mkdirSync(path.dirname(params.destPath), { recursive: true });
   const { response } = await safeFetchFollowingRedirects(params.url, {
     headers: params.headers ?? DEFAULT_HTTP_HEADERS,
@@ -315,6 +321,9 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
     }
   }
 
+  const expected = contentLength && /^\d+$/.test(contentLength) ? Number(contentLength) : 0;
+  try { job?.claim(params.destPath, 0, expected); }
+  catch (error) { await response.body.cancel().catch(() => {}); throw error; }
   const reader = response.body.getReader();
   let written = 0;
   const output = fs.createWriteStream(params.destPath, { mode: 0o600 });
@@ -330,6 +339,7 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
         if (written > params.maxBytes) {
           throw new FileTooLargeError(`> ${Math.floor(params.maxBytes / (1024 * 1024))} MB`);
         }
+        job?.claim(params.destPath, written, expected);
         yield value;
       }
     }, output);
@@ -338,6 +348,7 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
     // A source error can reject pipeline before the pending file open completes.
     if (!output.closed) await new Promise<void>(resolve => output.once("close", resolve));
     fs.rmSync(params.destPath, { force: true });
+    job?.files.delete(params.destPath);
     throw err;
   } finally {
     reader.releaseLock();
@@ -345,11 +356,14 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
 
   if (params.allowedRedirectDomains && contentLength && !response.headers.has("content-encoding") && Number(contentLength) !== written) {
     fs.rmSync(params.destPath, { force: true });
+    job?.files.delete(params.destPath);
     throw new Error("Unduhan tidak lengkap.");
   }
   if (written === 0) {
     fs.rmSync(params.destPath, { force: true });
+    job?.files.delete(params.destPath);
     return false;
   }
+  job?.claim(params.destPath, written);
   return true;
 }

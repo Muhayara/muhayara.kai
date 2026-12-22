@@ -96,6 +96,7 @@ export interface OperationalHealthReport {
 export interface HealthServiceDeps {
   readonly env: AppEnv;
   readonly resources?: ResourceMonitor;
+  readonly downloadBudgetReport?: () => string;
   readonly store: BotDatabase;
   readonly tmpRoot: string;
   readonly getConnectionStatus: () => {
@@ -387,9 +388,9 @@ export class HealthService {
     return backupReport(this.deps.env);
   }
 
-  resourceReport() {
+  async resourceReport() {
     const monitor = this.deps.resources ?? new ResourceMonitor(this.deps.env);
-    return monitor.report(this.deps.getQueues?.() ?? []);
+    return [await monitor.report(this.deps.getQueues?.() ?? []), this.deps.downloadBudgetReport?.()].filter(Boolean).join("\n");
   }
 
   private async probeBinaries(nowMs: number): Promise<{

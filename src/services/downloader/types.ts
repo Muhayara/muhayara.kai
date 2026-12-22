@@ -25,9 +25,17 @@ export const PLATFORM_LABELS: Record<DownloadPlatform, string> = {
   soundcloud: "SoundCloud",
 };
 
+export interface AlbumSource {
+  readonly url: string;
+  readonly kind: "image" | "video";
+  readonly sourceIndex: number;
+  readonly referer?: "https://www.tiktok.com/" | "https://www.tikwm.com/";
+}
+
 export interface AlbumPlan {
   readonly requested: number; // Items selected after applying the platform cap.
   readonly skipped: number;
+  readonly incompleteExtra?: boolean;
 }
 
 export interface DownloadedMediaFile {
@@ -43,6 +51,7 @@ export interface DownloadedMediaFile {
 
 export interface DownloadOutcome {
   readonly album?: AlbumPlan;
+  readonly sources?: readonly AlbumSource[];
   readonly files: readonly DownloadedMediaFile[];
   readonly errors: readonly string[];
   readonly queueFull?: boolean;

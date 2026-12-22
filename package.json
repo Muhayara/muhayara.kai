@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "sh scripts/dev.sh",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node scripts/build.mjs",
     "start": "node --disable-warning=ExperimentalWarning dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -1,3 +1,4 @@
+import { workspace } from "./temp-budget.js";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { maxVideoPixels } from "../media/resources.js";
@@ -171,8 +172,11 @@ async function imageFile(input: string, codec: string, converted: string, maxByt
     return replaceExtension(input, codec === "png" ? ".png" : ".jpg");
   }
   if (!["webp", "tiff", "bmp"].includes(meta.format)) throw new Error("format");
+  const limit = workspace.getStore()?.outputLimit(converted, maxBytes) ?? maxBytes;
+  if (!limit) throw new Error("size");
   const result = await image.rotate().jpeg({ quality: 90 }).toFile(converted);
-  if (!result.size || result.size > maxBytes) throw new Error("size");
+  if (!result.size || result.size > limit) throw new Error("size");
+  workspace.getStore()?.claim(converted, result.size);
   fs.rmSync(input, { force: true });
   return converted;
 }
@@ -198,6 +202,7 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
   const canFfmpeg = hasSystemBinary("ffmpeg");
 
   for (const item of params.files) {
+    workspace.getStore()?.reconcile("normalize");
     const quickCheck = isObviouslyTextOrCorruptMedia(item.filePath);
     if (quickCheck.corrupt) {
       fs.rmSync(item.filePath, { force: true });
@@ -273,13 +278,19 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
         }
       } else if (canFfmpeg && !["mp3", "aac", "opus", "vorbis"].includes(aCodec)) {
         const outMp3 = path.join(params.jobDir, `norm_aud_${randomUUID()}.mp3`);
+        const limit = workspace.getStore()?.outputLimit(outMp3, params.maxBytes + 16384) ?? params.maxBytes + 16384;
+        if (limit <= 16384) {
+          droppedReasons.push("Ruang sementara untuk konversi audio tidak cukup.");
+          continue;
+        }
         const conv = await runProcessCapture(
           "ffmpeg",
-          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...LOCAL_MEDIA_INPUT_ARGS, "-i", finalAudioPath, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", "-fs", String(params.maxBytes + 16384), outMp3],
+          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...LOCAL_MEDIA_INPUT_ARGS, "-i", finalAudioPath, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", "-fs", String(limit), outMp3],
           45_000,
         );
         const size = fs.statSync(outMp3, { throwIfNoEntry: false })?.size ?? 0;
-        const converted = conv.code === 0 && size > 0 && size <= params.maxBytes ? await probeMediaFile(outMp3) : null;
+        if (size <= limit) workspace.getStore()?.claim(outMp3, size);
+        const converted = conv.code === 0 && size > 0 && size <= limit - 16384 ? await probeMediaFile(outMp3) : null;
         if (!converted?.streams?.some(s => s.codec_type === "audio" && s.codec_name === "mp3")) {
           fs.rmSync(outMp3, { force: true });
           droppedReasons.push("Audio gagal dikonversi atau melebihi batas ukuran.");
@@ -386,7 +397,8 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
           ffArgs.push("-c:a", "aac", "-b:a", "128k", "-ac", "2");
         }
 
-        ffArgs.push("-fs", String(params.maxBytes + 65536), "-movflags", "+faststart", outMp4);
+        const limit = workspace.getStore()?.outputLimit(outMp4, params.maxBytes + 65536) ?? params.maxBytes + 65536;
+        ffArgs.push("-fs", String(limit), "-movflags", "+faststart", outMp4);
 
         params.logger?.info(
           {
@@ -398,10 +410,11 @@ export async function normalizeDownloadedFilesForWhatsApp(params: {
           "Menormalisasi codec video unduhan ke H.264 + AAC MP4 kompatibel WhatsApp",
         );
 
-        const trans = await runProcessCapture("ffmpeg", ffArgs, 120_000);
-        if (trans.code === 0 && fs.existsSync(outMp4)) {
+        const trans = limit > 65536 ? await runProcessCapture("ffmpeg", ffArgs, 120_000) : undefined;
+        if (trans?.code === 0 && fs.existsSync(outMp4)) {
           const newSize = fs.statSync(outMp4).size;
-          if (newSize > 0 && newSize <= params.maxBytes &&
+          if (newSize <= limit) workspace.getStore()?.claim(outMp4, newSize);
+          if (newSize > 0 && newSize <= limit - 65536 &&
               validConversion(await probeMediaFile(outMp4), !!aStream, Number(probe.format?.duration))) {
             fs.rmSync(finalVideoPath, { force: true });
             normalized.push({ ...item, filePath: outMp4, kind: "video", sizeBytes: newSize });

@@ -21,6 +21,7 @@ if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === "function") {
 import { createAiCommand } from "./commands/ai/ai.js";
 import { createAiModelCommand } from "./commands/ai/aimodel.js";
 import { createCapcutCommand } from "./commands/downloader/capcut.js";
+import { createUlangCommand } from "./commands/downloader/ulang.js";
 import { createDlCommand } from "./commands/downloader/dl.js";
 import { createFbCommand } from "./commands/downloader/fb.js";
 import { createIgCommand } from "./commands/downloader/ig.js";
@@ -241,6 +242,7 @@ async function main(): Promise<void> {
     getConnectionStatus: () => connection.getConnectionStatus(),
     getActiveAiModel: () => aiService.getActiveModel(),
     getDeliveryStats: () => connection.sender.getDeliveryStats(),
+    downloadBudgetReport: () => downloader.tempBudget.report(),
     getQueues: () => [
       ...connection.sender.getQueueStats(),
       downloader.getQueueStats(),
@@ -292,6 +294,7 @@ async function main(): Promise<void> {
 
   // 2. Multi-Platform Downloader Commands (11 Platforms + Instant Song Play)
   registry.register(createDlCommand(downloader));
+  registry.register(createUlangCommand(downloader));
   registry.register(createMediaFireCommand(downloader, defaultPrefix));
   registry.register(createTeraBoxCommand(downloader, defaultPrefix));
   registry.register(createTtStickerCommand(downloader, stickerService, defaultPrefix));
