@@ -4,6 +4,38 @@
 
 ---
 
+## Audit 3359fe9 · Rencana prioritas 35–43
+
+Semua butir berikut masih usulan. Audit meliputi jalur pesan, izin grup, SQLite, AI, antrean, media, downloader, Gold, pengingat, backup, diagnostik dan deployment. Tidak ada perubahan kode, konfigurasi atau data bot. Typecheck, build, 344 tes Vitest di 39 berkas, 12 tes offline Gold dan pemindaian rahasia 237 berkas lulus. Uji tambahan memakai data sintetis, SQLite di memori atau direktori sementara, soket dan provider tiruan. Tidak ada pesan WA, permintaan API berbayar atau pemulihan ke database produksi.
+
+VPS diperiksa hanya baca. Layanan aktif, NRestarts 0, 2 CPU terlihat oleh host, kuota CPU unit tidak dibatasi, RAM layanan sekitar 85 MiB dengan puncak 398 MiB dari batas 768 MiB. Ini pengamatan sesaat. HEAD direktori layanan masih `8b87a10`, tiga commit di belakang PC. Berkas build untuk kapasitas media dan status backup serta skrip status backup belum ada di sana. Perbandingan tiga commit tidak menunjukkan perubahan dependensi. `BACKUP_DIR` opsional. Belum ada deploy dari audit ini.
+
+### Gelombang 1 · Privasi dan keandalan hasil
+
+| Prioritas | Bukti dari simulasi | Usulan dan kriteria lulus |
+|---|---|---|
+| 35 · Privasi audit | Owner menjalankan `.logs` dan `.logexport` di grup B. Keduanya membalas ke B dengan data grup A. Kode undangan sintetis yang ditangkap Anti-Link masih utuh di SQLite dan CSV. Lihat `commands/owner/logs.ts`, `logexport.ts` dan `core/hooks/passive-group-hooks.ts` di `src/`. | Batasi laporan sensitif ke DM Owner, termasuk alias. Di grup cukup arahkan Owner ke DM. Simpan jenis tautan tanpa kode undangan. Samarkan data lama saat dibaca atau diekspor, tanpa menghapus riwayat. Uji dua grup, DM, PN/LID dan pengguna biasa. Sambil menunggu, gunakan DM untuk laporan audit. |
+| 36 · Status media dan moderasi | `.ttp` meminta reaksi sukses saat pengiriman tanpa hasil dan saat ACK ditolak. Saat render gagal, ACK balasan error dianggap hasil sukses. Tiga kegagalan menghasilkan dua kenaikan statistik command dan hanya satu kegagalan di `.health perf`. Pada soket kosong, `.del` mencatat sukses walau tidak mengirim operasi penghapusan. | Gunakan hasil kirim eksplisit dari Sender, bedakan diterima server, ditolak dan belum pasti. Pisahkan pesan kesalahan dari hasil yang dihitung di perf. Uji `.ttp`, `.toimg`, `.tomp3`, `.wm`, `.del`, Anti-Link dan jalur serupa dengan soket putus, ACK negatif dan duplikat. Jangan mengulang kiriman yang belum pasti atau menahan jalur teks. |
+| 37 · Album parsial | Simulasi TikTok jalur JereXD dengan tiga foto. Transfer kedua gagal. Provider mengembalikan dua berkas tanpa error. `deliverFiles` menyatakan lengkap dan `.mystats` naik satu. Jalur TikWM dan IG juga perlu diuji karena menyaring berkas yang gagal. | Bawa jumlah item yang diminta dan indeks gagal dari provider sampai pengiriman. Bedakan alternatif video, batas slideshow dan kegagalan transfer. Uji 2/3, 3/3, timeout dan ACK parsial. Hanya hasil lengkap menambah statistik. |
+| 38 · Memori AI setelah cabut akses | Setelah grup dikeluarkan dari whitelist lalu ditambahkan lagi, panggilan Gemini tiruan masih membawa `previous_interaction_id` dari sebelum pencabutan. Ini bukti penggunaan ulang ID, belum membuktikan konten lama pernah tampil ke anggota. | Usulkan sesi baru setelah pencabutan akses grup. Hapus referensi sesi lokal grup terkait dalam transaksi pencabutan. Uji jawaban lama yang terlambat, restart dan grup B tetap memiliki sesi sendiri. |
+
+### Gelombang 2 · Pemulihan dan efisiensi
+
+| Prioritas | Bukti atau risiko | Usulan dan kriteria lulus |
+|---|---|---|
+| 39 · Backup siap dipulihkan | Dua arsip sintetis lolos `scripts/verify-backup.mjs`. Arsip normal berhasil dibaca. Pada salinan dengan kolom `reminders.message` diganti nama, `BotDatabase.listDuePendingReminders` gagal sesudah pemulihan sementara. | Tambahkan verifikasi kolom wajib dan kueri baca sesuai aplikasi sebelum rotasi dan upload. Uji skema lama yang masih didukung, skema tak kompatibel, dan database valid tanpa pengingat. Kegagalan menjaga snapshot baik terakhir serta menggagalkan unggahan. |
+| 40 · Pembatalan metadata YouTube | Satu slot ditahan. Setelah `.yt 0` mengonfirmasi pembatalan, tiket masih ada di `.antrean` dan satu pencarian tetap dimulai saat slot bebas. Menu usang sudah berhasil dicegah. | Lepas pelanggan yang batal atau digantikan dari `YoutubeMetadataQueue`. Jika peserta terakhir batal sebelum mulai, bebaskan slot saat itu juga. Uji nol panggilan pencarian untuk satu pemesan yang batal dan satu panggilan bila grup lain masih memerlukan hasil. |
+| 41 · Anggaran berkas sebelum unggah | Risiko dari telaah kode. Batas 256 MiB di `MediaCapacity` berlaku saat berkas masuk Sender. Album yang sudah diunduh atau sedang dinormalisasi memakai ruang tambahan. Belum ada bukti VPS kehabisan ruang. | Ukur puncak berkas sementara per tahap, lalu batasi byte gabungan album sebelum dan selama unduhan. Pertahankan satu dokumen besar sesuai konfigurasi. Uji tiga grup pada 768 MiB dan 2 CPU dengan CDN lambat, pembatalan, pembersihan, P95 teks dan sisa berkas akhir. |
+
+### Gelombang 3 · Fitur opsional
+
+| Prioritas | Rencana | Kriteria lulus |
+|---|---|---|
+| 42 · Versi layanan | Tambahkan identitas commit saat build dan saat proses mulai di `.health resources`, berdampingan dengan HEAD lokal saat pemeriksaan. | Simulasi pull tanpa build dan build tanpa restart menghasilkan peringatan yang berbeda. Tidak perlu SSH, token GitHub atau pengungkapan direktori. |
+| 43 · Ulang item album gagal | Setelah 37, pertimbangkan `.ulang` untuk indeks album yang pasti gagal, dibatasi pengirim, chat dan masa berlaku. | Tidak mengirim ulang item sukses atau berstatus tidak pasti, menjaga kuota dan tidak menggandakan statistik. Tolak permintaan lintas chat dan cabut tiket saat akses dicabut. |
+
+Sebelum implementasi, konfirmasikan perubahan perilaku publik dan fitur baru. Kerjakan 35–37 terlebih dulu di PC. Uji ulang secara terisolasi sebelum Owner memperbarui bot utama.
+
 ## Audit 8b87a10 · Rencana prioritas 27–34
 
 Prioritas 27–34 sudah diterapkan dan diuji di PC. Reproduksi memakai berkas sintetis, SQLite sementara, soket WhatsApp dan API tiruan di PC. Tidak ada pesan sungguhan atau panggilan API berbayar. Pemeriksaan VPS hanya baca. Saat diperiksa, HEAD sama dengan PC, layanan aktif, RAM layanan sekitar 79 MiB dengan puncak 398 MiB dan batas 768 MiB. Ini satu pengamatan, belum menggambarkan beban puncak jangka panjang.
