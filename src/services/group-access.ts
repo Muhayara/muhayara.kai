@@ -43,3 +43,10 @@ export function withGroupSignal(signal: AbortSignal): AbortSignal {
 export function requireAccess(): void {
   groupAccess.getStore()?.signal.throwIfAborted();
 }
+
+export function onAccessRevoked(revoke: () => void) {
+  const signal = groupAccess.getStore()?.signal;
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", revoke, { once: true });
+  return () => signal?.removeEventListener("abort", revoke);
+}

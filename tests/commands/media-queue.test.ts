@@ -7,6 +7,7 @@ import { createDlCommand } from "../../src/commands/downloader/dl.js";
 import * as ytDlp from "../../src/services/downloader/ytdlp-runner.js";
 import { draftKey } from "../../src/core/draft-key.js";
 import fs from "node:fs";
+import { GroupGrants, groupAccess } from "../../src/services/group-access.js";
 import os from "node:os";
 import path from "node:path";
 import type { WASocket } from "@whiskeysockets/baileys";
@@ -1078,6 +1079,40 @@ describe("Chat isolation and temp cleanup", () => {
       expect(ctx.sendMedia).toHaveBeenCalledTimes(1);
     } finally {
       store.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("limits sound bytes per chat and globally, releases only revoked drafts", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sound-quota-"));
+    const drafts = createSoundStickerDraftStore();
+    const grants = new GroupGrants();
+    const service = { defaultPackMeta: {}, isQueueFull: false } as unknown as StickerService;
+    const cmd = createSoundStickerCommand(service, true, ".", drafts);
+    let n = 0;
+    const save = async (id: string) => {
+      const ctx = chat(id, "fixture" + ++n);
+      const filePath = path.join(root, String(n));
+      fs.writeFileSync(filePath, "");
+      fs.truncateSync(filePath, 15 * 1048576);
+      ctx.downloadMedia.mockResolvedValue({ filePath, cleanup() {} });
+      await groupAccess.run(grants.capture(id), () => cmd.run(ctx, [], ""));
+      return fs.existsSync(filePath);
+    };
+    try {
+      for (let i = 0; i < 4; i++) expect(await save(a)).toBe(true);
+      expect(await save(a)).toBe(false);
+      for (let i = 0; i < 4; i++) expect(await save(b)).toBe(true);
+      expect(await save("3@g.us")).toBe(false);
+      grants.revoke(a);
+      expect(drafts.size).toBe(4);
+      expect(fs.readdirSync(root)).toHaveLength(4);
+      expect(await save("3@g.us")).toBe(true);
+      expect(cleanStaleTempFiles(root, 0).deletedFiles).toBe(0);
+      drafts.clear();
+      expect(fs.readdirSync(root)).toHaveLength(0);
+    } finally {
+      drafts.clear();
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

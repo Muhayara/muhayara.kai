@@ -6,6 +6,8 @@ import pino from "pino";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createUlangCommand } from "../../src/commands/downloader/ulang.js";
 import { deliverFiles } from "../../src/commands/downloader/shared.js";
+import { JobCancelledError } from "../../src/services/command-jobs.js";
+import { MediaQueueFullError } from "../../src/services/media-job-queue.js";
 import { DeliveryError } from "../../src/core/delivery.js";
 import { draftKey } from "../../src/core/draft-key.js";
 import type { BotContext } from "../../src/core/types.js";
@@ -113,7 +115,7 @@ it.each(["rejected", "unconfirmed", "timeout", "skipped"])("only offers a retry 
   if (mode === "rejected") {
     const claim = dl.retries.claim(draftKey(test as unknown as BotContext), ticket(test)!)!;
     expect(claim.sources.map(s => s.sourceIndex)).toEqual([2]);
-    expect(claim.finish(true, 1)?.eligible).toBe(false);
+    expect(claim.finish(new Map([[2, "sent"]]))?.eligible).toBe(false);
   }
   expect(db.getUserDownloadStats(test.senderId)).toEqual([]);
 });
@@ -128,4 +130,59 @@ it("invalidates tickets on revocation and expires them after five minutes", asyn
   const next = offer();
   await vi.advanceTimersByTimeAsync(301000);
   expect(dl.retries.claim("owner", next.id)).toBeUndefined();
+});
+
+it.each(["rejected", "timeout", "full", "cancelled"])("retains only unsubmitted indices after %s", async mode => {
+  const test = ctx();
+  const owner = draftKey(test as unknown as BotContext);
+  const { id } = dl.retries.offer(owner, "ig", 3, 0, true, [1,2,3], sources)!;
+  const body = await sharp({ create: { width: 32, height: 32, channels: 3, background: "blue" } }).jpeg().toBuffer();
+  const fetch = vi.fn(async (_url: string) => new Response(new Uint8Array(body)));
+  vi.stubGlobal("fetch", fetch);
+  if (mode !== "rejected") test.sendMedia.mockResolvedValueOnce("ack");
+  if (mode === "timeout") test.sendMedia.mockResolvedValueOnce(undefined);
+  else test.sendMedia.mockRejectedValueOnce(mode === "full" ? new MediaQueueFullError()
+    : mode === "cancelled" ? new JobCancelledError() : new DeliveryError("rejected"));
+  if (mode === "cancelled") await expect(retry(test, id)).rejects.toBeInstanceOf(JobCancelledError);
+  else {
+    await retry(test, id);
+    expect(test.reply.mock.calls.at(-1)?.[0]).toMatch(/belum dikirim/i);
+  }
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(db.getUserDownloadStats(test.senderId)).toEqual([]);
+  await retry(test, id);
+  await retry(test, id);
+  const complete = mode === "full" || mode === "cancelled";
+  const expected = mode === "timeout" ? [3] : [2,3];
+  expect(fetch.mock.calls.slice(3).map(([url]) => url)).toEqual(expected.map(i => sources[i-1]!.url));
+  expect(db.getUserDownloadStats(test.senderId)[0]?.count ?? 0).toBe(complete ? 1 : 0);
+  expect(dl.tempBudget.snapshot().reserved).toBe(0);
+});
+
+it("releases a saved YouTube offer on revoke and keeps consumed files for the sender", () => {
+  for (const take of [false, true]) {
+    const chat = "1@g.us";
+    const filePath = path.join(dir, "video.mp4");
+    fs.writeFileSync(filePath, "fixture");
+    groupAccess.run(db.grants.capture(chat), () =>
+      dl.offerYoutubeVideo("key", "https://example.invalid", { filePath, kind: "video" }, 360, "menu"));
+    const saved = dl.getPendingYoutubeChoice("key")!.saved!.file.filePath;
+    const active = take ? dl.takeYoutubeVideo("key") : undefined;
+    db.removeWhitelistedGroup(chat);
+    db.addWhitelistedGroup({ jid: chat, name: "one", addedBy: "test" });
+    expect(dl.getPendingYoutubeChoice("key")).toBeUndefined();
+    expect(fs.existsSync(saved)).toBe(take);
+    active?.cleanup();
+    expect(fs.existsSync(saved)).toBe(false);
+  }
+});
+
+it("keeps the original deadline when only part of the ticket was submitted", () => {
+  vi.useFakeTimers();
+  const { id } = dl.retries.offer("owner", "ig", 3, 1, true, [2,3], sources)!;
+  vi.advanceTimersByTime(299000);
+  const claim = dl.retries.claim("owner", id)!;
+  expect(claim.finish(new Map([[2, "sent"]]))?.remaining).toEqual([3]);
+  vi.advanceTimersByTime(1001);
+  expect(dl.retries.claim("owner", id)).toBeUndefined();
 });

@@ -1,3 +1,4 @@
+import { accessRevoked, onAccessRevoked } from "../../services/group-access.js";
 import { sendConfirmedSound } from "../../core/delivery.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
@@ -32,27 +33,48 @@ export interface PendingSoundDraft {
   consumed?: boolean;
 }
 
-export type SoundStickerDraftStore = LRUCache<string, PendingSoundDraft>;
-
-export function createSoundStickerDraftStore(): SoundStickerDraftStore {
-  return new LRUCache<string, PendingSoundDraft>({
-    max: 200,
-    ttl: 1000 * 60 * 5, // 5 menit
-    ttlAutopurge: true,
-    onInsert: (draft) => protectDraft(draft.filePath),
-    dispose: (draft) => {
-      if (!draft.consumed) {
-        releaseDraft(draft.filePath);
-        // Expiration runs on a timer. Leave locked files for the next sweep.
-        try {
-          fs.rmSync(draft.filePath, { force: true });
-        } catch {
-          return;
-        }
-      }
+export class SoundStickerDraftStore {
+  private readonly cache = new LRUCache<string, {
+    draft: PendingSoundDraft; chat: string; bytes: number; detach: () => void;
+  }>({
+    max: 200, ttl: 300_000, ttlAutopurge: true,
+    dispose: ({ draft, detach }) => {
+      detach();
+      if (draft.consumed) return;
+      releaseDraft(draft.filePath);
+      try { fs.rmSync(draft.filePath, { force: true }); } catch { /* retry on sweep */ }
     },
   });
+
+  get size() { return this.cache.size; }
+  get(key: string) { return this.cache.get(key)?.draft; }
+  has(key: string) { return this.cache.has(key); }
+  delete(key: string) { return this.cache.delete(key); }
+  clear() { this.cache.clear(); }
+  getRemainingTTL(key: string) { return this.cache.getRemainingTTL(key); }
+
+  // Check before replacing the previous draft. Never evict another chat to make room.
+  set(key: string, draft: PendingSoundDraft, options?: { ttl?: number; chat?: string }) {
+    if (accessRevoked()) return false;
+    const bytes = fs.statSync(draft.filePath, { throwIfNoEntry: false })?.size;
+    if (bytes === undefined) return false;
+    const chat = options?.chat ?? key;
+    let total = bytes, local = bytes, count = 1;
+    for (const [other, entry] of this.cache) {
+      if (other === key) continue;
+      total += entry.bytes;
+      if (entry.chat === chat) { local += entry.bytes; count++; }
+    }
+    if (total > 120 * 1048576 || local > 60 * 1048576 || count > 50 ||
+        (this.cache.size >= this.cache.max && !this.cache.has(key))) return false;
+    const detach = onAccessRevoked(() => this.cache.delete(key));
+    this.cache.set(key, { draft, chat, bytes, detach }, { ttl: options?.ttl });
+    protectDraft(draft.filePath);
+    return true;
+  }
 }
+
+export function createSoundStickerDraftStore() { return new SoundStickerDraftStore(); }
 
 function isAudioLike(m?: InboundMediaDescriptor | null): m is InboundMediaDescriptor {
   if (!m) return false;
@@ -136,6 +158,13 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
       }
 
       const key = draftKey(ctx);
+      const save = async (draft: PendingSoundDraft) => {
+        if (drafts.set(key, draft, { chat: ctx.chatId })) return true;
+        fs.rmSync(draft.filePath, { force: true });
+        markCommandFailure();
+        if (!accessRevoked()) await ctx.reply("Draf tidak tersimpan. Batas 60 MiB per chat dan 120 MiB bersama. Selesaikan atau batalkan draf lain.");
+        return false;
+      };
       const firstArg = (args[0] ?? "").toLowerCase();
       if (firstArg === "batal" || firstArg === "cancel" || firstArg === "reset") {
         const prev = drafts.get(key);
@@ -227,8 +256,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           const ttl = draftExpiresAt - performance.now();
           if (!(err instanceof MediaQueueFullError) || ttl <= 0 || drafts.has(key)) return false;
           existingDraft.consumed = false;
-          drafts.set(key, existingDraft, { ttl });
-          return true;
+          return drafts.set(key, existingDraft, { ttl, chat: ctx.chatId });
         };
 
         if (existingDraft.storedKind === "visual" && isAudioLike(pickedMedia)) {
@@ -395,7 +423,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         }
 
         if (forceSaveVisualDraft || isGifFlag || !videoProbe.hasAudio) {
-          drafts.set(key, {
+          if (!await save({
             storedKind: "visual",
             visualKind: "video",
             cropMode,
@@ -404,7 +432,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             ...(maxFps !== undefined ? { maxFps } : {}),
             resolution,
             filePath: dlVid.filePath,
-          });
+          })) return;
 
           await ctx.reply(
             [
@@ -460,7 +488,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
       if (pickedMedia && isVisualLike(pickedMedia)) {
         const dlVis = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
 
-        drafts.set(key, {
+        if (!await save({
           storedKind: "visual",
           visualKind: toVisualKind(pickedMedia),
           cropMode,
@@ -469,7 +497,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           ...(maxFps !== undefined ? { maxFps } : {}),
           ...(resolution !== undefined ? { resolution } : {}),
           filePath: dlVis.filePath,
-        });
+        })) return;
 
         await ctx.reply(
           [
@@ -484,14 +512,14 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
       if (pickedMedia && isAudioLike(pickedMedia)) {
         const dlAud = await ctx.downloadMedia(pickedMedia, 15 * 1024 * 1024);
 
-        drafts.set(key, {
+        if (!await save({
           storedKind: "audio",
           ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           ...(maxFps !== undefined ? { maxFps } : {}),
           ...(resolution !== undefined ? { resolution } : {}),
           filePath: dlAud.filePath,
-        });
+        })) return;
 
         await ctx.reply(
           [

@@ -1,3 +1,5 @@
+import { DeliveryError } from "../../core/delivery.js";
+import type { RetryResult } from "../../services/downloader/album-retries.js";
 import { z } from "zod";
 import { draftKey } from "../../core/draft-key.js";
 import type { Command } from "../../core/types.js";
@@ -29,21 +31,28 @@ export function createUlangCommand(dl: DownloaderService): Command {
         await ctx.reply("Tiket atau nomor item tidak tersedia untukmu di chat ini.");
         return;
       }
-      const sent: number[] = [];
-      let attempted = false;
+      const results = new Map<number, RetryResult>();
+      let remaining: number[] = [];
+      let full = false;
       try {
         const result = await dl.retryAlbum(claim.platform, claim.sources, claim.current,
           (ahead, job) => ctx.reply(formatQueueWait(ahead, job)));
-        attempted = true;
         try {
+          const ready = new Set(result.files.map(file => file.sourceIndex));
+          for (const source of claim.sources) {
+            if (!ready.has(source.sourceIndex)) results.set(source.sourceIndex, "download");
+          }
           for (const file of result.files) {
             requireAccess();
             if (!claim.current()) break;
+            const number = file.sourceIndex!;
             try {
-              if (!await sendSingleDownloadedFile(ctx, file)) break;
-              sent.push(file.sourceIndex!);
+              if (await sendSingleDownloadedFile(ctx, file)) results.set(number, "sent");
+              else { results.set(number, "uncertain"); break; }
             } catch (err) {
               if (err instanceof JobCancelledError) throw err;
+              if (err instanceof MediaQueueFullError) full = true;
+              else results.set(number, err instanceof DeliveryError && err.status === "rejected" ? "rejected" : "uncertain");
               break;
             }
           }
@@ -54,16 +63,25 @@ export function createUlangCommand(dl: DownloaderService): Command {
         await ctx.reply("Gagal memproses ulang album.");
         return;
       } finally {
-        const summary = claim.finish(attempted, sent.length);
+        const summary = claim.finish(results);
+        remaining = summary?.remaining ?? [];
         if (summary && summary.eligible && summary.confirmed === summary.total)
           dl.recordDelivery(ctx.senderId, claim.platform, summary.confirmed, summary.total, false);
       }
-      const failed = claim.sources.map(s => s.sourceIndex).filter(i => !sent.includes(i));
-      if (failed.length) markCommandFailure();
-      await ctx.reply([
-        `WhatsApp mengonfirmasi ${sent.length} dari ${claim.sources.length} item yang diulang.`,
-        failed.length ? "Gagal atau belum terkonfirmasi • nomor " + failed.join(", ") + ". Periksa chat sebelum mencoba lagi." : "",
-      ].filter(Boolean).join("\n"));
+      const numbers = (status?: RetryResult) => claim.sources.map(s => s.sourceIndex)
+        .filter(i => results.get(i) === status);
+      const sent = numbers("sent").length;
+      if (sent !== claim.sources.length) markCommandFailure();
+      const lines = [`WhatsApp mengonfirmasi ${sent} dari ${claim.sources.length} item yang diulang.`];
+      const detail = (label: string, ids: number[]) => {
+        if (ids.length) lines.push(label + " • nomor " + ids.join(", "));
+      };
+      detail("Gagal diunduh atau diproses", numbers("download"));
+      detail("Ditolak WhatsApp", numbers("rejected"));
+      detail("Belum dikonfirmasi WhatsApp, periksa chat", numbers("uncertain"));
+      detail(full ? "Antrean penuh, belum dikirim" : "Belum dikirim", numbers());
+      if (remaining.length) lines.push(`Masih tersedia ${remaining.join(", ")} • ${dl.prefix}ulang ${id} (masa berlaku tetap).`);
+      await ctx.reply(lines.join("\n"));
     },
   };
 }

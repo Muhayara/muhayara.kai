@@ -5,6 +5,8 @@ import type { AlbumSource, DownloadPlatform } from "./types.js";
 
 const TTL_MS = 5 * 60_000;
 
+export type RetryResult = "sent" | "download" | "rejected" | "uncertain";
+
 interface Ticket {
   expiresAt: number;
   owner: string;
@@ -57,15 +59,19 @@ export class AlbumRetries {
     let finished = false;
     return {
       sources, current, platform: ticket.platform,
-      finish: (attempted: boolean, sent: number) => {
+      finish: (results: ReadonlyMap<number, RetryResult>) => {
         if (finished) return;
         finished = true;
         ticket.busy = false;
-        if (!attempted) return;
-        for (const item of sources) ticket.pending.delete(item.sourceIndex);
-        ticket.confirmed += sent;
+        if (!current()) return;
+        for (const item of sources) {
+          const result = results.get(item.sourceIndex);
+          if (!result) continue; // No submission, keep the original ticket and expiry.
+          ticket.pending.delete(item.sourceIndex);
+          if (result === "sent") ticket.confirmed++;
+        }
         if (!ticket.pending.size) this.tickets.delete(id);
-        return { confirmed: ticket.confirmed, total: ticket.total, eligible: ticket.eligible };
+        return { remaining: [...ticket.pending.keys()], confirmed: ticket.confirmed, total: ticket.total, eligible: ticket.eligible };
       },
     };
   }

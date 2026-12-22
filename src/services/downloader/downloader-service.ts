@@ -1,5 +1,5 @@
 import { AlbumRetries } from "./album-retries.js";
-import { requireAccess } from "../group-access.js";
+import { onAccessRevoked, requireAccess } from "../group-access.js";
 import { DownloadBudget, workspace, TempLimitError } from "./temp-budget.js";
 import { computeQueue } from "../media/resources.js";
 import { ProviderMetrics, noProviderResult } from "./provider-metrics.js";
@@ -68,12 +68,15 @@ export class DownloaderService {
   private readonly jerexdPool: JereXdKeyPool;
 
   private readonly youtubeRequests = new Map<string, AbortController>();
+  private readonly detachChoices = new Map<string, () => void>();
   private readonly pendingYtByChatSender = new LRUCache<string, PendingYoutubeChoice>({
     max: 500,
     maxSize: 256 * 1024 * 1024,
     sizeCalculation: choice => choice.saved?.file.sizeBytes ?? 1,
     ttlAutopurge: true,
-    dispose: choice => {
+    dispose: (choice, key) => {
+      this.detachChoices.get(key)?.();
+      this.detachChoices.delete(key);
       if (choice.saved && !choice.saved.consumed) discardVideo(choice.saved);
     },
     ttl: 1000 * 60 * 10, // 10 menit seperti di muhayara_kai_bot
@@ -94,8 +97,26 @@ export class DownloaderService {
     fs.mkdirSync(this.tmpRoot, { recursive: true });
   }
 
-  public queuePublic<T>(task: (root: string) => Promise<T>, waiting: QueueWaitListener) {
-    return this.queue.add(() => task(this.tmpRoot), waiting);
+  // Keep disk reservations through delivery, but return the network slot before ACK.
+  public async queuePublic<T>(task: (root: string) => Promise<T>, waiting: QueueWaitListener,
+    deliver?: (value: T) => Promise<void>): Promise<T> {
+    const dir = tempPath(this.tmpRoot, "public_" + crypto.randomUUID());
+    const job = this.tempBudget.open(dir, this.maxMediaBytes);
+    try {
+      return await workspace.run(job, async () => {
+        const value = await this.queue.add(() => {
+          fs.mkdirSync(dir, { recursive: true });
+          return task(dir);
+        }, waiting);
+        requireAccess();
+        job.reconcile("ready");
+        await deliver?.(value);
+        return value;
+      });
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); }
+      finally { this.tempBudget.close(dir); }
+    }
   }
 
   public async publicBackup(route: "stickertele" | "terabox", url: string) {
@@ -142,7 +163,9 @@ export class DownloaderService {
   }
 
   public setPendingYoutubeChoice(key: string, pending: PendingYoutubeChoice): void {
+    requireAccess();
     this.pendingYtByChatSender.set(key, pending);
+    this.detachChoices.set(key, onAccessRevoked(() => this.clearPendingYoutubeChoice(key)));
   }
 
   public getPendingYoutubeChoice(key: string): PendingYoutubeChoice | undefined {
@@ -159,6 +182,7 @@ export class DownloaderService {
   }
 
   public offerYoutubeVideo(key: string, url: string, file: DownloadedMediaFile, height: number, menuId: string): void {
+    requireAccess();
     const sizeBytes = fs.statSync(file.filePath).size;
     // Move only the verified result out of the job that is about to be cleaned.
     const filePath = tempPath(this.tmpRoot, `yt_offer_${crypto.randomUUID()}.mp4`);

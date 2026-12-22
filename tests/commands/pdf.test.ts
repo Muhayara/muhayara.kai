@@ -10,6 +10,7 @@ import { createPdfCommand } from "../../src/commands/tools/pdf.js";
 import { PdfBatches } from "../../src/commands/tools/pdf-batch.js";
 import type { BotContext, Command, OutboundMediaPayload } from "../../src/core/types.js";
 import { activeTempPaths, withTempFiles } from "../../src/services/active-temp.js";
+import { GroupGrants, groupAccess } from "../../src/services/group-access.js";
 import { CommandJobs, JobCancelledError } from "../../src/services/command-jobs.js";
 import { cleanStaleTempFiles } from "../../src/services/health/health-service.js";
 import { MediaJobQueue } from "../../src/services/media-job-queue.js";
@@ -266,4 +267,41 @@ it("respects EXIF orientation, rejects animation and refuses an invalid MIME bef
   await f.run(f.compress, "", "portrait.png");
   expect(f.sent).toHaveBeenCalledOnce();
   expect(f.download).toHaveBeenCalledTimes(2);
+});
+
+it("releases all slots on revoke but keeps active inputs through a pending ACK", async () => {
+  const dir = mkdtempSync(path("busy-"));
+  const f = fixture(dir);
+  const grants = new GroupGrants();
+  const run = (action: string, name = "", sender = "alice") =>
+    groupAccess.run(grants.capture("a@g.us"), () => f.run(f.pdf, action, name, "a", sender));
+  await run("mulai", "portrait.png");
+  for (let i = 1; i < 12; i++) await run("mulai", "", String(i));
+  let release!: () => void;
+  const ack = new Promise<string>(resolve => { release = () => resolve("ok"); });
+  f.sent.mockImplementationOnce(() => ack);
+  const sending = run("selesai");
+  try {
+    await vi.waitFor(() => expect(f.sent).toHaveBeenCalled());
+    grants.revoke("a@g.us");
+    cleanStaleTempFiles(dir, 0);
+    expect(existsSync(join(dir, "received-1"))).toBe(true);
+    for (let i = 0; i < 12; i++) await f.run(f.pdf, "mulai", "", "b", String(i));
+    expect(f.replies.at(-1)).toContain("Draf .pdf");
+    await run("status");
+    expect(f.replies.at(-1)).toContain("Belum ada");
+  } finally { release(); await sending; }
+  expect(existsSync(join(dir, "received-1"))).toBe(false);
+});
+
+it("removes the downloaded input if permission is revoked before inspection", async () => {
+  const grants = new GroupGrants();
+  const f = fixture();
+  const adding = groupAccess.run(grants.capture("a@g.us"), () => f.run(f.pdf, "mulai", "portrait.png"));
+  expect(f.download).toHaveBeenCalledOnce();
+  grants.revoke("a@g.us");
+  await expect(adding).rejects.toBeInstanceOf(JobCancelledError);
+  expect(existsSync(path("received-1"))).toBe(false);
+  await groupAccess.run(grants.capture("a@g.us"), () => f.run(f.pdf, "status"));
+  expect(f.replies.at(-1)).toContain("Belum ada");
 });

@@ -4,6 +4,15 @@
 
 ---
 
+## Implementasi 47–49 · Bot 2
+
+- **47.** `queuePublic` memakai anggaran ruang sementara downloader hingga pengiriman selesai. Tiga grup menyimulasikan dua file publik 128 dan 96 MiB serta dua item album 16 MiB per item, dengan dan tanpa Content-Length. Saat ACK ditahan, slot jaringan bebas, puncak berkas 256 MiB, tambahan 1 MiB ditolak dan pembersihan melewati semua berkas aktif. Dokumen 300 MiB berhasil sendirian dengan batas uji 320 MiB. Reservasi akhir nol. RAM puncak cgroup 413,1 MiB termasuk penyimpanan sementara di tmpfs. Keluaran alat eksternal diperiksa setelah konversi dan dapat memakai ruang tambahan sesaat.
+- **48.** Pencabutan akses melepaskan slot PDF, draf suara, menu YouTube dan daftar paket stiker. Pekerjaan aktif tetap memegang berkas sampai selesai. Dari batas input video 30 MiB, anggaran awal draf suara dipilih 60 MiB per chat dan 120 MiB bersama, maksimal 50 dan 200 entri. Uji tiga grup dengan delapan input sintetis 15 MiB mencapai batas, menolak tambahan, melepas empat draf setelah pencabutan dan menerima grup ketiga. Tidak ada berkas tersisa. Puncak RAM 366,1 MiB termasuk tmpfs dan buffer pembuat data uji.
+- **49.** `.ulang` melacak hasil tiap indeks. Yang belum diajukan karena antrean penuh, pembatalan, atau penghentian setelah item sebelumnya gagal, tetap tersedia hingga tenggat asli. Setiap percobaan mengunduh kembali indeks yang dipilih tanpa permintaan API pencarian baru. Simulasi tiga grup dengan CDN lambat, pembatalan dan antrean kirim penuh menghasilkan dua panggilan provider, sepuluh transfer CDN, enam konfirmasi media dan dua statistik album. P95 internal 20 `.ping` 1,74 ms. Tidak ada berkas atau reservasi tersisa. Puncak RAM 149,7 MiB.
+- **Lingkungan.** Profil dan sesi Bot 2 lokal diperiksa. Setiap simulasi terpisah memakai 768 MiB, dua CPU, swap nonaktif, nol OOM, SQLite sementara serta provider dan konfirmasi WhatsApp tiruan. Waktu internal tidak mengukur waktu tampil di HP. Tidak ada akses VPS, pesan WhatsApp asli, penggunaan kuota provider atau eksekusi Bot 3.
+
+- **Verifikasi 47–49.** Typecheck, 416/416 tes dalam 40 berkas (76,19 detik pada 768 MiB dan dua CPU), build, pemeriksaan diff dan pemindai rahasia lulus. Tidak ada perubahan dependensi, skema atau konfigurasi lingkungan.
+
 ## Implementasi 44–46 · Bot 2
 
 - **44 selesai.** Pengelolaan whitelist, alias dan pencarian target lain hanya di DM Owner. Di grup yang diizinkan cukup petunjuk DM. Grup luar daftar tetap senyap kecuali Owner mengirim `.add` langsung tanpa argumen atau kutipan. Kebijakan `.health` tetap seperti sebelumnya karena perubahan akses diagnostik terpisah dari whitelist.
@@ -13,7 +22,7 @@
 
 ## Audit 5bc02c7 · Rencana prioritas 44–52
 
-**Status terkini** — 44–46 telah diimplementasikan secara lokal. 47–52 masih berupa usulan. Prioritas 1–43 tetap tercatat di bawah. Urutan mempertimbangkan privasi, keandalan backup, sumber daya dan dampak ke pengguna. Konfirmasi perubahan perilaku publik dengan Owner sebelum implementasi, terutama cakupan perintah grup dan pembatalan.
+**Status terkini** — 44–49 telah diimplementasikan secara lokal. 50–52 masih berupa usulan. Prioritas 1–43 tetap tercatat di bawah. Urutan mempertimbangkan privasi, keandalan backup, sumber daya dan dampak ke pengguna. Konfirmasi perubahan perilaku publik dengan Owner sebelum implementasi, terutama cakupan perintah grup dan pembatalan.
 
 ### Dasar pemeriksaan
 

@@ -1,3 +1,4 @@
+import { onAccessRevoked, requireAccess } from "../../services/group-access.js";
 import type { PdfApi } from "../../services/media/ilovepdf.js";
 import { z } from "zod";
 import { draftKey } from "../../core/draft-key.js";
@@ -10,7 +11,7 @@ import { mediaKind, runLocalJob, type LocalMedia } from "../media/local-job.js";
 
 type Mode = "pdf" | "mergepdf";
 type Item = { file: DownloadedInboundMedia; size: number; pages: number; pixels: number; label: string };
-type Batch = { items: Item[]; timer?: NodeJS.Timeout; busy: boolean };
+type Batch = { items: Item[]; timer?: NodeJS.Timeout; busy: boolean; detach?: () => void; revoked?: boolean };
 const action = z.enum(["mulai", "tambah", "status", "selesai", "batal"]);
 const idleMs = 5 * 60_000;
 
@@ -49,8 +50,9 @@ export class PdfBatches {
 
   private discard(key: string, batch: Batch) {
     clearTimeout(batch.timer);
-    this.drafts.delete(key);
-    for (const item of batch.items) {
+    batch.detach?.();
+    if (this.drafts.get(key) === batch) this.drafts.delete(key);
+    for (const item of batch.items.splice(0)) {
       this.storedBytes -= item.size;
       releaseDraft(item.file.filePath);
       try { item.file.cleanup(); } catch { /* Stale files are retried by the temp sweeper. */ }
@@ -68,6 +70,7 @@ export class PdfBatches {
     const { file, size } = await downloadPdfInput(ctx, input, PDF_BYTES - used);
     try {
       const { pages, pixels } = await processPdf(mode === "pdf" ? "photo" : "inspect", [file.filePath]);
+      requireAccess();
       if (batch.items.reduce((n, item) => n + item.pages, pages) > PDF_PAGES)
         throw new LocalMediaError("Draf melebihi 100 halaman. Berkas terakhir tidak ditambahkan.");
       if (batch.items.reduce((n, item) => n + item.pixels, pixels) > 100_000_000)
@@ -139,13 +142,20 @@ export class PdfBatches {
         if (sent) this.discard(key, current);
       } finally {
         current.busy = false;
-        if (this.drafts.has(key)) this.arm(key, current);
+        if (current.revoked) this.discard(key, current);
+        else if (this.drafts.get(key) === current) this.arm(key, current);
       }
       return;
     }
     if ((op === "tambah" || input) && !valid) { await ctx.reply(hint); return; }
     if (!current && this.drafts.size >= 12) { await ctx.reply("Draf PDF sedang penuh. Coba beberapa menit lagi."); return; }
-    const batch = current ?? { items: [], busy: false };
+    const batch: Batch = current ?? { items: [], busy: false };
+    if (!current) batch.detach = onAccessRevoked(() => {
+      if (batch.busy) {
+        batch.revoked = true;
+        this.drafts.delete(key); // Free the slot now. The active worker releases files in finally.
+      } else this.discard(key, batch);
+    });
     this.drafts.set(key, batch);
     if (!input) {
       this.arm(key, batch);
@@ -161,7 +171,7 @@ export class PdfBatches {
       });
     } finally {
       batch.busy = false;
-      if (!current && !batch.items.length) this.discard(key, batch);
+      if (batch.revoked || (!current && !batch.items.length)) this.discard(key, batch);
       else this.arm(key, batch);
     }
   }

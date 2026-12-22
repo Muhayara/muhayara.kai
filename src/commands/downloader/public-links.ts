@@ -1,5 +1,7 @@
+import { onAccessRevoked, requireAccess } from "../../services/group-access.js";
+import { workspace, TempLimitError } from "../../services/downloader/temp-budget.js";
 import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { rm, stat, writeFile } from "node:fs/promises";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import { DeliveryError } from "../../core/delivery.js";
@@ -30,7 +32,7 @@ function wait(ctx: BotContext) {
 async function failure(ctx: BotContext, err: unknown, limit: number, progress = "") {
   if (err instanceof JobCancelledError) throw err;
   markCommandFailure();
-  const message = err instanceof DeliveryError || err instanceof LocalMediaError || err instanceof MediaQueueFullError ? err.message :
+  const message = err instanceof TempLimitError || err instanceof DeliveryError || err instanceof LocalMediaError || err instanceof MediaQueueFullError ? err.message :
     err instanceof FileTooLargeError ? `File melebihi batas ${limit} MB.` :
     "Sumber tidak dapat diakses atau format tidak cocok. Coba tautan publik lain atau ulangi nanti.";
   await ctx.reply(progress + message, { linkPreview: false });
@@ -56,57 +58,62 @@ export function fileCommand(name: FileCmd, dl: PublicDownloads, prefix: string):
       const link = args[api ? 1 : 0];
       if (args.length !== (api ? 2 : 1) || !link) { await ctx.reply("Gunakan " + prefix + usage); return; }
       const max = dl.maxWhatsappMb * 1024 * 1024;
-      let file: string | undefined;
       try {
-        const payload = await dl.queuePublic(async root => {
+        await dl.queuePublic(async root => {
           const source = name === "mediafire" ? await mediaFire(link) :
             await teraBox(link, max, api ? dl.publicBackup.bind(dl) : undefined, prefix);
-          file = tempPath(root, "public_" + randomUUID() + ".bin");
+          const file = tempPath(root, "public_" + randomUUID() + ".bin");
           return sharedFile(source, file, max);
-        }, wait(ctx));
-        await send(ctx, payload);
+        }, wait(ctx), payload => send(ctx, payload));
         dl.recordDelivery(ctx.senderId, name, 1, 1, false);
       } catch (err) { await failure(ctx, err, dl.maxWhatsappMb); }
-      finally { if (file) await rm(file, { force: true }); }
     },
   };
 }
 
 async function sendSticker(ctx: BotContext, dl: PublicDownloads, tools: StickerTools, token: string, item: StickerSource) {
-  const files: string[] = [];
-  try {
-    const input = await dl.queuePublic(async root => {
-      const file = tempPath(root, "pack_" + randomUUID() + ".bin");
-      files.push(file);
-      await fetchSticker(item, token, file);
-      return file;
-    }, wait(ctx));
-    if (await stickerType(input) === "webm") {
-      const info = await readMediaInfo(input);
-      const video = info.streams.find(t => t.codec_type === "video");
-      if (!video || !["vp8", "vp9"].includes(video.codec_name) || video.width > 1024 ||
-          video.height > 1024 || info.format.duration > 10) throw new LocalMediaError("WebM tidak sesuai format stiker.");
-      const out = await tools.createSticker({ actorId: ctx.senderId, inputPath: input, forceAnimated: true, onQueued: wait(ctx) });
-      files.push(out.filePath);
-      await send(ctx, { kind: "sticker", filePath: out.filePath, isAnimated: true });
-    } else {
-      const payload = await tools.queueLocalMedia("heavy", async root => {
-        const filePath = tempPath(root, "pack_" + randomUUID() + ".webp");
-        files.push(filePath);
-        const { webp, animated } = await renderSticker(input, tools.defaultPackMeta);
-        await writeFile(filePath, webp, { flag: "wx", mode: 0o600 });
-        return { kind: "sticker" as const, filePath, isAnimated: animated };
-      }, wait(ctx));
-      await send(ctx, payload);
+  await dl.queuePublic(async root => {
+    const file = tempPath(root, "pack_" + randomUUID() + ".bin");
+    await fetchSticker(item, token, file);
+    return file;
+  }, wait(ctx), async input => {
+    const job = workspace.getStore()!;
+    job.stage = "normalize";
+    const files: string[] = [];
+    try {
+      if (await stickerType(input) === "webm") {
+        const info = await readMediaInfo(input);
+        const video = info.streams.find(t => t.codec_type === "video");
+        if (!video || !["vp8", "vp9"].includes(video.codec_name) || video.width > 1024 ||
+            video.height > 1024 || info.format.duration > 10) throw new LocalMediaError("WebM tidak sesuai format stiker.");
+        const out = await tools.createSticker({ actorId: ctx.senderId, inputPath: input, forceAnimated: true, onQueued: wait(ctx) });
+        files.push(out.filePath);
+        job.stage = "ready";
+        job.claim(out.filePath, (await stat(out.filePath)).size);
+        await send(ctx, { kind: "sticker", filePath: out.filePath, isAnimated: true });
+      } else {
+        const payload = await tools.queueLocalMedia("heavy", async root => {
+          const filePath = tempPath(root, "pack_" + randomUUID() + ".webp");
+          files.push(filePath);
+          const { webp, animated } = await renderSticker(input, tools.defaultPackMeta);
+          job.stage = "ready";
+          job.claim(filePath, webp.length);
+          await writeFile(filePath, webp, { flag: "wx", mode: 0o600 });
+          return { kind: "sticker" as const, filePath, isAnimated: animated };
+        }, wait(ctx));
+        await send(ctx, payload);
+      }
+    } finally {
+      await Promise.all(files.map(file => rm(file, { force: true })));
     }
-  } finally {
-    await Promise.all(files.map(file => rm(file, { force: true })));
-  }
+  });
 }
 
 const indexes = z.array(z.string().regex(/^[1-9]\d{0,2}$/).transform(Number)).min(1).max(5);
 export function packCommand(name: PackCmd, dl: PublicDownloads, tools: StickerTools, prefix: string, token = ""): Command {
-  const packs = new LRUCache<string, Pack>({ max: 80, ttl: 300000 });
+  const packs = new LRUCache<string, { pack: Pack; detach: () => void }>({
+    max: 80, ttl: 300000, ttlAutopurge: true, dispose: entry => entry.detach(),
+  });
   const busy = new Set<string>();
   const tg = name === "telesticker";
   const usage = name + (tg ? " [api]" : "") + " <URL> | " + name + " 1 2 3";
@@ -131,7 +138,8 @@ export function packCommand(name: PackCmd, dl: PublicDownloads, tools: StickerTo
           const pack = await dl.queuePublic(() => tg
             ? telegramPack(raw, token, api ? dl.publicBackup.bind(dl) : undefined)
             : tikTokPack(raw), wait(ctx));
-          packs.set(key, pack);
+          requireAccess();
+          packs.set(key, { pack, detach: onAccessRevoked(() => packs.delete(key)) });
           await ctx.reply(`${pack.origin} • ${pack.items.length} stiker tersedia.` +
             (pack.skipped ? ` Dilewati ${pack.skipped} stiker TGS/format lain.` : "") +
             `\nPilih nomor 1–${pack.items.length}, maksimal 5 sekaligus. Contoh ${prefix}${name} 1${pack.items.length > 1 ? " 2" : ""}. Berlaku 5 menit.`);
@@ -139,7 +147,7 @@ export function packCommand(name: PackCmd, dl: PublicDownloads, tools: StickerTo
         }
         const parsed = indexes.safeParse(args);
         if (!parsed.success) { await ctx.reply("Gunakan " + prefix + usage + ". Maksimal 5 nomor berbeda."); return; }
-        const pack = packs.get(key);
+        const pack = packs.get(key)?.pack;
         if (!pack) { await ctx.reply(`Belum ada paket aktif di chat ini. Gunakan ${prefix}${name} <URL>.`); return; }
         const ids = parsed.data;
         if (new Set(ids).size !== ids.length || ids.some(n => n > pack.items.length)) {

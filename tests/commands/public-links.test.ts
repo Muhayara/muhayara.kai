@@ -259,3 +259,20 @@ it("stops a partial batch without incrementing stats and reports which index fai
   expect(db.getUserDownloadStats("alice")).toEqual([]);
   expect(fetcher).toHaveBeenCalledTimes(4);
 });
+
+it("charges public bytes through ACK without occupying a network slot", async () => {
+  const f = fixture();
+  let release!: () => void;
+  f.sendMedia.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve("ack"); }));
+  incoming(new Response(button), new Response("test", { headers: { "Content-Length": "4" } }),
+    new Response(button), new Response("next"));
+  const first = run(createMediaFireCommand(dl), f.ctx, mf);
+  try {
+    await vi.waitFor(() => expect(f.sendMedia).toHaveBeenCalled());
+    expect(dl.tempBudget.snapshot()).toMatchObject({ total: 4, reserved: 4 });
+    expect(dl.getQueueStats().running).toBe(0);
+    await run(createMediaFireCommand(dl), fixture().ctx, mf);
+    expect(dl.tempBudget.snapshot()).toMatchObject({ total: 4, peaks: { total: 8 } });
+  } finally { release?.(); await first; }
+  expect(dl.tempBudget.snapshot().reserved).toBe(0);
+});
