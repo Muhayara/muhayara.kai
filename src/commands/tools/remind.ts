@@ -28,6 +28,7 @@ export function createRemindCommand(store: BotDatabase, defaultPrefix: string = 
             `• \`${defaultPrefix}remind 2026-12-20 09:00 Bayar tagihan\` — Tanggal & jam spesifik`,
             `• \`${defaultPrefix}remind list\` — Lihat daftar pengingat aktif Anda`,
             `• \`${defaultPrefix}remind del <id>\` — Batalkan pengingat`,
+            ctx.isGroup ? "Di grup hanya pengingat Anda di sini yang dapat dibatalkan." : "Lewat DM Anda bisa membatalkan pengingat sendiri dari semua chat.",
           ].join("\n"),
         );
         return;
@@ -58,12 +59,14 @@ export function createRemindCommand(store: BotDatabase, defaultPrefix: string = 
 
       if (sub === "del" || sub === "hapus" || sub === "batal" || sub === "cancel") {
         const rawId = Number((args[1] ?? "").replace(/^#/, ""));
-        if (!Number.isInteger(rawId) || rawId <= 0) {
+        if (!Number.isSafeInteger(rawId) || rawId <= 0) {
           await ctx.reply(`⚠️ Masukkan ID pengingat yang ingin dibatalkan. Contoh: \`${defaultPrefix}remind del 1\``);
           return;
         }
 
-        const ok = store.cancelReminderById(rawId, ctx.senderId, ctx.isOwner);
+        const ok = store.cancelReminderById(rawId, ctx.senderId, {
+          group: ctx.isGroup ? ctx.chatId : undefined, owner: ctx.isOwner,
+        });
         if (!ok) {
           await ctx.reply(`❓ Pengingat \`#${rawId}\` tidak ditemukan atau sudah selesai.`);
           return;

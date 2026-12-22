@@ -276,3 +276,47 @@ describe("Gemini Interactions API Service (.ai & .aimodel + Vision)", () => {
     }
   });
 });
+
+it("bounds AI wire and decoded sizes, preserves codecs and does not retry failed requests", async () => {
+  const text = Buffer.from('{"ok":true}');
+  const big = Buffer.alloc(8 * 1024 * 1024 + 1, 32);
+  const encodings = new Map([
+    ["/br", zlib.brotliCompressSync(text)], ["/deflate", zlib.deflateSync(text)],
+    ["/raw", zlib.deflateRawSync(text)], ["/gzip", zlib.gzipSync(big)],
+  ]);
+  const calls: string[] = [];
+  const server = http.createServer((req, res) => {
+    const route = req.url!;
+    calls.push(route);
+    if (route === "/cut") {
+      res.writeHead(200, { "content-length": 500 });
+      res.write("x");
+      setImmediate(() => res.destroy());
+    } else if (route === "/hold") {
+      res.write("partial");
+    } else if (route === "/big") res.end(big);
+    else if (route === "/chunks") { res.write(big); res.end(); }
+    else {
+      res.setHeader("content-encoding", route === "/raw" ? "deflate" : route.slice(1));
+      res.end(encodings.get(route));
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const url = "http://127.0.0.1:" + (server.address() as {port: number}).port;
+    const fetchAI = createIpv4KeepAliveFetch();
+    for (const route of ["/br", "/deflate", "/raw"]) {
+      const result = await fetchAI(url + route);
+      expect(result.headers.has("content-encoding")).toBe(false);
+      expect(await result.json()).toEqual({ ok: true });
+    }
+    for (const route of ["/big", "/chunks", "/gzip", "/cut", "/hold"]) {
+      await expect(fetchAI(url + route, { signal: AbortSignal.timeout(route === "/hold" ? 100 : 2000) }))
+        .rejects.toThrow(route === "/big" || route === "/chunks" ? /8 MiB/ : /./);
+    }
+    expect(calls).toHaveLength(8);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});

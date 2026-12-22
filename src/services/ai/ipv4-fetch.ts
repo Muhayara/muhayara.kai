@@ -1,26 +1,29 @@
 import http from "node:http";
 import https from "node:https";
+import { promisify } from "node:util";
 import zlib from "node:zlib";
 
-function decompressBody(raw: Buffer, encodingHeader: string | undefined): Buffer {
-  const enc = (encodingHeader ?? "").trim().toLowerCase();
-  if (!enc || enc === "identity" || raw.length === 0) {
-    return raw;
-  }
-  if (enc === "gzip" || enc === "x-gzip") {
-    return zlib.gunzipSync(raw);
-  }
-  if (enc === "deflate") {
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const gunzip = promisify(zlib.gunzip);
+const inflate = promisify(zlib.inflate);
+const inflateRaw = promisify(zlib.inflateRaw);
+const brotli = promisify(zlib.brotliDecompress);
+
+async function decompressBody(raw: Buffer, encoding: string, signal: AbortSignal): Promise<Buffer> {
+  if (!raw.length || !encoding || encoding === "identity") return raw;
+  const options = { maxOutputLength: MAX_RESPONSE_BYTES };
+  if (encoding === "gzip" || encoding === "x-gzip") return gunzip(raw, options);
+  if (encoding === "br") return brotli(raw, options);
+  if (encoding === "deflate") {
     try {
-      return zlib.inflateSync(raw);
-    } catch {
-      return zlib.inflateRawSync(raw);
+      return await inflate(raw, options);
+    } catch (err) {
+      signal.throwIfAborted();
+      if ((err as NodeJS.ErrnoException).code !== "Z_DATA_ERROR") throw err;
+      return inflateRaw(raw, options);
     }
   }
-  if (enc === "br") {
-    return zlib.brotliDecompressSync(raw);
-  }
-  return raw;
+  throw new Error("Encoding respons AI tidak didukung.");
 }
 
 /**
@@ -77,18 +80,26 @@ export function createIpv4KeepAliveFetch(): typeof globalThis.fetch {
         },
         (res) => {
           const chunks: Buffer[] = [];
-          res.on("data", (chunk: Buffer | Uint8Array) => {
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-          });
+          let received = 0;
+          const tooLarge = () => res.destroy(new Error("Respons AI melebihi batas 8 MiB."));
           res.on("error", reject);
-          res.on("end", () => {
+          if (method !== "HEAD" && Number(res.headers["content-length"]) > MAX_RESPONSE_BYTES) {
+            tooLarge();
+            return;
+          }
+          res.on("data", (chunk: Buffer) => {
+            received += chunk.length;
+            if (received > MAX_RESPONSE_BYTES) { tooLarge(); return; }
+            chunks.push(chunk);
+          });
+          res.on("end", async () => {
             try {
-              const rawBuf = Buffer.concat(chunks);
-              const contentEncoding =
-                typeof res.headers["content-encoding"] === "string"
-                  ? res.headers["content-encoding"]
-                  : undefined;
-              const decoded = decompressBody(rawBuf, contentEncoding);
+              req.signal.throwIfAborted();
+              const rawBuf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, received);
+              chunks.length = 0;
+              const contentEncoding = res.headers["content-encoding"]?.trim().toLowerCase() ?? "";
+              const decoded = contentEncoding ? await decompressBody(rawBuf, contentEncoding, req.signal) : rawBuf;
+              req.signal.throwIfAborted();
 
               const respHeaders = new Headers();
               for (const [k, v] of Object.entries(res.headers)) {
@@ -105,10 +116,15 @@ export function createIpv4KeepAliveFetch(): typeof globalThis.fetch {
               }
 
               const status = res.statusCode ?? 200;
-              const isNullBody = status === 204 || status === 205 || status === 304;
+              const isNullBody = method === "HEAD" || status === 204 || status === 205 || status === 304;
 
               resolve(
-                new Response(isNullBody ? null : new Uint8Array(decoded), {
+                new Response(isNullBody ? null : new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    controller.enqueue(decoded);
+                    controller.close();
+                  },
+                }), {
                   status,
                   statusText: res.statusMessage ?? "",
                   headers: respHeaders,

@@ -51,7 +51,7 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
 
   it("blocks bot self-sent message IDs, deduplicates repeated IDs, and tolerates 60s clock skew on Long timestamps", () => {
     const intake = new IntakeFilter({ dmOnly: true, botStartedAtMs: nowMs, clockSkewGraceMs: 60_000 });
-    intake.markBotSent("BOT_SENT_1");
+    intake.markBotSent("BOT_SENT_1", "628111@s.whatsapp.net");
 
     expect(
       intake.accept({
@@ -730,4 +730,33 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
     expect(rendered).toHaveLength(2);
     expect(rendered[1]).toEqual({ senderName: "Jamal", text: "pesan baru" });
   });
+});
+
+it("isolates repeated IDs, album parents and bot replies per chat including mapped DMs", () => {
+  const pn = "10000001@s.whatsapp.net", lid = "123@lid";
+  let mapped = false;
+  const intake = new IntakeFilter({ dmOnly: false, isGroupWhitelisted: () => true,
+    alternatePeer: id => !mapped ? null : id === pn ? lid : id === lid ? pn : null });
+  const accept = (remoteJid: string, id: string, message: Record<string,unknown> = { conversation: ".ping" }, remoteJidAlt?: string) =>
+    intake.accept({ upsertType: "notify", msg: { key: { remoteJid, id, remoteJidAlt }, message } });
+  const a = "1@g.us", b = "2@g.us";
+  expect(accept(a, "shared").ok).toBe(true);
+  expect(accept(b, "shared").ok).toBe(true);
+  expect(accept(a, "shared")).toEqual({ ok: false, reason: "duplicate" });
+  expect(accept(a, "parent").ok).toBe(true);
+  expect(accept(b, "parent", { albumMessage: { expectedImageCount: 2 } }).ok).toBe(true);
+  const child = { messageContextInfo: { messageAssociation: { associationType: 1, parentMessageKey: { id: "parent" } } } };
+  expect(accept(a, "child", child)).toEqual({ ok: false, reason: "duplicate" });
+  expect(accept(b, "child", child).ok).toBe(true);
+  intake.markBotSent("out", a);
+  expect(accept(a, "out")).toEqual({ ok: false, reason: "self_echo" });
+  expect(accept(b, "out").ok).toBe(true);
+  expect(accept("123:2@lid", "dm").ok).toBe(true);
+  mapped = true;
+  expect(accept(pn, "dm").ok).toBe(false);
+  intake.markBotSent("echo", pn);
+  expect(accept(lid, "echo").ok).toBe(false);
+  mapped = false;
+  expect(accept(lid, "alt", undefined, pn).ok).toBe(true);
+  expect(accept(pn, "alt").ok).toBe(false);
 });

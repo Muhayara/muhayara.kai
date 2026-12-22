@@ -547,3 +547,32 @@ it("checks DM permission again at claim and never requeues an old rejection afte
     expect(store.settleReminder(second.id, "pending")).toBe(false);
   } finally { store.close(); }
 });
+
+it("scopes reminder deletion to the user and current group, with global owner control only in DM", async () => {
+  const store = new BotDatabase(":memory:");
+  try {
+    const cmd = createRemindCommand(store);
+    const a = "1@g.us", b = "2@g.us", user = "10000001@s.whatsapp.net", other = "10000002@s.whatsapp.net";
+    const add = (chatId: string, userId = user) =>
+      store.createReminder({ chatId, userId, message: "private", triggerAt: 1 }).id;
+    const cancel = async (chatId: string, id: number, senderId = user, isOwner = false, sub = "del") => {
+      const replies: string[] = [];
+      const ctx = makeToolCtx(replies, { chatId, isGroup: chatId.endsWith("@g.us"), senderId, isOwner });
+      await cmd.run(ctx, [sub, "#" + id], sub + " #" + id);
+      return replies[0]!.replace(/#\d+/, "#");
+    };
+    const own = add(a), foreign = add(b), dm = add(user), member = add(a, other), claimed = add(a);
+    store.updateReminderStatus(claimed, "unconfirmed");
+    const missing = await cancel(a, 999);
+    for (const id of [foreign, dm, member, claimed]) {
+      expect(await cancel(a, id)).toBe(missing);
+      expect(await cancel(a, id, user, true, "hapus")).toBe(missing);
+    }
+    expect(await cancel(a, own, user, true, "batal")).toContain("berhasil");
+    expect(await cancel(user, foreign, user, false, "cancel")).toContain("berhasil");
+    expect(await cancel(user, member)).toBe(missing);
+    expect(await cancel(user, member, user, true)).toContain("berhasil");
+    expect(await cancel(user, claimed, user, true)).toBe(missing);
+    expect(store.isReminderPending(dm)).toBe(true);
+  } finally { store.close(); }
+});

@@ -161,6 +161,7 @@ async function main(): Promise<void> {
   const isSelfMode = env.accessMode === "self";
   const envBlacklistedGroupSet = new Set(env.blacklistedGroups ?? []);
   const intake = new IntakeFilter({
+    alternatePeer: jid => jid.endsWith("@lid") ? store.getPnForLid(jid) : store.getLidForPn(jid),
     dmOnly: env.dmOnly,
     selfOnly: isSelfMode,
     botStartedAtMs: startedAtMs,

@@ -1,5 +1,5 @@
 import { LRUCache } from "lru-cache";
-import { isGroupJid, isIgnoredChatJid } from "../utils/jid.js";
+import { isGroupJid, isIgnoredChatJid, isLidJid, isPnJid, normalizeUserJid } from "../utils/jid.js";
 import type { RawInboundMessage } from "./types.js";
 
 export type IntakeRejectReason =
@@ -20,6 +20,7 @@ export type IntakeDecision =
   | { readonly ok: false; readonly reason: IntakeRejectReason };
 
 export interface IntakeFilterOptions {
+  readonly alternatePeer?: (jid: string) => string | null;
   readonly dmOnly: boolean;
   readonly selfOnly?: boolean;
   readonly botStartedAtMs?: number;
@@ -142,6 +143,7 @@ function parseTimestampMs(raw: RawInboundMessage["messageTimestamp"]): number | 
 }
 
 export class IntakeFilter {
+  private readonly alternatePeer: IntakeFilterOptions["alternatePeer"];
   private readonly dmOnly: boolean;
   private readonly selfOnly: boolean;
   private readonly botStartedAtMs: number;
@@ -158,6 +160,7 @@ export class IntakeFilter {
   private readonly botSentIds = new LRUCache<string, true>({ max: 1_000, ttl: 1000 * 60 * 15 });
 
   constructor(options: IntakeFilterOptions) {
+    this.alternatePeer = options.alternatePeer;
     this.dmOnly = options.dmOnly;
     this.selfOnly = Boolean(options.selfOnly);
     this.botStartedAtMs = options.botStartedAtMs ?? Date.now();
@@ -168,10 +171,19 @@ export class IntakeFilter {
     this.canBypassBlacklistedGroup = options.canBypassBlacklistedGroup;
   }
 
-  public markBotSent(msgId: string | undefined | null): void {
-    if (msgId) {
-      this.botSentIds.set(msgId, true);
-    }
+  // Retain both DM aliases so a mapping learned after first delivery can still match.
+  private peers(chat: string, alt?: string | null): string[] {
+    const peer = normalizeUserJid(chat) ?? chat;
+    if (isGroupJid(peer)) return [peer];
+    const alternate = normalizeUserJid(alt);
+    const other = alternate && ((isLidJid(peer) && isPnJid(alternate)) || (isPnJid(peer) && isLidJid(alternate)))
+      ? alternate : this.alternatePeer?.(peer);
+    if ((isLidJid(peer) && isPnJid(other)) || (isPnJid(peer) && isLidJid(other))) return [peer, other];
+    return [peer];
+  }
+
+  public markBotSent(msgId: string | undefined | null, chatId: string): void {
+    if (msgId) for (const peer of this.peers(chatId)) this.botSentIds.set(JSON.stringify([peer, msgId]), true);
   }
 
   public accept(params: { upsertType: string; msg: RawInboundMessage }): IntakeDecision {
@@ -232,20 +244,22 @@ export class IntakeFilter {
       }
     }
 
-    if (this.botSentIds.has(msgId)) {
+    const peers = this.peers(chatId, key?.remoteJidAlt);
+    const keys = peers.map(peer => JSON.stringify([peer, msgId]));
+    if (keys.some(id => this.botSentIds.has(id))) {
       return { ok: false, reason: "self_echo" };
     }
 
-    if (this.seenMsgIds.has(msgId)) {
+    if (keys.some(id => this.seenMsgIds.has(id))) {
       return { ok: false, reason: "duplicate" };
     }
 
     const dualCheck = detectDualUploadChildMessage(params.msg.message);
     if (
       dualCheck.isDualChild ||
-      (dualCheck.parentMsgId !== null && this.seenNonAlbumParentIds.has(dualCheck.parentMsgId))
+      (dualCheck.parentMsgId !== null && peers.some(peer => this.seenNonAlbumParentIds.has(JSON.stringify([peer, dualCheck.parentMsgId]))))
     ) {
-      this.seenMsgIds.set(msgId, true);
+      for (const id of keys) this.seenMsgIds.set(id, true);
       return { ok: false, reason: "duplicate" };
     }
 
@@ -254,9 +268,9 @@ export class IntakeFilter {
       return { ok: false, reason: "stale" };
     }
 
-    this.seenMsgIds.set(msgId, true);
+    for (const id of keys) this.seenMsgIds.set(id, true);
     if (params.msg.message.albumMessage == null) {
-      this.seenNonAlbumParentIds.set(msgId, true);
+      for (const id of keys) this.seenNonAlbumParentIds.set(id, true);
     }
     return { ok: true };
   }

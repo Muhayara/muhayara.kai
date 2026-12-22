@@ -418,7 +418,7 @@ export class Sender implements MessageResponder {
       if (!sock?.ws.isOpen) return undefined;
 
       const messageId = generateMessageIDV2(sock.user?.id);
-      this.intake.markBotSent(messageId);
+      this.intake.markBotSent(messageId, chatId);
       const accepted = sock.waitForMessage<{ tag: string; attrs: Record<string, string> }>(
         messageId, 10_000,
       ).then((node) => node.tag === "ack" && node.attrs.class === "message" &&
@@ -474,7 +474,7 @@ export class Sender implements MessageResponder {
         }
 
         const msgId = generateMessageIDV2(sock.user?.id);
-        this.intake.markBotSent(msgId);
+        this.intake.markBotSent(msgId, chatId);
         const { sent } = await this.submitResult(sock, msgId, 15_000, () => sock.sendMessage(
           chatId,
           { text: chunk, ...(options?.linkPreview === false ? { linkPreview: null } : {}) },
@@ -486,7 +486,7 @@ export class Sender implements MessageResponder {
         if (!sent?.key?.id) { markCommandFailure(); return undefined; }
         const id = sent.key.id;
         if (id) {
-          this.intake.markBotSent(id);
+          this.intake.markBotSent(id, chatId);
           if (sent?.message) {
             this.sentProtoCache.set(this.sentKey(chatId, id), sent.message);
           }
@@ -514,7 +514,7 @@ export class Sender implements MessageResponder {
       if (!sock?.ws?.isOpen) return;
       const messageId = generateMessageIDV2(sock.user?.id);
       if (!claim()) return;
-      this.intake.markBotSent(messageId);
+      this.intake.markBotSent(messageId, chatId);
       const ack = watchMessageAck(sock, messageId);
       const outcome = this.countAck(ack.wait());
       const submit = async () => {
@@ -552,7 +552,7 @@ export class Sender implements MessageResponder {
         }
 
         const msgId = generateMessageIDV2(sock.user?.id);
-        this.intake.markBotSent(msgId);
+        this.intake.markBotSent(msgId, chatId);
         const { sent } = await this.submitResult(sock, msgId, 15_000, () => sock.sendMessage(
           chatId,
           {
@@ -567,7 +567,7 @@ export class Sender implements MessageResponder {
         if (!sent?.key?.id) { markCommandFailure(); return undefined; }
         const id = sent.key.id;
         if (id) {
-          this.intake.markBotSent(id);
+          this.intake.markBotSent(id, chatId);
           if (sent?.message) {
             this.sentProtoCache.set(this.sentKey(chatId, id), sent.message);
           }
@@ -593,7 +593,7 @@ export class Sender implements MessageResponder {
       const sock = this.getSocket();
       if (!sock?.ws?.isOpen || !key.id || accessRevoked()) return;
       const id = generateMessageIDV2(sock.user?.id);
-      this.intake.markBotSent(id);
+      this.intake.markBotSent(id, chatId);
       return this.submitResult(sock, id, 15_000, () => sock.sendMessage(chatId, {
         delete: {
           id: key.id,
@@ -636,14 +636,14 @@ export class Sender implements MessageResponder {
 
       const content = toBaileysMediaContent(media);
       const msgId = generateMessageIDV2(sock.user?.id);
-      this.intake.markBotSent(msgId);
+      this.intake.markBotSent(msgId, chatId);
       const { sent, accepted } = await this.submitResult(sock, msgId, 120_000, () => sock.sendMessage(chatId, content, {
         messageId: msgId,
         ...(quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
       }), options?.requireAck);
       const id = sent?.key?.id;
       if (!id) return undefined;
-      this.intake.markBotSent(id);
+      this.intake.markBotSent(id, chatId);
       if (sent.message) this.sentProtoCache.set(this.sentKey(chatId, id), sent.message);
       return { id, accepted };
     }, "send"), { chatId });
@@ -700,7 +700,7 @@ export class Sender implements MessageResponder {
 
         if (accessRevoked() || signal.aborted || sock !== this.getSocket()) return undefined;
         const msgId = generateMessageIDV2(sock.user?.id);
-        this.intake.markBotSent(msgId);
+        this.intake.markBotSent(msgId, chatId);
 
         const ack = watchMessageAck(sock, msgId);
         signal.addEventListener("abort", ack.fail, { once: true });
@@ -756,7 +756,7 @@ export class Sender implements MessageResponder {
         },
       }));
       if (sent?.key?.id) {
-        this.intake.markBotSent(sent.key.id);
+        this.intake.markBotSent(sent.key.id, chatId);
       }
     }), { chatId });
   }

@@ -1197,17 +1197,15 @@ export class BotDatabase {
       .run(status, id).changes === 1;
   }
 
-  public cancelReminderById(id: number, userId: string, allowAnyOwner: boolean = false): boolean {
-    const res = allowAnyOwner
-      ? this.sqlite
-          .prepare(`UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'`)
-          .run(id)
-      : this.sqlite
-          .prepare(
-            `UPDATE reminders SET status = 'cancelled' WHERE id = ? AND user_id = ? AND status = 'pending'`,
-          )
-          .run(id, userId);
-    return Number(res.changes) > 0;
+  public cancelReminderById(id: number, userId: string, scope: { group?: string; owner?: boolean } = {}): boolean {
+    // Combine permission and pending state in one update, including the race with claim().
+    const result = this.sqlite.prepare(`
+      UPDATE reminders SET status = 'cancelled'
+      WHERE id = ? AND status = 'pending'
+        AND (? IS NULL OR chat_id = ?)
+        AND (user_id = ? OR ? = 1)
+    `).run(id, scope.group ?? null, scope.group ?? null, userId, scope.owner && !scope.group ? 1 : 0);
+    return result.changes === 1;
   }
 
   // --- Operational Integrity & Telemetry ---

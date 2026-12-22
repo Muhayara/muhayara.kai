@@ -4,6 +4,28 @@
 
 ---
 
+## Implementasi 50–52 · Bot 2 · dasar 589da22
+
+- **50.** Pembatalan memakai satu UPDATE bersyarat pada status pending, pengirim dan grup aktif. Kebijakan awal yang dipilih membatasi Owner di grup ke pengingat sendiri, dengan pembatalan global hanya dari DM Owner. Pengguna lain lewat DM tetap dapat membatalkan pengingat sendiri dari semua chat. Nomor di luar cakupan mendapat balasan yang sama dengan nomor tidak ditemukan. Alias serta status yang sudah diklaim ikut diuji.
+- **51.** Kunci duplikat pesan, relasi induk HD dan gema pesan bot mencakup chat. Identitas DM memakai JID yang dinormalkan, pasangan PN/LID jika tersedia dari pesan atau database. Batas dan TTL cache dipertahankan. Dua alias dapat memakai dua entri. Tanpa informasi pemetaan bot belum dapat menghubungkan kedua identitas. Simulasi tiga grup menerima ID sama satu kali di tiap grup, menolak semua pengiriman ulang dan memblokir pembatalan lintas grup. Puncak cgroup 106,7 MiB.
+- **52.** Transport Gemini tetap menggunakan IPv4 dan keep-alive. Batasi respons pada 8 MiB saat transfer dan 8 MiB setelah dekompresi. Dekompresi gzip, deflate dan Brotli berjalan asinkron. Respons selesai diperiksa sebelum diserahkan ke SDK. Uji ukuran deklarasi dan aliran, kompresi berlebih, deflate mentah, pembatalan dan koneksi terputus. Tidak ada retry HTTP baru. Batas ini pilihan implementasi untuk respons teks dan JSON.
+
+### Pengukuran akhir setelah seluruh tes selesai
+
+Profil dan sesi Bot 2 lokal diperiksa. Tiga pasang proses terpisah membandingkan transport pada commit dasar dan kode baru secara bergantian. Tiap proses memakai batas cgroup 768 MiB, dua CPU, heap Node 256 MiB dan swap nonaktif. Server HTTP loopback menyajikan data sintetis. Untuk tiap skenario ada pemanasan, lalu 12 putaran dua permintaan bersamaan dan 24 perintah `.ping` lewat router di tiga grup. P95 lokal mencakup keterlambatan penjadwalan sampai balasan tiruan. Angka tabel adalah median dari tiga percobaan per versi.
+
+| Ukuran | Sebelum | Sesudah |
+|---|---:|---:|
+| P95 ping, respons kecil | 3,80 ms | 4,70 ms |
+| P95 ping, 4 MiB tanpa kompresi | 5,34 ms | 7,83 ms |
+| P95 ping, gzip menjadi 4 MiB | 27,49 ms | 4,36 ms |
+| P95 ping, koneksi terputus | 1,96 ms | 1,19 ms |
+| Jeda maksimum event loop saat gzip | 36,60 ms | 8,75 ms |
+| Durasi 12 putaran gzip | 277 ms | 282 ms |
+| Puncak RAM seluruh proses uji termasuk server lokal | 302,1 MiB | 233,7 MiB |
+
+Manfaat paling jelas terjadi saat dekompresi besar. P95 pada respons kecil dan tanpa kompresi naik pada seri ini. Waktu untuk menyelesaikan seluruh putaran gzip juga sedikit bertambah. Pengukuran tidak mencakup waktu respons Gemini asli atau tampilan di HP. Tidak ada OOM, panggilan API berbayar, pesan WhatsApp nyata, eksekusi Bot 3 atau akses VPS. SQLite pengujian terisolasi. Typecheck, 419/419 tes Vitest dalam 40 berkas (77,99 detik pada 768 MiB dan dua CPU), build, pemeriksaan diff dan pemindaian rahasia lulus.
+
 ## Implementasi 47–49 · Bot 2
 
 - **47.** `queuePublic` memakai anggaran ruang sementara downloader hingga pengiriman selesai. Tiga grup menyimulasikan dua file publik 128 dan 96 MiB serta dua item album 16 MiB per item, dengan dan tanpa Content-Length. Saat ACK ditahan, slot jaringan bebas, puncak berkas 256 MiB, tambahan 1 MiB ditolak dan pembersihan melewati semua berkas aktif. Dokumen 300 MiB berhasil sendirian dengan batas uji 320 MiB. Reservasi akhir nol. RAM puncak cgroup 413,1 MiB termasuk penyimpanan sementara di tmpfs. Keluaran alat eksternal diperiksa setelah konversi dan dapat memakai ruang tambahan sesaat.
@@ -22,7 +44,7 @@
 
 ## Audit 5bc02c7 · Rencana prioritas 44–52
 
-**Status terkini** — 44–49 telah diimplementasikan secara lokal. 50–52 masih berupa usulan. Prioritas 1–43 tetap tercatat di bawah. Urutan mempertimbangkan privasi, keandalan backup, sumber daya dan dampak ke pengguna. Konfirmasi perubahan perilaku publik dengan Owner sebelum implementasi, terutama cakupan perintah grup dan pembatalan.
+**Status terkini** — 44–52 telah diimplementasikan secara lokal. Prioritas 1–43 tetap tercatat di bawah. Urutan mempertimbangkan privasi, keandalan backup, sumber daya dan dampak ke pengguna. Konfirmasi perubahan perilaku publik dengan Owner sebelum implementasi, terutama cakupan perintah grup dan pembatalan.
 
 ### Dasar pemeriksaan
 

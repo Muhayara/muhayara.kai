@@ -329,7 +329,7 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
       }),
     ).toEqual({ ok: false, reason: "not_self" });
 
-    selfIntake.markBotSent("BOT_REPLY_1");
+    selfIntake.markBotSent("BOT_REPLY_1", "120363999999@g.us");
     expect(
       selfIntake.accept({
         upsertType: "notify",
