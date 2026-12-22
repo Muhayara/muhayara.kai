@@ -1,3 +1,4 @@
+import { sendConfirmedSound } from "../../core/delivery.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import { draftKey } from "../../core/draft-key.js";
@@ -198,14 +199,13 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             ...(resolution !== undefined ? { resolution } : {}),
           });
           try {
-            const submitted = await ctx.sendSoundSticker({
+            await sendConfirmedSound(ctx, {
               stickerFilePath: built.stickerFilePath,
               audioFilePath: built.audioFilePath,
               audioSeconds: built.audioSeconds,
               isAnimated: built.isAnimated,
             });
-            if (submitted) await ctx.react("🔊").catch(() => {});
-            else markCommandFailure();
+            await ctx.react("🔊").catch(() => {});
           } finally {
             built.cleanup();
           }
@@ -274,14 +274,13 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               ...(effectiveResolution !== undefined ? { resolution: effectiveResolution } : {}),
             });
             try {
-              const submitted = await ctx.sendSoundSticker({
+              await sendConfirmedSound(ctx, {
                 stickerFilePath: built.stickerFilePath,
                 audioFilePath: built.audioFilePath,
                 audioSeconds: built.audioSeconds,
                 isAnimated: built.isAnimated,
               });
-              if (submitted) await ctx.react("🔊").catch(() => {});
-              else markCommandFailure();
+              await ctx.react("🔊").catch(() => {});
             } finally {
               built.cleanup();
             }
@@ -339,14 +338,13 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
               ...(effectiveResolution !== undefined ? { resolution: effectiveResolution } : {}),
             });
             try {
-              const submitted = await ctx.sendSoundSticker({
+              await sendConfirmedSound(ctx, {
                 stickerFilePath: built.stickerFilePath,
                 audioFilePath: built.audioFilePath,
                 audioSeconds: built.audioSeconds,
                 isAnimated: built.isAnimated,
               });
-              if (submitted) await ctx.react("🔊").catch(() => {});
-              else markCommandFailure();
+              await ctx.react("🔊").catch(() => {});
             } finally {
               built.cleanup();
             }
@@ -440,14 +438,13 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
             ...(maxFps !== undefined ? { maxFps } : {}),
           });
           try {
-            const submitted = await ctx.sendSoundSticker({
+            await sendConfirmedSound(ctx, {
               stickerFilePath: built.stickerFilePath,
               audioFilePath: built.audioFilePath,
               audioSeconds: built.audioSeconds,
               isAnimated: built.isAnimated,
             });
-            if (submitted) await ctx.react("🔊").catch(() => {});
-            else markCommandFailure();
+            await ctx.react("🔊").catch(() => {});
           } finally {
             built.cleanup();
           }

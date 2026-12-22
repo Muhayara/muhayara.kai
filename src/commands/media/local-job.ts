@@ -7,6 +7,7 @@ import {
 import { LocalMediaError } from "../../services/media/local-media.js";
 import { tempPath } from "../../services/active-temp.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
+import { DeliveryError } from "../../core/delivery.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import { formatQueueWait, MediaQueueFullError } from "../../services/media-job-queue.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
@@ -58,7 +59,7 @@ export async function runLocalJob(
   } catch (error) {
     if (error instanceof JobCancelledError) throw error;
     markCommandFailure();
-    const message = error instanceof MediaQueueFullError || error instanceof LocalMediaError
+    const message = error instanceof MediaQueueFullError || error instanceof LocalMediaError || error instanceof DeliveryError
       ? error.message : sending ? "Hasil gagal dikirim ke WhatsApp." : "Gagal memproses media. Periksa format dan isi berkas.";
     await ctx.reply(message);
     return false;

@@ -1,3 +1,5 @@
+import { sendConfirmed } from "../../core/delivery.js";
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
@@ -76,7 +78,7 @@ export function createRemoveBgCommand(
               cropMode: "full",
             });
             try {
-              await ctx.sendMedia({
+              await sendConfirmed(ctx, {
                 kind: "sticker",
                 filePath: sticker.filePath,
                 isAnimated: false,
@@ -85,7 +87,7 @@ export function createRemoveBgCommand(
               sticker.cleanup();
             }
           } else {
-            await ctx.sendMedia({
+            await sendConfirmed(ctx, {
               kind: "document",
               filePath: nobg.filePath,
               fileName: "transparent_nobg.png",
@@ -99,6 +101,7 @@ export function createRemoveBgCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
+        markCommandFailure();
         void ctx.react("❌").catch(() => {});
         await ctx.reply(`❌ *RemoveBG:* ${err instanceof Error ? err.message : String(err)}`);
       } finally {

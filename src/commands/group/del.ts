@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 
@@ -28,6 +29,7 @@ export function createDelCommand(
       if (!isOwnBotMsg) {
         const isBotAdmin = (await ctx.group?.isBotAdmin()) ?? false;
         if (!isBotAdmin) {
+          markCommandFailure();
           await ctx.reply(
             "⚠️ Bot harus dijadikan *Admin Grup* terlebih dahulu di HP Anda untuk menghapus pesan anggota lain.",
           );
@@ -35,28 +37,31 @@ export function createDelCommand(
         }
       }
 
-      await ctx.group?.deleteMessage({
+      const result = await ctx.group?.deleteMessage({
         id: ctx.quoted.stanzaId,
         remoteJid: ctx.chatId,
         fromMe: isOwnBotMsg,
         ...(isOwnBotMsg ? {} : { participant: ctx.quoted.senderId }),
-      });
-
-      await ctx.react("✅");
+      }).catch(() => "unconfirmed" as const) ?? "unconfirmed";
+      const accepted = result === "accepted";
+      if (!accepted) markCommandFailure();
 
       audit?.record({
         actorId: ctx.senderId,
         actorName: ctx.pushName,
         action: "GROUP_MOD",
         target: ctx.chatId,
-        status: "ok",
-        severity: "info",
+        status: accepted ? "ok" : "failed",
+        severity: accepted ? "info" : "warning",
         detail: {
-          op: "delete_message",
+          op: "delete_message", result,
           stanzaId: ctx.quoted.stanzaId,
           botMessage: isOwnBotMsg,
         },
       });
+      if (accepted) await ctx.react("✅").catch(() => {});
+      else await ctx.reply(result === "rejected" ? "WhatsApp menolak penghapusan pesan."
+        : "Penghapusan belum dikonfirmasi WhatsApp. Periksa pesan di grup.");
     },
   };
 }

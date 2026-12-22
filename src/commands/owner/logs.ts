@@ -58,6 +58,10 @@ export function createLogsCommand(audit: AuditService, defaultPrefix: string = "
     permission: "owner",
     cooldownMs: 0,
     async run(ctx, args) {
+      if (ctx.isGroup) {
+        await ctx.reply("Laporan audit hanya tersedia lewat DM Owner. Kirim perintah ini di chat pribadi dengan bot.");
+        return;
+      }
       const sub = (args[0] ?? "all").trim().toLowerCase();
 
       if (sub === "help" || sub === "bantuan") {

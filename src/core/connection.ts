@@ -668,9 +668,7 @@ export class ConnectionManager {
         this.groupMetadataCache.delete(groupJid);
       },
 
-      deleteMessage: async (targetKey): Promise<void> => {
-        await this.sender.deleteMessage(groupJid, targetKey);
-      },
+      deleteMessage: targetKey => this.sender.deleteMessage(groupJid, targetKey),
     };
   }
 

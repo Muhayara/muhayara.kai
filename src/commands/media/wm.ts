@@ -1,3 +1,5 @@
+import { sendConfirmed, sendConfirmedSound } from "../../core/delivery.js";
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type {
   Command,
@@ -118,7 +120,7 @@ export function createWmCommand(
 
         try {
           if (downloadedAudio && ctx.sendSoundSticker) {
-            await ctx.sendSoundSticker({
+            await sendConfirmedSound(ctx, {
               stickerFilePath: rewritten.filePath,
               audioFilePath: downloadedAudio.filePath,
               audioSeconds: Math.max(1, Math.min(30, Math.round(quotedMedia.seconds ?? 5))),
@@ -126,6 +128,7 @@ export function createWmCommand(
             });
             await ctx.react("🔊").catch(() => {});
           } else if (rewritten.hasSoundSha256 && !downloadedAudio) {
+            markCommandFailure();
             void ctx.react("❌").catch(() => {});
             await ctx.reply(
               "⚠️ Ini adalah *Sound Sticker*, tetapi audio aslinya tidak ikut terkirim pada pesan kutipan lama ini. Silakan kirim ulang stiker bersuara tersebut terlebih dulu lalu *reply* dengan `" +
@@ -133,7 +136,7 @@ export function createWmCommand(
                 "` agar audionya tetap utuh.",
             );
           } else {
-            await ctx.sendMedia({
+            await sendConfirmed(ctx, {
               kind: "sticker",
               filePath: rewritten.filePath,
               isAnimated: rewritten.isAnimated,
@@ -145,6 +148,7 @@ export function createWmCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
+        markCommandFailure();
         void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Watermark Stiker:* ${msg}`);

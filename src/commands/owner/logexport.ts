@@ -1,3 +1,4 @@
+import { sendConfirmed } from "../../core/delivery.js";
 import { tempPath } from "../../services/active-temp.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -21,6 +22,10 @@ export function createLogExportCommand(
     permission: "owner",
     cooldownMs: 3_000,
     async run(ctx, args) {
+      if (ctx.isGroup) {
+        await ctx.reply("Laporan audit hanya tersedia lewat DM Owner. Kirim perintah ini di chat pribadi dengan bot.");
+        return;
+      }
       const sub = (args[0] ?? "all").trim().toLowerCase();
       const preset = resolveAuditFilterPreset(sub, args[1]);
 
@@ -56,7 +61,7 @@ export function createLogExportCommand(
           return;
         }
 
-        await ctx.sendMedia({
+        await sendConfirmed(ctx, {
           kind: "document",
           filePath: destPath,
           fileName,

@@ -79,11 +79,24 @@ export async function runPassiveGroupHooks(
       const rawParticipant =
         normalizeUserJid(ctx.raw.key?.participant) ?? ctx.senderLid ?? ctx.senderPn ?? ctx.senderId;
 
-      await ctx.group?.deleteMessage({
+      const result = await ctx.group?.deleteMessage({
         id: ctx.msgId,
         remoteJid: ctx.chatId,
         fromMe: false,
         participant: ctx.raw.key?.participant ?? rawParticipant,
+      }).catch(() => "unconfirmed" as const) ?? "unconfirmed";
+
+      audit?.record({
+        actorId: ctx.senderId,
+        actorName: ctx.pushName,
+        action: "GROUP_MOD",
+        target: ctx.chatId,
+        status: result === "accepted" ? "ok" : "failed",
+        severity: result === "accepted" ? "info" : "warning",
+        detail: {
+          op: "antilink_delete", result,
+          linkType: /channel\//i.test(matchedInvite) ? "channel" : "group",
+        },
       });
 
       const tagPart = rawParticipant.split("@")[0] ?? ctx.pushName;
@@ -93,19 +106,6 @@ export async function runPassiveGroupHooks(
       } else {
         await ctx.reply(warnText);
       }
-
-      audit?.record({
-        actorId: ctx.senderId,
-        actorName: ctx.pushName,
-        action: "GROUP_MOD",
-        target: ctx.chatId,
-        status: "ok",
-        severity: "info",
-        detail: {
-          op: "antilink_delete",
-          matched: matchedInvite.slice(0, 64),
-        },
-      });
 
       return { halted: true };
     }

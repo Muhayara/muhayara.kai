@@ -7,6 +7,7 @@ import type { Logger } from "pino";
 import type { AccessMode, AppEnv } from "../config/env.js";
 import type { AuditService } from "../services/audit/audit-service.js";
 import type { BotDatabase } from "../services/db/store.js";
+import { DeliveryError } from "./delivery.js";
 import { draftKey } from "./draft-key.js";
 import { CommandJobs, JobCancelledError } from "../services/command-jobs.js";
 import { producesMedia, type MediaCapacity } from "../services/media-capacity.js";
@@ -249,7 +250,8 @@ export class CommandRouter {
             }
             requireAccess();
             const run = () => this.quota.run(ctx, () => command.run(ctx, args, rawArgs));
-            if (this.mediaCapacity && producesMedia(command, args)) await this.mediaCapacity.run(ctx, run);
+            const groupHint = ctx.isGroup && command.name === "logexport";
+            if (this.mediaCapacity && !groupHint && producesMedia(command, args)) await this.mediaCapacity.run(ctx, run);
             else await run();
             requireAccess();
             return commandFailed();
@@ -294,7 +296,7 @@ export class CommandRouter {
         detail: { durationMs, category: command.category, err: message },
       });
       this.logger?.error({ cmd: command.name, err: message }, "Command gagal");
-      await ctx.reply("⚠️ Terjadi kesalahan saat menjalankan perintah.").catch(() => {});
+      await ctx.reply(err instanceof DeliveryError ? err.message : "⚠️ Terjadi kesalahan saat menjalankan perintah.").catch(() => {});
     }
   }
 }

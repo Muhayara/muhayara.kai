@@ -272,6 +272,7 @@ export class DownloaderService {
       const job = await this.queueDownload(jobDir, params.platform, async (): Promise<{
         files: DownloadedMediaFile[];
         errors: string[];
+        album?: DownloadOutcome["album"];
       }> => {
         switch (params.platform) {
           case "x":
@@ -383,6 +384,7 @@ export class DownloaderService {
 
       return {
         files: finalFiles,
+        album: result.album,
         errors: finalErrors,
         cleanup,
       };

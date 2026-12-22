@@ -9,7 +9,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { isMetaDashOnlyTrackUrl, type JereXdKeyPool } from "../jerexd-client.js";
 import { LOCAL_MEDIA_INPUT_ARGS, probeMediaFile } from "../media-normalizer.js";
-import type { DownloadedMediaFile } from "../types.js";
+import type { AlbumPlan, DownloadedMediaFile } from "../types.js";
 import { DEFAULT_HTTP_HEADERS, FileTooLargeError, readProviderJson, streamHttpDownload } from "../url-guard.js";
 import { hasSystemBinary, listDownloadedFiles } from "../ytdlp-runner.js";
 
@@ -714,7 +714,7 @@ export async function downloadInstagramMedia(params: {
   readonly jerexdPool?: JereXdKeyPool;
   readonly cookiesDir: string;
   readonly logger?: Logger;
-}): Promise<{ files: DownloadedMediaFile[]; errors: string[] }> {
+}): Promise<{ files: DownloadedMediaFile[]; errors: string[]; album?: AlbumPlan }> {
   const match = /instagram\.com\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i.exec(params.url);
   if (!match?.[1]) {
     return {
@@ -748,7 +748,7 @@ export async function downloadInstagramMedia(params: {
             maxBytes: params.maxBytes,
           });
           if (ok) {
-            slots[idx] = { filePath: dest, kind: item.kind };
+            slots[idx] = { filePath: dest, kind: item.kind, sourceIndex: idx + 1 };
           }
         } catch (err) {
           if (err instanceof FileTooLargeError) {
@@ -765,6 +765,14 @@ export async function downloadInstagramMedia(params: {
 
   type ProviderResult = { items: ExtractedIgMedia[]; music: ExtractedIgMusicTrack | null; mediaId?: string };
   let files: DownloadedMediaFile[] = [];
+  let albumSize = 0;
+  function completed() {
+    if (!albumSize) return { files, errors };
+    // Optional MP4/MP3 companions come after the original positions.
+    let requested = albumSize;
+    const outputs = files.map(file => file.sourceIndex ? file : { ...file, sourceIndex: ++requested });
+    return { files: outputs, errors, album: { requested, skipped: 0 } };
+  }
   let foundMusic = false;
   let savedMusic: ExtractedIgMusicTrack | null = null;
   const triedAudio = new Set<string>();
@@ -776,7 +784,14 @@ export async function downloadInstagramMedia(params: {
       savedMusic = result.music;
     }
     // Keep the first successful photo download. Later responses only need to supply audio.
-    if (!files.length && result.items.length) files = await downloadItemsBatch(result.items);
+    if (!files.length && result.items.length) {
+      const start = errors.length;
+      files = await downloadItemsBatch(result.items);
+      if (files.length) {
+        albumSize = result.items.length;
+        if (start) errors.splice(0, start); // Previous providers delivered nothing.
+      }
+    }
     if (!files.length) return false;
     if (files.some((file) => file.kind === "video")) return true;
 
@@ -804,7 +819,7 @@ export async function downloadInstagramMedia(params: {
         const timeoutMs = files.length > 0 ? AUDIO_ENRICH_TIMEOUT_MS : 12_000;
         const result = await params.jerexdPool.fetchInstagramMedia(params.url, endpoint, timeoutMs);
         const music = result.audioUrl ? { audioUrl: result.audioUrl, startMs: 0, durationMs: 30_000 } : null;
-        if (await useProviderResult({ items: result.items, music })) return { files, errors };
+        if (await useProviderResult({ items: result.items, music })) return completed();
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
         params.logger?.debug({ err: String(err), shortcode, endpoint }, "Provider JereXD IG gagal");
@@ -891,7 +906,7 @@ export async function downloadInstagramMedia(params: {
       // Bila foto sudah diunduh, cukup cek Primary RapidAPI untuk musik latar; jangan buang 2x12s ke fallback!
       if (files.length > 0 && !provider.audioEnrich) continue;
       try {
-        if (await useProviderResult(await provider.run())) return { files, errors };
+        if (await useProviderResult(await provider.run())) return completed();
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
         params.logger?.debug({ err: String(err), shortcode }, "Provider RapidAPI IG gagal");
@@ -924,10 +939,13 @@ export async function downloadInstagramMedia(params: {
       }
       args.push("--", params.url);
 
-      await measuredYtDlp(withCookies ? "cookies" : "yt-dlp", args, 90_000);
+      const result = await measuredYtDlp(withCookies ? "cookies" : "yt-dlp", args, 90_000);
       const downloadedPaths = listDownloadedFiles(outputDir);
       if (downloadedPaths.length > 0) {
-        return downloadedPaths.map((fp) => ({
+        if (result.timedOut || result.code !== 0) errors.push("yt-dlp belum menyelesaikan seluruh unduhan Instagram.");
+        albumSize = downloadedPaths.length;
+        return downloadedPaths.map((fp, i) => ({
+          sourceIndex: i + 1,
           filePath: fp,
           kind: /\.(mp4|mkv|webm|mov)$/i.test(fp)
             ? "video"
@@ -944,7 +962,7 @@ export async function downloadInstagramMedia(params: {
 
   if (!files.length) {
     files = await downloadViaYtDlp(false);
-    if (files.length && await useProviderResult({ items: [], music: null })) return { files, errors };
+    if (files.length && await useProviderResult({ items: [], music: null })) return completed();
   }
 
   // Cookies are optional and are only used after the public providers.
@@ -955,7 +973,7 @@ export async function downloadInstagramMedia(params: {
         const result = parseInstagramV1MediaInfo(
           await fetchInstagramV1MediaInfoWithCookies(mediaId, cookiePath, timeoutMs),
         );
-        if (await useProviderResult(result)) return { files, errors };
+        if (await useProviderResult(result)) return completed();
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
         params.logger?.debug({ err: String(err), shortcode }, "Lookup IG V1 via cookies dilewati");
@@ -968,7 +986,7 @@ export async function downloadInstagramMedia(params: {
     if (foundMusic && files.every((file) => file.kind === "image")) {
       errors.push("Musik latar Instagram terdeteksi, tetapi audionya tidak berhasil diunduh.");
     }
-    return { files, errors };
+    return completed();
   }
 
   if (errors.length === 0) {

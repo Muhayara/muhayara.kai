@@ -1,3 +1,4 @@
+import type { DeliveryStatus } from "./delivery.js";
 import type { ViewOnceMediaDescriptor } from "../services/media/view-once.js";
 
 export const DEFAULT_MAX_INBOUND_MEDIA_BYTES = 35 * 1024 * 1024;
@@ -141,7 +142,7 @@ export interface GroupContextOperations {
     action: GroupParticipantsAction,
   ): Promise<void>;
   updateSettings(setting: GroupSettingAction): Promise<void>;
-  deleteMessage(targetKey: RawMessageKey): Promise<void>;
+  deleteMessage(targetKey: RawMessageKey): Promise<DeliveryStatus>;
 }
 
 export interface MessageResponder {
@@ -153,7 +154,7 @@ export interface MessageResponder {
     quotedRaw?: RawInboundMessage,
   ): Promise<string | undefined>;
   react(chatId: string, key: RawMessageKey, emoji: string): Promise<void>;
-  deleteMessage?(chatId: string, key: RawMessageKey): Promise<void>;
+  deleteMessage?(chatId: string, key: RawMessageKey): Promise<DeliveryStatus>;
   sendMedia?(
     chatId: string,
     media: OutboundMediaPayload,
@@ -204,7 +205,7 @@ export interface BotContext {
   ): Promise<string | undefined>;
   react(emoji: string): Promise<void>;
   sendMedia(media: OutboundMediaPayload, options?: { requireAck: boolean }): Promise<string | undefined>;
-  sendMediaTo?(targetChatId: string, media: OutboundMediaPayload): Promise<string | undefined>;
+  sendMediaTo?(targetChatId: string, media: OutboundMediaPayload, options?: { requireAck: boolean }): Promise<string | undefined>;
   downloadMedia?(
     target: InboundMediaDescriptor,
     maxBytes?: number,

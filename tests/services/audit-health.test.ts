@@ -64,6 +64,36 @@ describe("AAA / Syslog AuditService & Auto Security Alert", () => {
     };
   }
 
+  it("keeps audit reports in DM and masks legacy invitations without modifying history", async () => {
+    const audit = new AuditService({ store: db });
+    const code = "LegacyInviteTest123";
+    const link = "https://chat.whatsapp.com/" + code;
+    db.insertAuditLog({
+      tsMs: Date.now(), actorId: "fixture", actorName: link, action: "GROUP_MOD", target: "a@g.us",
+      status: "failed", severity: "error", detailJson: JSON.stringify({ matched: link, err: link }),
+    });
+    audit.record({ actorId: "test", action: "GROUP_MOD", status: "ok",
+      detail: { note: "www.whatsapp.com/channel/NewInviteTest123" } });
+    expect(JSON.stringify(db.queryAuditLogs({}))).not.toContain("NewInviteTest123");
+    const docs: OutboundMediaPayload[] = [], replies: string[] = [];
+    const group = { ...mockOwnerCtx(replies, docs), chatId: "b@g.us", isGroup: true };
+    for (const cmd of [createLogsCommand(audit), createLogExportCommand(audit, tmpDir)]) {
+      await cmd.run(group, [], "");
+    }
+    expect(docs).toHaveLength(0);
+    expect(replies).toHaveLength(2);
+    for (const text of replies) expect(text).toContain("DM Owner");
+    expect(fs.readdirSync(tmpDir)).toEqual([]);
+    const destPath = path.join(tmpDir, "test.csv");
+    audit.exportCsvToFile({ destPath });
+    const csv = fs.readFileSync(destPath, "utf8");
+    expect(csv).toContain("disamarkan");
+    expect(csv).not.toContain(code);
+    expect(JSON.stringify(audit.query())).not.toContain(code);
+    expect(audit.formatExecutiveReport24h()).not.toContain(code);
+    expect(JSON.stringify(db.queryAuditLogs({}))).toContain(code);
+  });
+
   it("sanitizes sensitive keys, strips URL paths/queries, and escapes CSV formula injection", () => {
     expect(sanitizeUrlDomain("https://www.instagram.com/reel/XYZ/?igsh=secret123")).toBe(
       "www.instagram.com",

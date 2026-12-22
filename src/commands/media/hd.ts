@@ -1,3 +1,5 @@
+import { sendConfirmed } from "../../core/delivery.js";
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
@@ -68,7 +70,7 @@ export function createHdCommand(
         });
 
         try {
-          await ctx.sendMedia({
+          await sendConfirmed(ctx, {
             kind: "image",
             filePath: enhanced.filePath,
             mimetype: "image/png",
@@ -80,6 +82,7 @@ export function createHdCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
+        markCommandFailure();
         void ctx.react("❌").catch(() => {});
         await ctx.reply(`❌ *AI HD:* ${err instanceof Error ? err.message : String(err)}`);
       } finally {

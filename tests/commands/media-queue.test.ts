@@ -20,6 +20,10 @@ import { DownloaderService } from "../../src/services/downloader/downloader-serv
 import { cleanStaleTempFiles, HealthService } from "../../src/services/health/health-service.js";
 import { tempPath, waitForMediaPair } from "../../src/services/active-temp.js";
 import { createSoundStickerCommand, createSoundStickerDraftStore } from "../../src/commands/media/soundsticker.js";
+import { createTtpCommand } from "../../src/commands/media/ttp.js";
+import { createToMp3Command } from "../../src/commands/media/tomp3.js";
+import { createWmCommand } from "../../src/commands/media/wm.js";
+import { DeliveryError } from "../../src/core/delivery.js";
 import { createToImgCommand } from "../../src/commands/media/toimg.js";
 import { parseEnv } from "../../src/config/env.js";
 import { IntakeFilter } from "../../src/core/intake.js";
@@ -71,6 +75,43 @@ function makeCtx(kind: "sticker" | "video" | "audio") {
     sendSoundSticker: vi.fn(async () => "sound-sticker"),
   } satisfies BotContext;
 }
+
+describe("Media result confirmation", () => {
+  it.each(["accepted", "rejected", "unconfirmed", "render"])("counts only accepted results (%s)", async mode => {
+    const store = groupStore();
+    try {
+      const cleanup = vi.fn();
+      const render = async () => {
+        if (mode === "render") throw new Error("render failed");
+        return { kind: "png", filePath: "fixture", cleanup };
+      };
+      const service = {
+        createTextSticker: render, convertStickerMedia: render, convertMediaToMp3: render,
+        rewriteStickerMetadata: render, defaultPackMeta: { packName: "test", publisher: "fixture" },
+      } as unknown as StickerService;
+      const registry = new CommandRegistry();
+      const router = new CommandRouter({ prefixes: ["."], registry, store, accessMode: "whitelist" });
+      for (const cmd of [createTtpCommand(service), createWmCommand(service), createToImgCommand(service), createToMp3Command(service)]) {
+        registry.register(cmd);
+        const sendMedia = vi.fn<BotContext["sendMedia"]>(async () => {
+          if (mode === "rejected") throw new DeliveryError("rejected");
+          return mode === "accepted" ? "id" : undefined;
+        });
+        const ctx = { ...makeCtx(cmd.name === "tomp3" ? "video" : "sticker"), sendMedia, text: "." + cmd.name + (cmd.name === "ttp" ? " test" : "") };
+        await router.dispatch(ctx);
+        if (mode !== "render") expect(sendMedia).toHaveBeenCalledWith(expect.anything(), { requireAck: true });
+        if (mode === "accepted") expect(ctx.react).toHaveBeenCalledWith("✅");
+        else {
+          expect(ctx.react).not.toHaveBeenCalledWith("✅");
+          expect(ctx.reply).toHaveBeenCalledOnce();
+        }
+        expect(router.perf.report(".", cmd.name)).toContain(mode === "accepted" ? "• 1 • 0" : "• 1 • 1");
+      }
+      expect(cleanup).toHaveBeenCalledTimes(mode === "render" ? 0 : 4);
+      expect(store.getCommandStats()).toHaveLength(mode === "accepted" ? 4 : 0);
+    } finally { store.close(); }
+  });
+});
 
 describe("Media queue admission", () => {
   it("bounds upload bytes including sound pairs and frees reservations after failure", async () => {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
+import { DeliveryError } from "../../core/delivery.js";
 import { draftKey } from "../../core/draft-key.js";
 import type { BotContext, Command, OutboundMediaPayload } from "../../core/types.js";
 import { tempPath } from "../../services/active-temp.js";
@@ -29,7 +30,7 @@ function wait(ctx: BotContext) {
 async function failure(ctx: BotContext, err: unknown, limit: number, progress = "") {
   if (err instanceof JobCancelledError) throw err;
   markCommandFailure();
-  const message = err instanceof LocalMediaError || err instanceof MediaQueueFullError ? err.message :
+  const message = err instanceof DeliveryError || err instanceof LocalMediaError || err instanceof MediaQueueFullError ? err.message :
     err instanceof FileTooLargeError ? `File melebihi batas ${limit} MB.` :
     "Sumber tidak dapat diakses atau format tidak cocok. Coba tautan publik lain atau ulangi nanti.";
   await ctx.reply(progress + message, { linkPreview: false });
@@ -37,7 +38,7 @@ async function failure(ctx: BotContext, err: unknown, limit: number, progress = 
 
 async function send(ctx: BotContext, payload: OutboundMediaPayload) {
   const sent = await ctx.sendMedia(payload, { requireAck: true }).catch(err => {
-    if (err instanceof MediaQueueFullError || err instanceof JobCancelledError) throw err;
+    if (err instanceof DeliveryError || err instanceof MediaQueueFullError || err instanceof JobCancelledError) throw err;
     return undefined;
   });
   if (!sent)

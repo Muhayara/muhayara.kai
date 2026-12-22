@@ -1,4 +1,5 @@
-import { replyGuard } from "../../services/command-jobs.js";
+import { DeliveryError } from "../../core/delivery.js";
+import { JobCancelledError, replyGuard } from "../../services/command-jobs.js";
 import { draftKey } from "../../core/draft-key.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import fs from "node:fs";
@@ -7,6 +8,7 @@ import type { BotContext } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import {
   PLATFORM_LABELS,
+  type AlbumPlan,
   type DownloadedMediaFile,
   type DownloadPlatform,
 } from "../../services/downloader/types.js";
@@ -67,9 +69,9 @@ async function sendSingleDownloadedFile(ctx: BotContext, file: DownloadedMediaFi
       ? await ctx.sendMedia({ kind: "audio", filePath, mimetype, fileName, ptt: false }, options)
       : await ctx.sendMedia({ kind: "video", filePath, mimetype, gifPlayback: Boolean(file.isGif) }, options);
   } catch (err) {
-    // Preserve the inline upload fallback. An absent ACK returns undefined
-    // instead of throwing, so an uncertain delivery is never retried here.
-    if (!(err instanceof MediaQueueFullError) && sizeBytes > INLINE_FALLBACK_RETRY_THRESHOLD_BYTES) return document();
+    // Only a definite rejection permits a second submission as a document.
+    if (err instanceof DeliveryError && err.status === "rejected" && sizeBytes > INLINE_FALLBACK_RETRY_THRESHOLD_BYTES)
+      return document();
     throw err;
   }
 }
@@ -80,28 +82,53 @@ export async function deliverFiles(
   platform: DownloadPlatform,
   files: readonly DownloadedMediaFile[],
   errors: readonly string[] = [],
+  album?: AlbumPlan,
 ): Promise<boolean> {
+  const requested = album?.requested ?? files.length;
+  const skipped = album?.skipped ?? 0;
+  const positions = files.map((file, i) => file.sourceIndex ?? i + 1);
+  const present = new Set(positions);
+  const missing = Array.from({ length: requested }, (_, i) => i + 1).filter(i => !present.has(i));
+  const partial = !!(missing.length || errors.length || skipped);
   let confirmed = 0;
+  let failure = "";
   try {
     for (const file of files) {
-      if (!await sendSingleDownloadedFile(ctx, file)) break;
-      confirmed++;
+      try {
+        if (!await sendSingleDownloadedFile(ctx, file)) {
+          failure = "Belum dikonfirmasi WhatsApp";
+          break;
+        }
+        confirmed++;
+      } catch (err) {
+        if (err instanceof JobCancelledError) throw err;
+        if (err instanceof DeliveryError) {
+          failure = err.status === "rejected" ? "Ditolak WhatsApp" : "Belum dikonfirmasi WhatsApp";
+        } else if (err instanceof MediaQueueFullError) failure = "Antrean penuh";
+        else if (requested > 1) failure = "Pengiriman belum dikonfirmasi";
+        else throw err;
+        break;
+      }
     }
   } finally {
-    downloader.recordDelivery(ctx.senderId, platform, confirmed, files.length, errors.length > 0);
+    downloader.recordDelivery(ctx.senderId, platform, confirmed, requested + skipped, partial);
   }
-  if (confirmed !== files.length) {
-    markCommandFailure();
-    void ctx.react("❌").catch(() => {});
-    await ctx.reply(`WhatsApp mengonfirmasi ${confirmed} dari ${files.length} media. Statistik belum bertambah.`);
-    return false;
+  if (confirmed === requested && !partial && !failure) return true;
+
+  markCommandFailure();
+  void ctx.react("❌").catch(() => {});
+  const lines = [`WhatsApp mengonfirmasi ${confirmed} dari ${requested + skipped} media.`];
+  if (missing.length) lines.push("Gagal diunduh atau diproses • nomor " + missing.join(", "));
+  if (skipped) lines.push(`${skipped} item terakhir dilewati karena batas slideshow.`);
+  if (failure) {
+    lines.push(`${failure} • nomor ${positions[confirmed]}`);
+    const rest = positions.slice(confirmed + 1);
+    if (rest.length) lines.push("Belum dikirim • nomor " + rest.join(", "));
   }
-  if (errors.length) {
-    markCommandFailure();
-    await ctx.reply(`Sebagian media gagal diproses. ${errors.join(" | ")} Statistik belum bertambah.`);
-    return false;
-  }
-  return true;
+  if (errors.length) lines.push(errors.join(" | "));
+  lines.push("Statistik belum bertambah.");
+  await ctx.reply(lines.join("\n"), { linkPreview: false });
+  return false;
 }
 
 export async function runAndDeliverDownload(params: {
@@ -158,7 +185,7 @@ export async function runAndDeliverDownload(params: {
       if (menuId && current()) downloader.offerYoutubeVideo(key, url, file, height, menuId);
       return false;
     }
-    if (outcome.files.length === 0) {
+    if (outcome.files.length === 0 && !outcome.album) {
       markCommandFailure();
       void ctx.react("❌").catch(() => {});
       const errDetail = outcome.errors[0] ?? `Gagal mengunduh media dari ${label}.`;
@@ -166,7 +193,7 @@ export async function runAndDeliverDownload(params: {
       return;
     }
 
-    if (!await deliverFiles(ctx, downloader, platform, outcome.files, outcome.errors)) return false;
+    if (!await deliverFiles(ctx, downloader, platform, outcome.files, outcome.errors, outcome.album)) return false;
     await ctx.react("✅").catch(() => {});
   } finally {
     await outcome.cleanup();

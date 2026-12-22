@@ -6,7 +6,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import type { JereXdKeyPool } from "../jerexd-client.js";
 import { probeMediaFile } from "../media-normalizer.js";
-import type { DownloadedMediaFile } from "../types.js";
+import type { AlbumPlan, DownloadedMediaFile } from "../types.js";
 import {
   assertSafePublicUrl,
   DEFAULT_HTTP_HEADERS,
@@ -30,7 +30,7 @@ const TikWmDataSchema = z.object({
   hdplay: z.string().optional(),
   play: z.string().optional(),
   music: z.string().optional(),
-  images: z.array(z.string()).optional(),
+  images: z.array(z.string().catch("")).optional(),
   duration: z.number().positive().optional().catch(undefined),
 });
 
@@ -41,6 +41,7 @@ const TikWmResponseSchema = z.object({
 });
 
 export interface TikTokExtractedCandidate {
+  readonly sourceIndex?: number;
   readonly url: string;
   readonly kind: "video" | "image" | "audio";
   readonly ext: ".mp4" | ".jpg" | ".mp3";
@@ -64,6 +65,7 @@ export function extractTikWmMediaItems(
 ): {
   readonly title: string;
   readonly items: TikTokExtractedCandidate[];
+  readonly requestedCount?: number;
   readonly truncatedCount: number;
   readonly durationSeconds?: number;
   readonly standardVideoUrl?: string;
@@ -87,17 +89,15 @@ export function extractTikWmMediaItems(
 
   // Mode foto slideshow TikTok
   if (Array.isArray(d.images) && d.images.length > 0) {
-    const validImages = d.images
-      .map((u) => normalizeTikWmMediaUrl(u))
-      .filter((u): u is string => Boolean(u));
-
-    const sliced = validImages.slice(0, MAX_SLIDESHOW_IMAGES);
-    const truncatedCount = Math.max(0, validImages.length - sliced.length);
-
+    const selected = d.images.slice(0, MAX_SLIDESHOW_IMAGES);
     return {
       title,
-      items: sliced.map((url) => ({ url, kind: "image" as const, ext: ".jpg" as const })),
-      truncatedCount,
+      items: selected.flatMap((raw, i) => {
+        const url = normalizeTikWmMediaUrl(raw);
+        return url ? [{ url, kind: "image" as const, ext: ".jpg" as const, sourceIndex: i + 1 }] : [];
+      }),
+      requestedCount: selected.length,
+      truncatedCount: d.images.length - selected.length,
     };
   }
 
@@ -143,15 +143,10 @@ async function downloadTikWmMedia(params: {
   readonly jobDir: string;
   readonly maxBytes: number;
   readonly logger: Logger;
-}): Promise<{ files: DownloadedMediaFile[]; notes: string[] }> {
+}): Promise<{ files: DownloadedMediaFile[] }> {
   const { media } = params;
   const files: DownloadedMediaFile[] = [];
-  const notes: string[] = [];
   const transferBudget = AbortSignal.timeout(CDN_BATCH_BUDGET_MS);
-
-  if (media.truncatedCount > 0) {
-    notes.push(`Slideshow dibatasi ${MAX_SLIDESHOW_IMAGES} foto pertama (${media.truncatedCount} foto sisanya dilewati).`);
-  }
 
   const candidates = [...media.items];
   const standardUrl = media.standardVideoUrl;
@@ -184,6 +179,7 @@ async function downloadTikWmMedia(params: {
         files.push({
           filePath: destPath,
           kind: candidate.kind,
+          ...(candidate.kind === "image" ? { sourceIndex: candidate.sourceIndex ?? index + 1 } : {}),
           sizeBytes: st.size,
           title: media.title,
         });
@@ -202,7 +198,7 @@ async function downloadTikWmMedia(params: {
   }
 
   if (!files.length && tooLarge) throw tooLarge;
-  return { files, notes };
+  return { files };
 }
 
 async function fallbackYtDlpTikTok(params: {
@@ -212,7 +208,7 @@ async function fallbackYtDlpTikTok(params: {
   readonly maxBytes: number;
   readonly cookiePath?: string;
   readonly minCompatibleDimension?: number;
-}): Promise<DownloadedMediaFile[]> {
+}): Promise<{ files: DownloadedMediaFile[]; errors: string[]; album?: AlbumPlan }> {
   const maxMb = Math.max(5, Math.floor(params.maxBytes / (1024 * 1024)));
   fs.mkdirSync(params.jobDir, { recursive: true });
   const outTemplate = path.join(params.jobDir, "tt_ytdlp_%(autonumber)02d.%(ext)s");
@@ -288,7 +284,12 @@ async function fallbackYtDlpTikTok(params: {
     });
   }
 
-  return results;
+  const skipped = diskFiles.length - results.length;
+  return {
+    files: results,
+    errors: res.code === 0 ? [] : ["yt-dlp belum menyelesaikan seluruh unduhan TikTok."],
+    album: skipped || results.length > 1 ? { requested: results.length, skipped } : undefined,
+  };
 }
 
 async function downloadCompatibleTikTokVideo(params: {
@@ -302,7 +303,7 @@ async function downloadCompatibleTikTokVideo(params: {
   readonly title?: string;
 }): Promise<DownloadedMediaFile | undefined> {
   try {
-    const alternatives = await fallbackYtDlpTikTok({
+    const { files: alternatives, errors } = await fallbackYtDlpTikTok({
       url: params.url,
       mode: "auto",
       jobDir: path.join(params.jobDir, "yt-compatible"),
@@ -310,7 +311,7 @@ async function downloadCompatibleTikTokVideo(params: {
       minCompatibleDimension: params.minDimension,
     });
     const alternative = alternatives[0];
-    if (alternatives.length === 1 && alternative?.kind === "video") {
+    if (!errors.length && alternatives.length === 1 && alternative?.kind === "video") {
       const result = await probeMediaFile(alternative.filePath);
       const compatibleVideo = result?.streams?.some((stream) =>
         stream.codec_name === "h264" && stream.pix_fmt === "yuv420p" &&
@@ -336,12 +337,15 @@ export async function downloadTikTokMedia(params: {
   readonly jerexdPool?: JereXdKeyPool;
   readonly cookiesDir: string;
   readonly logger: Logger;
-}): Promise<{ files: DownloadedMediaFile[]; errors: string[] }> {
+}): Promise<{ files: DownloadedMediaFile[]; errors: string[]; album?: AlbumPlan }> {
   const mode: "auto" | "audio" =
     params.quality?.toLowerCase() === "audio" || params.quality?.toLowerCase() === "mp3"
       ? "audio"
       : "auto";
 
+  // HD and standard video URLs are alternatives for one item, never an album.
+  const album = (source: { items: readonly { kind: string }[]; requestedCount?: number; truncatedCount: number }): AlbumPlan | undefined =>
+    source.items[0]?.kind === "image" ? { requested: source.requestedCount ?? source.items.length, skipped: source.truncatedCount } : undefined;
   let triedCompatibleVideo = false;
 
   async function prepareProviderFiles(files: DownloadedMediaFile[]): Promise<DownloadedMediaFile[]> {
@@ -380,7 +384,7 @@ export async function downloadTikTokMedia(params: {
 
     const primary = await downloadTikWmMedia({ ...params, media });
     if (primary.files.length > 0) {
-      return { files: await prepareProviderFiles(primary.files), errors: primary.notes };
+      return { files: await prepareProviderFiles(primary.files), errors: [], album: album(media) };
     }
   } catch (err) {
     if (err instanceof FileTooLargeError) {
@@ -401,14 +405,7 @@ export async function downloadTikTokMedia(params: {
     try {
       const jereRes = await params.jerexdPool.fetchTikTokMedia(params.url, mode, AbortSignal.timeout(JEREXD_API_BUDGET_MS));
       const jereFiles: DownloadedMediaFile[] = [];
-      const jereNotes: string[] = [];
       const transferBudget = AbortSignal.timeout(CDN_BATCH_BUDGET_MS);
-
-      if (jereRes.truncatedCount > 0) {
-        jereNotes.push(
-          `Slideshow memiliki banyak foto; mengirim ${MAX_SLIDESHOW_IMAGES} foto pertama.`,
-        );
-      }
 
       for (const [index, item] of jereRes.items.entries()) {
         if (transferBudget.aborted) break;
@@ -427,20 +424,21 @@ export async function downloadTikTokMedia(params: {
             Referer: "https://www.tiktok.com/",
           },
         }).catch((err: unknown) => {
-          if (err instanceof FileTooLargeError) throw err;
+          if (err instanceof FileTooLargeError && item.kind !== "image") throw err;
           return false;
         });
         if (ok && fs.existsSync(destPath)) {
           jereFiles.push({
             filePath: destPath,
             kind: item.kind,
+            ...(item.kind === "image" ? { sourceIndex: item.sourceIndex ?? index + 1 } : {}),
             sizeBytes: fs.statSync(destPath).size,
           });
         }
       }
 
       if (jereFiles.length > 0) {
-        return { files: await prepareProviderFiles(jereFiles), errors: jereNotes };
+        return { files: await prepareProviderFiles(jereFiles), errors: [], album: album(jereRes) };
       }
     } catch (err) {
       if (err instanceof FileTooLargeError) {
@@ -462,14 +460,14 @@ export async function downloadTikTokMedia(params: {
   let lastError = "Konten TikTok tidak ditemukan atau bersifat privat.";
   for (const useCookies of cookieAvailable ? [false, true] : [false]) {
     try {
-      const files = await fallbackYtDlpTikTok({
+      const fallback = await fallbackYtDlpTikTok({
         url: params.url,
         mode,
         jobDir: path.join(params.jobDir, useCookies ? "yt-cookies" : "yt-public"),
         maxBytes: params.maxBytes,
         cookiePath: useCookies ? cookiePath : undefined,
       });
-      if (files.length > 0) return { files, errors: [] };
+      if (fallback.files.length > 0) return fallback;
     } catch (err) {
       if (err instanceof FileTooLargeError) {
         const limitMb = Math.floor(params.maxBytes / (1024 * 1024));

@@ -20,7 +20,8 @@ export function preparationNotice<T>(send: () => Promise<T>): Promise<T> {
 }
 
 export function measuringResult() {
-  return !!current.getStore() && !preparing.getStore();
+  const sample = current.getStore();
+  return !!sample && !sample.failed && !preparing.getStore();
 }
 
 // Only the final submission owns the sample. An earlier chunk's late ACK must
@@ -40,7 +41,7 @@ export function recordResultAck(accepted: Promise<boolean>): void {
 // successful text/media submission, including time before router dispatch.
 export function markFirstResponse(): void {
   const sample = current.getStore();
-  if (!sample) return;
+  if (!sample || sample.failed) return;
   const key = preparing.getStore() ? "notice" : "first";
   sample[key] ??= performance.now() - sample.received;
 }

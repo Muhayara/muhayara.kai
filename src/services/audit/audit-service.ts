@@ -51,6 +51,12 @@ export interface AuditServiceOptions {
 const SENSITIVE_KEY_PATTERN = /(key|secret|token|cookie|password|authorization)/i;
 const FORMULA_PREFIXES = new Set(["=", "+", "-", "@", "\t", "\r"]);
 
+// Cover legacy Anti-Link records and invite URLs embedded in free-text fields.
+function redactInvites(value: string): string {
+  return value.replace(/(?:https?:\/\/)?(?:chat\.whatsapp\.com\/|(?:www\.)?whatsapp\.com\/channel\/)[a-z0-9_-]+(?:[?#][^\s"\\]*)?/gi,
+    "[tautan WA disamarkan]");
+}
+
 export function sanitizeUrlDomain(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
@@ -71,11 +77,12 @@ export function sanitizeAuditDetail(
       continue;
     }
     if (typeof val === "string") {
-      clean[key] = val.length > 280 ? `${val.slice(0, 277)}...` : val;
+      const safe = redactInvites(val);
+      clean[key] = safe.length > 280 ? `${safe.slice(0, 277)}...` : safe;
     } else if (typeof val === "number" || typeof val === "boolean" || val === null) {
       clean[key] = val;
     } else if (Array.isArray(val)) {
-      clean[key] = val.slice(0, 10).map((item) => (typeof item === "string" ? item.slice(0, 120) : item));
+      clean[key] = val.slice(0, 10).map((item) => (typeof item === "string" ? redactInvites(item).slice(0, 120) : item));
     }
   }
   return clean;
@@ -276,12 +283,12 @@ export class AuditService {
       const id = this.store.insertAuditLog({
         tsMs,
         actorId: params.actorId,
-        actorName: (params.actorName ?? "").trim().slice(0, 80),
+        actorName: redactInvites(params.actorName ?? "").trim().slice(0, 80),
         action: params.action,
-        target: (params.target ?? "").trim().slice(0, 140),
+        target: redactInvites(params.target ?? "").trim().slice(0, 140),
         status: params.status,
         severity,
-        detailJson: JSON.stringify(cleanDetail),
+        detailJson: redactInvites(JSON.stringify(cleanDetail)),
       });
 
       return id;
@@ -378,13 +385,20 @@ export class AuditService {
     readonly rows: AuditLogRow[];
     readonly total: number;
   } {
-    return this.store.queryAuditLogs(filter);
+    const { rows, total } = this.store.queryAuditLogs(filter);
+    return {
+      total,
+      rows: rows.map(row => ({
+        ...row, actorName: redactInvites(row.actorName), target: redactInvites(row.target),
+        detailJson: redactInvites(row.detailJson),
+      })),
+    };
   }
 
   public formatExecutiveReport24h(nowMs: number = Date.now()): string {
     const sinceMs = nowMs - 24 * 60 * 60 * 1000;
     const summary = this.store.getAuditSummary24h(sinceMs);
-    const recentProblems = this.store.queryAuditLogs({
+    const recentProblems = this.query({
       severities: ["error", "alert"],
       sinceMs,
       limit: 5,
@@ -461,7 +475,7 @@ export class AuditService {
   }): { readonly rowCount: number; readonly totalMatched: number } {
     fs.mkdirSync(path.dirname(params.destPath), { recursive: true });
     const limit = Math.min(Math.max(params.maxRows ?? 500, 1), 5_000);
-    const { rows, total } = this.store.queryAuditLogs({
+    const { rows, total } = this.query({
       ...params.filter,
       limit,
       offset: 0,

@@ -1,3 +1,4 @@
+import { sendConfirmed } from "../../core/delivery.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
@@ -95,12 +96,11 @@ export function createStickerCommand(
         });
 
         try {
-          const submitted = await ctx.sendMedia({
+          await sendConfirmed(ctx, {
             kind: "sticker",
             filePath: generated.filePath,
             isAnimated: generated.isAnimated,
           });
-          if (!submitted) { markCommandFailure(); return; }
           await ctx.react("✅").catch(() => {});
         } finally {
           generated.cleanup();

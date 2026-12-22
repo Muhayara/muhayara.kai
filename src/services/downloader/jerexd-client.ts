@@ -16,6 +16,7 @@ export interface JereXdIgItem {
 }
 
 export interface JereXdTikTokItem {
+  readonly sourceIndex?: number;
   readonly url: string;
   readonly kind: "video" | "image" | "audio";
   readonly ext: ".mp4" | ".jpg" | ".mp3";
@@ -587,6 +588,7 @@ export class JereXdKeyPool {
     signal?: AbortSignal,
   ): Promise<{
     readonly items: JereXdTikTokItem[];
+    readonly requestedCount?: number;
     readonly truncatedCount: number;
     readonly meta: JereXdResponseMeta | null;
   }> {
@@ -938,6 +940,7 @@ export function parseJereXdTikTokPayload(
   maxImages: number = 15,
 ): {
   readonly items: JereXdTikTokItem[];
+  readonly requestedCount?: number;
   readonly truncatedCount: number;
 } {
   const root = asRecord(payload);
@@ -971,11 +974,12 @@ export function parseJereXdTikTokPayload(
   }
 
   if (Array.isArray(root.images) && root.images.length > 0) {
-    const validImages = root.images.filter(isHttpUrl).map((u) => u.trim());
-    const sliced = validImages.slice(0, maxImages);
+    const selected = root.images.slice(0, maxImages);
     return {
-      items: sliced.map((url) => ({ url, kind: "image" as const, ext: ".jpg" as const })),
-      truncatedCount: Math.max(0, validImages.length - sliced.length),
+      items: selected.flatMap((url, i) => isHttpUrl(url)
+        ? [{ url: url.trim(), kind: "image" as const, ext: ".jpg" as const, sourceIndex: i + 1 }] : []),
+      requestedCount: selected.length,
+      truncatedCount: root.images.length - selected.length,
     };
   }
 

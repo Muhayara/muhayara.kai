@@ -25,7 +25,13 @@ export const PLATFORM_LABELS: Record<DownloadPlatform, string> = {
   soundcloud: "SoundCloud",
 };
 
+export interface AlbumPlan {
+  readonly requested: number; // Items selected after applying the platform cap.
+  readonly skipped: number;
+}
+
 export interface DownloadedMediaFile {
+  readonly sourceIndex?: number; // One-based position before transfer and normalization.
   readonly filePath: string;
   readonly kind: "image" | "video" | "audio";
   readonly sizeBytes?: number;
@@ -36,6 +42,7 @@ export interface DownloadedMediaFile {
 }
 
 export interface DownloadOutcome {
+  readonly album?: AlbumPlan;
   readonly files: readonly DownloadedMediaFile[];
   readonly errors: readonly string[];
   readonly queueFull?: boolean;

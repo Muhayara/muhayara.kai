@@ -104,6 +104,7 @@ function createFakeGroupContext(params: {
     },
     deleteMessage: async (key) => {
       deletedKeys.push(key);
+      return "accepted";
     },
   };
 
@@ -246,6 +247,31 @@ describe("Slice 3 — Whitelisted Group Moderation, Passive Hooks & Utilities", 
     } finally {
       store.close();
     }
+  });
+
+  it.each(["rejected", "unconfirmed"] as const)("records %s deletes for Anti-Link and .del without invite codes", async result => {
+    const store = new BotDatabase(":memory:");
+    const audit = new AuditService({ store });
+    try {
+      store.addWhitelistedGroup({ jid: GROUP_JID, name: "Test", addedBy: "owner" });
+      store.updateGroupSettings(GROUP_JID, { antilink: true });
+      const fixture = createFakeGroupContext({
+        text: "chat.whatsapp.com/FixtureInvite123", isSenderAdmin: false, isBotAdmin: true,
+        quoted: { stanzaId: "spam", senderId: "1002@lid", text: "spam", rawMessage: {} },
+      });
+      const ctx = { ...fixture.ctx, group: { ...fixture.ctx.group!, deleteMessage: async () => result } };
+      await runPassiveGroupHooks({ ctx, store, audit });
+      await createDelCommand(audit).run(ctx, [], "");
+      expect(fixture.reactions).not.toContain("✅");
+      const { rows } = store.queryAuditLogs({});
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row.status).toBe("failed");
+        expect(JSON.parse(row.detailJson).result).toBe(result);
+      }
+      expect(JSON.stringify(rows)).not.toContain("FixtureInvite123");
+      expect(rows.some(row => JSON.parse(row.detailJson).linkType === "group")).toBe(true);
+    } finally { store.close(); }
   });
 
   it("enforces groupOnly, permission='admin', and group mute in CommandRouter", async () => {

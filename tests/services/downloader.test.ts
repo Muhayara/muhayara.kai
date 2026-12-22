@@ -1,3 +1,4 @@
+import { DeliveryError } from "../../src/core/delivery.js";
 import { EventEmitter } from "node:events";
 import { createPlayCommand } from "../../src/commands/downloader/play.js";
 import { createSpotifyCommand } from "../../src/commands/downloader/spotify.js";
@@ -577,6 +578,32 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(["complete", "transfer", "ack", "rejected", "cap", "all lost"])("counts only complete albums and reports original indices (%s)", async mode => {
+    const positions = mode === "transfer" ? [1, 3] : mode === "all lost" ? [] : [1, 2, 3];
+    const cleanup = vi.fn(async () => {});
+    const files = positions.map(sourceIndex => ({ sourceIndex, kind: "image" as const, filePath: sourceIndex + ".jpg" }));
+    vi.spyOn(delivery, "download").mockResolvedValue({
+      files, errors: [], album: { requested: 3, skipped: mode === "cap" ? 2 : 0 }, cleanup,
+    });
+    const send = vi.fn<BotContext["sendMedia"]>().mockResolvedValue("ok");
+    if (mode === "ack") send.mockResolvedValueOnce("ok").mockResolvedValueOnce(undefined);
+    if (mode === "rejected") send.mockResolvedValueOnce("ok").mockRejectedValueOnce(new DeliveryError("rejected"));
+    const replies: string[] = [];
+    const ctx = makeCtx(replies, [], send);
+    await createDlCommand(delivery).run(ctx, [], "https://www.tiktok.com/@test/photo/1");
+    expect(db.getUserDownloadStats(ctx.senderId)[0]?.count ?? 0).toBe(mode === "complete" ? 1 : 0);
+    expect(cleanup).toHaveBeenCalledOnce();
+    const report = replies.join(" ");
+    if (mode === "transfer") expect(report).toMatch(/2 dari 3[\s\S]*nomor 2/);
+    if (mode === "cap") expect(report).toMatch(/3 dari 5[\s\S]*batas slideshow/);
+    if (mode === "all lost") expect(report).toContain("nomor 1, 2, 3");
+    if (mode === "ack" || mode === "rejected") {
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(report).toContain(mode === "ack" ? "Belum dikonfirmasi" : "Ditolak");
+      expect(report).toContain("Belum dikirim • nomor 3");
+    }
+  });
+
   it("does not count partial albums, thrown uploads or missing ACKs, and counts document fallback once", async () => {
     const file = { kind: "video" as const, filePath: "video.mp4", sizeBytes: 75 * 1024 * 1024 };
     const cleanup = vi.fn(async () => {});
@@ -591,7 +618,7 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
     send.mockRejectedValue(new Error("upload failed"));
     await expect(cmd.run(ctx, [], ctx.text)).rejects.toThrow("upload failed");
     expect(db.getUserDownloadStats(ctx.senderId)).toEqual([]);
-    send.mockRejectedValueOnce(new Error("inline rejected")).mockResolvedValueOnce("doc");
+    send.mockRejectedValueOnce(new DeliveryError("rejected")).mockResolvedValueOnce("doc");
     await cmd.run(ctx, [], ctx.text);
     expect(send.mock.calls.at(-1)?.[0].kind).toBe("document");
     expect(db.getUserDownloadStats(ctx.senderId)[0]?.count).toBe(1);

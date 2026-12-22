@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { JereXdKeyPool } from "../../src/services/downloader/jerexd-client.js";
+import { JereXdKeyPool, parseJereXdTikTokPayload } from "../../src/services/downloader/jerexd-client.js";
 import * as normalizer from "../../src/services/downloader/media-normalizer.js";
 import { downloadInstagramMedia } from "../../src/services/downloader/providers/ig.js";
 import { downloadExtendedPlatformMedia } from "../../src/services/downloader/providers/jerexd-platforms.js";
@@ -136,6 +136,39 @@ it("uses YouTube cookies only after public yt-dlp and JereXD fail", async () => 
   }
 });
 
+it.each(["tikwm", "jerexd", "ig", "cap", "empty-tikwm", "empty-jerexd"])("retains original album positions after transfer failures or limits (%s)", async provider => {
+  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-album-"));
+  try {
+    const pool = new JereXdKeyPool(["test-key"]);
+    const items = Array.from({ length: provider === "cap" ? 17 : 3 }, (_, i) => ({
+      url: "https://media.example/" + (i + 1) + ".jpg", kind: "image" as const, ext: ".jpg" as const,
+    }));
+    const images = items.map(item => item.url);
+    if (provider.startsWith("empty-")) images[1] = "";
+    const fromJere = provider.endsWith("jerexd");
+    vi.spyOn(pool, "fetchTikTokMedia").mockResolvedValue({ ...parseJereXdTikTokPayload({ images }), meta: null });
+    vi.spyOn(pool, "fetchInstagramMedia").mockResolvedValue({
+      items: [...items.slice(0, 2), { url: "https://media.example/3.mp4", kind: "video", ext: ".mp4" }],
+      audioUrl: null, meta: null,
+    });
+    vi.spyOn(urlGuard, "assertSafePublicUrl").mockResolvedValue(new URL("https://www.tikwm.com/api/"));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(fromJere ? { code: -1 }
+      : { code: 0, data: { images } })));
+    vi.spyOn(urlGuard, "streamHttpDownload").mockImplementation(async ({ url, destPath }) => {
+      if (provider !== "cap" && url.endsWith("/2.jpg")) throw new Error("timeout");
+      fs.writeFileSync(destPath, "fixture");
+      return true;
+    });
+    const params = { jobDir, maxBytes: 1024 * 1024, jerexdPool: pool, cookiesDir: jobDir, logger: createLogger("silent") };
+    const result = provider === "ig"
+      ? await downloadInstagramMedia({ ...params, rapidApiKey: "", url: "https://www.instagram.com/p/Test123/" })
+      : await downloadTikTokMedia({ ...params, url: "https://www.tiktok.com/@test/photo/1" });
+    expect(result.album).toEqual(provider === "cap" ? { requested: 15, skipped: 2 } : { requested: 3, skipped: 0 });
+    expect(result.files.map(f => f.sourceIndex)).toEqual(provider === "cap" ? Array.from({ length: 15 }, (_, i) => i + 1) : [1, 3]);
+    expect(pool.fetchTikTokMedia).toHaveBeenCalledTimes(fromJere ? 1 : 0);
+  } finally { fs.rmSync(jobDir, { recursive: true, force: true }); }
+});
+
 it.each([true, false])("checks a compatible TikTok alternative before replacing the original (audio retained: %s)", async (hasAudio) => {
   const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-tiktok-format-"));
   try {
@@ -169,6 +202,7 @@ it.each([true, false])("checks a compatible TikTok alternative before replacing 
     const [args, timeout] = lookup.mock.calls[0]!;
     expect(args).not.toContain("--cookies");
     expect(timeout).toBe(15_000);
+    expect(result.album).toBeUndefined();
     expect(result.files[0]?.filePath.includes("yt-compatible")).toBe(hasAudio);
   } finally {
     fs.rmSync(jobDir, { recursive: true, force: true });
@@ -210,7 +244,8 @@ it.each(["compatible", "missing audio", "wrong duration", "timeout"])(
       const compatible = outcome === "compatible";
       expect(events).toEqual(compatible ? ["H.264"] : ["H.264", "TikWM CDN"]);
       expect(ytDownload).toHaveBeenCalledOnce();
-      expect(result.files[0]?.filePath.includes("yt-compatible")).toBe(compatible);
+      expect(result.album).toBeUndefined();
+    expect(result.files[0]?.filePath.includes("yt-compatible")).toBe(compatible);
     } finally {
       fs.rmSync(jobDir, { recursive: true, force: true });
     }
@@ -254,6 +289,32 @@ it("tries the standard TikWM video when downloading the HD version times out", a
   } finally {
     fs.rmSync(jobDir, { recursive: true, force: true });
   }
+});
+
+it.each(["ig", "tiktok", "cap"])("preserves incomplete yt-dlp outcomes for %s", async platform => {
+  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "wa-partial-"));
+  try {
+    vi.spyOn(urlGuard, "assertSafePublicUrl").mockImplementation(async url => new URL(url));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 502 })));
+    vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
+    vi.spyOn(ytDlp, "runYtDlp").mockImplementation(async args => {
+      const dir = path.dirname(args[args.indexOf("-o") + 1]!);
+      for (let n = 1; n <= (platform === "cap" ? 17 : 2); n++) {
+        fs.writeFileSync(path.join(dir, "tt_ytdlp_" + n + ".jpg"), "fixture");
+      }
+      return { code: platform === "cap" ? 0 : 1, stdout: "", stderr: "internal info", timedOut: false };
+    });
+    const params = { jobDir, maxBytes: 1024 * 1024, cookiesDir: jobDir, logger: createLogger("silent") };
+    const result = platform === "ig"
+      ? await downloadInstagramMedia({ ...params, rapidApiKey: "", url: "https://www.instagram.com/p/Test123/" })
+      : await downloadTikTokMedia({ ...params, url: "https://www.tiktok.com/@test/photo/1" });
+    if (platform === "cap") expect(result.album).toEqual({ requested: 15, skipped: 2 });
+    else {
+      expect(result.files).toHaveLength(2);
+      expect(result.errors.join(" ")).toContain("belum menyelesaikan");
+      expect(result.errors.join(" ")).not.toContain("internal info");
+    }
+  } finally { fs.rmSync(jobDir, { recursive: true, force: true }); }
 });
 
 it.each(["tiktok", "reddit"])("tries configured %s cookies after public downloads fail", async (platform) => {

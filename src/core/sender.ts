@@ -1,3 +1,4 @@
+import { DeliveryError, type DeliveryStatus } from "./delivery.js";
 import { replyGuard } from "../services/command-jobs.js";
 import { MediaCapacity } from "../services/media-capacity.js";
 import { InFlight, withinDeadline } from "../services/in-flight.js";
@@ -264,6 +265,7 @@ export class Sender implements MessageResponder {
       return { sent, accepted: requireAck ? accepted : undefined };
     } catch (err) {
       ack?.fail();
+      if (requireAck) throw new DeliveryError("unconfirmed");
       throw err;
     }
   }
@@ -582,22 +584,27 @@ export class Sender implements MessageResponder {
     return lastSentId;
   }
 
-  public async deleteMessage(chatId: string, key: RawMessageKey): Promise<void> {
-    await this.textQueue.add(queuedTask(async () => {
+  public deleteMessage(chatId: string, key: RawMessageKey): Promise<DeliveryStatus> {
+    return this.deliveries.track(this.deleteAndConfirm(chatId, key));
+  }
+
+  private async deleteAndConfirm(chatId: string, key: RawMessageKey): Promise<DeliveryStatus> {
+    const submitted = await this.textQueue.add(queuedTask(async () => {
       const sock = this.getSocket();
-      if (!sock || !key.id) return;
-      const sent = await submit(sock, 15_000, () => sock.sendMessage(chatId, {
+      if (!sock?.ws?.isOpen || !key.id || accessRevoked()) return;
+      const id = generateMessageIDV2(sock.user?.id);
+      this.intake.markBotSent(id);
+      return this.submitResult(sock, id, 15_000, () => sock.sendMessage(chatId, {
         delete: {
           id: key.id,
           remoteJid: key.remoteJid ?? chatId,
           fromMe: Boolean(key.fromMe),
           ...(key.participant ? { participant: key.participant } : {}),
         },
-      }));
-      if (sent?.key?.id) {
-        this.intake.markBotSent(sent.key.id);
-      }
-    }, "send"), { chatId, priority: TEXT_MESSAGE_PRIORITY });
+      }, { messageId: id }), true);
+    }, "send"), { chatId, priority: TEXT_MESSAGE_PRIORITY }).catch(() => undefined);
+    // Wait outside the text queue, just like reminders.
+    return submitted?.accepted ?? "unconfirmed";
   }
 
   public sendMedia(
@@ -621,7 +628,7 @@ export class Sender implements MessageResponder {
       startUpload();
       if (accessRevoked()) return undefined;
       const sock = this.getSocket();
-      if (!sock || (options?.requireAck && !sock.ws.isOpen)) {
+      if (!sock || (options?.requireAck && !sock.ws?.isOpen)) {
         markCommandFailure();
         this.logger.warn({ kind: media.kind }, "Tidak dapat mengirim media: socket belum aktif.");
         return undefined;
@@ -641,8 +648,14 @@ export class Sender implements MessageResponder {
       return { id, accepted };
     }, "send"), { chatId });
 
+    return this.confirmMedia(submitted);
+  }
+
+  private async confirmMedia(submitted: { id: string; accepted?: Promise<MessageAck> } | void) {
     if (submitted) markFirstResponse();
-    if (!submitted || (submitted.accepted && await submitted.accepted !== "accepted")) {
+    const result = await submitted?.accepted;
+    if (!submitted || (result && result !== "accepted")) {
+      if (result === "rejected") throw new DeliveryError("rejected");
       markCommandFailure();
       return undefined;
     }
@@ -664,10 +677,10 @@ export class Sender implements MessageResponder {
     payload: SoundStickerOutboundPayload,
     quotedRaw?: RawInboundMessage,
   ): Promise<string | undefined> {
-    const sentId = await this.mediaQueue.add(queuedTask(async () => {
+    const submitted = await this.mediaQueue.add(queuedTask(async () => {
       startUpload();
       const sock = this.getSocket();
-      if (!sock) {
+      if (!sock?.ws?.isOpen) {
         markCommandFailure();
         this.logger.warn("Tidak dapat mengirim Sound Sticker: socket belum aktif.");
         return undefined;
@@ -689,29 +702,28 @@ export class Sender implements MessageResponder {
         const msgId = generateMessageIDV2(sock.user?.id);
         this.intake.markBotSent(msgId);
 
-        const ack = measuringResult() && typeof sock.ws?.on === "function" ? watchMessageAck(sock, msgId) : undefined;
-        if (ack) {
-          signal.addEventListener("abort", ack.fail, { once: true });
-          recordResultAck(this.countAck(ack.wait(true)).then(result => result === "accepted"));
-        }
+        const ack = watchMessageAck(sock, msgId);
+        signal.addEventListener("abort", ack.fail, { once: true });
         try {
           await sock.relayMessage(chatId, messageProto, { messageId: msgId });
-        } catch (error) {
-          ack?.fail();
-          throw error;
+        } catch {
+          ack.fail();
+          throw new DeliveryError("unconfirmed");
         } finally {
-          if (ack) signal.removeEventListener("abort", ack.fail);
+          signal.removeEventListener("abort", ack.fail);
         }
-
-        if (accessRevoked() || signal.aborted || sock !== this.getSocket()) return undefined;
+        if (accessRevoked() || signal.aborted || sock !== this.getSocket()) {
+          ack.fail();
+          return undefined;
+        }
         this.sentProtoCache.set(this.sentKey(chatId, msgId), messageProto);
-        return msgId;
+        const accepted = this.countAck(ack.wait());
+        recordResultAck(accepted.then(result => result === "accepted"));
+        return { id: msgId, accepted };
       });
     }, "send"), { chatId });
 
-    if (sentId) markFirstResponse();
-    else markCommandFailure();
-    return typeof sentId === "string" ? sentId : undefined;
+    return this.confirmMedia(submitted);
   }
 
   public async getProfilePictureUrl(jid: string): Promise<string | null> {

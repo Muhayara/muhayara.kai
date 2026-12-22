@@ -410,9 +410,9 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
       params.responder.sendMedia
         ? params.responder.sendMedia(chatId, media, params.msg, options)
         : Promise.resolve(undefined),
-    sendMediaTo: (targetChatId, media) =>
+    sendMediaTo: (targetChatId, media, options) =>
       params.responder.sendMedia
-        ? params.responder.sendMedia(targetChatId, media)
+        ? params.responder.sendMedia(targetChatId, media, undefined, options)
         : Promise.resolve(undefined),
     downloadMedia: (target, maxBytes) => {
       if (!params.responder.downloadMedia) {

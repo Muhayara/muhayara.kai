@@ -4,6 +4,13 @@
 
 ---
 
+## Implementasi prioritas 35–37 · Bot 2
+
+- **35 · Privasi audit.** `.logs`, `.logexport` dan alias hanya menampilkan laporan di DM Owner. Grup mendapat petunjuk DM tanpa isi laporan atau pembuatan CSV. Anti-Link mencatat jenis tautan dan status penghapusan. Laporan, ringkasan dan CSV menyamarkan undangan lama. Data historis SQLite tetap utuh.
+- **36 · Konfirmasi kiriman.** Media, termasuk stiker suara, serta penghapusan pesan membedakan ACK server WhatsApp positif, penolakan dan hasil yang belum pasti. Bot menunggu konfirmasi di luar antrean kirim. Pesan error tidak menjadi sampel hasil sukses di `.health perf`. Pengiriman ulang sebagai dokumen untuk video/audio besar hanya dilakukan setelah penolakan eksplisit. ACK server tidak mengukur kapan HP menampilkan hasil.
+- **37 · Album parsial.** TikWM, JereXD TikTok dan Instagram menjaga jumlah serta posisi item sejak daftar media diterima hingga normalisasi dan pengiriman. Laporan membedakan gagal transfer/proses, ditolak, belum terkonfirmasi, belum dikirim serta terpotong batas slideshow. Alternatif video dihitung satu. Jika yt-dlp menghasilkan file tetapi proses gagal, hasil tidak dihitung lengkap. Jumlah asli terbatas pada daftar yang diberikan provider.
+- **Simulasi lokal.** Profil dan sesi Bot 2 diperiksa. Tiga grup whitelist sintetis, Owner PN dan LID serta anggota biasa memakai router, renderer `.ttp`, Sender, SQLite di memori dan berkas sementara. Soket WhatsApp serta hasil provider disimulasikan. Dari tiga percobaan per command, hanya satu `.ttp`, satu `.del` dan satu album `.dl` dihitung sukses. `.ping` dijawab dalam 461 ms saat tiga ACK stiker masih tertunda. Puncak cgroup 167,2 MiB dari 768 MiB dengan dua CPU, swap nol, tanpa OOM. Setelah selesai tidak ada ACK, pekerjaan media, byte atau file sementara yang tertinggal. Tanpa akses VPS, pesan WA sungguhan atau panggilan API berbayar.
+
 ## Audit 3359fe9 · Rencana prioritas 35–43
 
 Semua butir berikut masih usulan. Audit meliputi jalur pesan, izin grup, SQLite, AI, antrean, media, downloader, Gold, pengingat, backup, diagnostik dan deployment. Tidak ada perubahan kode, konfigurasi atau data bot. Typecheck, build, 344 tes Vitest di 39 berkas, 12 tes offline Gold dan pemindaian rahasia 237 berkas lulus. Uji tambahan memakai data sintetis, SQLite di memori atau direktori sementara, soket dan provider tiruan. Tidak ada pesan WA, permintaan API berbayar atau pemulihan ke database produksi.

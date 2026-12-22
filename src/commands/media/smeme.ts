@@ -1,3 +1,5 @@
+import { sendConfirmed } from "../../core/delivery.js";
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
@@ -80,7 +82,7 @@ export function createSmemeCommand(
         });
 
         try {
-          await ctx.sendMedia({
+          await sendConfirmed(ctx, {
             kind: "sticker",
             filePath: generated.filePath,
             isAnimated: false,
@@ -91,6 +93,7 @@ export function createSmemeCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
+        markCommandFailure();
         void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Sticker Meme:* ${msg}`);

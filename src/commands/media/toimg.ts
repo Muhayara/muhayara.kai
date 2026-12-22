@@ -1,3 +1,4 @@
+import { sendConfirmed } from "../../core/delivery.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import type {
@@ -130,20 +131,20 @@ export function createToImgCommand(
 
         try {
           if (converted.kind === "png") {
-            await ctx.sendMedia({
+            await sendConfirmed(ctx, {
               kind: "image",
               filePath: converted.filePath,
               mimetype: "image/png",
             });
           } else if (converted.kind === "gif") {
-            await ctx.sendMedia({
+            await sendConfirmed(ctx, {
               kind: "video",
               filePath: converted.filePath,
               mimetype: "video/mp4",
               gifPlayback: true,
             });
           } else if (converted.kind === "webm") {
-            await ctx.sendMedia({
+            await sendConfirmed(ctx, {
               kind: "document",
               filePath: converted.filePath,
               fileName: "sound-sticker.webm",
@@ -151,7 +152,7 @@ export function createToImgCommand(
               caption: `🔊 Audio dan transparansi dipertahankan. Reply dokumen ini dengan \`${defaultPrefix}sac\` untuk membuat stiker suara.`,
             });
           } else if (converted.kind === "video") {
-            await ctx.sendMedia({
+            await sendConfirmed(ctx, {
               kind: "video",
               filePath: converted.filePath,
               mimetype: "video/mp4",
@@ -160,7 +161,7 @@ export function createToImgCommand(
                 : undefined,
             });
           } else if (converted.kind === "mp3") {
-            await ctx.sendMedia({
+            await sendConfirmed(ctx, {
               kind: "audio",
               filePath: converted.filePath,
               mimetype: "audio/mpeg",

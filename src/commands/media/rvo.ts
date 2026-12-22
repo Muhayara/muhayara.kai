@@ -1,3 +1,5 @@
+import { sendConfirmed } from "../../core/delivery.js";
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import fs from "node:fs";
 import type { WaBrowserProfile } from "../../config/env.js";
 import type { Command } from "../../core/types.js";
@@ -79,8 +81,14 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
       const sub = (args[0] ?? "").trim().toLowerCase();
       const sendToPrivateDm = sub === "dm" || sub === "p" || sub === "private" || sub === "pribadi";
       const targetDmJid = ctx.isOwner
-        ? (options.primaryOwnerJid ?? ctx.senderPn ?? ctx.chatId)
+        ? (options.primaryOwnerJid ?? ctx.senderPn ?? ctx.senderId)
         : (ctx.senderPn ?? ctx.senderId);
+
+      if (sendToPrivateDm && ctx.isGroup && (!targetDmJid || targetDmJid.endsWith("@g.us"))) {
+        markCommandFailure();
+        await ctx.reply("Tujuan DM tidak tersedia. Media tidak dikirim.");
+        return;
+      }
 
       const startedAt = Date.now();
       void ctx.react("⏳").catch(() => {});
@@ -104,11 +112,7 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
               mimetype: targetVo.mimetype,
               caption,
             };
-            if (sendToPrivateDm && ctx.sendMediaTo && targetDmJid !== ctx.chatId) {
-              await ctx.sendMediaTo(targetDmJid, payload);
-            } else {
-              await ctx.sendMedia(payload);
-            }
+            await sendConfirmed(ctx, payload, sendToPrivateDm ? targetDmJid : undefined);
           } else if (targetVo.kind === "video") {
             const payload = {
               kind: "video" as const,
@@ -116,11 +120,7 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
               mimetype: targetVo.mimetype,
               caption,
             };
-            if (sendToPrivateDm && ctx.sendMediaTo && targetDmJid !== ctx.chatId) {
-              await ctx.sendMediaTo(targetDmJid, payload);
-            } else {
-              await ctx.sendMedia(payload);
-            }
+            await sendConfirmed(ctx, payload, sendToPrivateDm ? targetDmJid : undefined);
           } else {
             const payload = {
               kind: "audio" as const,
@@ -129,11 +129,7 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
               ptt: false,
               fileName: "viewonce_audio.ogg",
             };
-            if (sendToPrivateDm && ctx.sendMediaTo && targetDmJid !== ctx.chatId) {
-              await ctx.sendMediaTo(targetDmJid, payload);
-            } else {
-              await ctx.sendMedia(payload);
-            }
+            await sendConfirmed(ctx, payload, sendToPrivateDm ? targetDmJid : undefined);
           }
         };
 
@@ -156,6 +152,7 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
           },
         });
       } catch (err) {
+        markCommandFailure();
         void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         options.audit?.record({
