@@ -1,3 +1,4 @@
+import { preparationNotice } from "../../services/health/command-perf.js";
 import { z } from "zod";
 import { DEFAULT_MAX_INBOUND_MEDIA_BYTES, type Command } from "../../core/types.js";
 import { LocalMediaError } from "../../services/media/local-media.js";
@@ -25,7 +26,7 @@ export function createTranscribeCommand(service: LocalMedia, speech: Speech | un
       if (!speech) { await ctx.reply(speechSetup); return; }
       await runLocalJob(ctx, service, "speech", async output => {
         speech.checkAvailability?.();
-        const notice = ctx.reply("Menyiapkan audio untuk transkripsi lewat Groq Whisper…").catch(() => undefined);
+        const notice = preparationNotice(() => ctx.reply("Menyiapkan audio untuk transkripsi lewat Groq Whisper…")).catch(() => undefined);
         return withInput(ctx, media, async file => {
           if (!await notice) throw new LocalMediaError("Pemberitahuan gagal dikirim. Audio tidak diunggah.");
           return transcript(await speech(file, output("ogg"), lang.data), output);

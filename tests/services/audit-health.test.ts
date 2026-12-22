@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { backupReport } from "../../src/services/health/backup-status.js";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -180,6 +182,25 @@ describe("Operational HealthService & Temp Sweeper", () => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
+  it("does not expose paths or attacker-controlled backup fields", async () => {
+    const env = { dbPath: path.join(tmpRoot, "dummy.db"), backupDir: tmpRoot };
+    const file = env.dbPath + ".backup-status.json";
+    expect(await backupReport(env)).toContain("Belum ada catatan");
+    const snapshot = { name: "bot-20260101-120000.db.gz", drive: "skipped", size: 1, verifiedAt: 1 };
+    const saved = { updatedAt: 2, failed: false, snapshot };
+    fs.writeFileSync(file, JSON.stringify(saved));
+    expect(await backupReport(env)).toContain("unggahan dilewati");
+    for (const value of ["secret", "x".repeat(4097), JSON.stringify({ ...saved, updatedAt: Date.now() + 1e6 }),
+      JSON.stringify({ ...saved, snapshot: { ...snapshot, name: "../secret" } }),
+      JSON.stringify({ ...saved, snapshot: { ...snapshot, drive: "secret" } })]) {
+      fs.writeFileSync(file, value);
+      const result = await backupReport(env);
+      expect(result).toContain("tidak dapat divalidasi");
+      expect(result).not.toContain(tmpRoot);
+      expect(result).not.toContain("secret");
+    }
+  });
+
   it("inspects cookie expiry, checks SQLite integrity, and cleans only stale temp files", async () => {
     const cookiesDir = path.join(tmpRoot, "cookies");
     const tmpDir = path.join(tmpRoot, "tmp");
@@ -216,6 +237,7 @@ describe("Operational HealthService & Temp Sweeper", () => {
     const env = parseEnv({
       OWNER_NUMBERS: "6281234567890",
       AUTH_DIR: authDir,
+      AUTH_DB_PATH: path.join(tmpRoot, "auth.db"),
       COOKIES_DIR: cookiesDir,
       GEMINI_API_KEY: "synthetic-health-secret",
     });
@@ -224,6 +246,7 @@ describe("Operational HealthService & Temp Sweeper", () => {
       env,
       store: db,
       tmpRoot: tmpDir,
+      getDeliveryStats: () => ({ pendingAcks: 3, waitingBytes: 2048, bytes: 4096, outstanding: 2, waiting: 1 }),
       getConnectionStatus: () => ({
         connected: true,
         botUserJid: "12025550120@s.whatsapp.net",
@@ -263,6 +286,22 @@ describe("Operational HealthService & Temp Sweeper", () => {
     await cmd.run(ctx, [], "");
     expect(replies[0]).toContain("HEALTH CHECK OPERASIONAL BOT");
     expect(replies[0]).not.toMatch(/sisa disk|kapasitas disk/i);
+
+    expect(replies[0]).toContain("creds.json");
+    expect(replies[0]).toContain("ACK WhatsApp tertunda • 3");
+    expect(replies[0]).toContain("Menunggu unggah • 2.0 KB");
+    expect(replies[0]).not.toContain("12025550120");
+    Object.assign(env, { authStorage: "sqlite" });
+    const auth = new DatabaseSync(env.authDbPath);
+    try {
+      auth.exec("CREATE TABLE creds(key TEXT PRIMARY KEY, value TEXT)");
+      await cmd.run(ctx, [], "");
+      expect(replies.at(-1)).toContain("SQLite • baris kredensial • ❌");
+      auth.exec("INSERT INTO creds VALUES ('__creds__', 'secret')");
+      await cmd.run(ctx, [], "");
+      expect(replies.at(-1)).toContain("SQLite • baris kredensial • ✅");
+      expect(replies.at(-1)).not.toMatch(/creds.json|secret|auth.db/);
+    } finally { auth.close(); }
 
     const swept = cleanStaleTempFiles(tmpDir, 30 * 60_000, nowMs);
     expect(swept.deletedFiles).toBe(1);

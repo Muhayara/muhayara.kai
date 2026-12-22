@@ -2,7 +2,7 @@ import { replyGuard } from "../services/command-jobs.js";
 import { MediaCapacity } from "../services/media-capacity.js";
 import { InFlight, withinDeadline } from "../services/in-flight.js";
 import { queueNotice } from "../services/media-job-queue.js";
-import { markCommandFailure, markFirstResponse, queuedTask } from "../services/health/command-perf.js";
+import { markCommandFailure, markFirstResponse, measuringResult, recordResultAck, queuedTask } from "../services/health/command-perf.js";
 import type { ReminderDelivery, ReminderResult } from "../services/scheduler/scheduler-service.js";
 import { tempPath } from "../services/active-temp.js";
 import crypto from "node:crypto";
@@ -47,7 +47,19 @@ const MAX_TEXT_CHUNK = 3_800;
 // Subscribe before sending. Media starts its ACK timer only after upload.
 type MessageAck = Exclude<ReminderResult, "skipped">;
 
+// Share disconnect listeners across simultaneous ACKs on the same socket.
+const disconnects = new WeakMap<WASocket, { listeners: Set<() => void>; stop: () => void }>();
 function watchMessageAck(sock: WASocket, id: string) {
+  let group = disconnects.get(sock);
+  if (!group) {
+    const listeners = new Set<() => void>();
+    const stop = () => { for (const listener of listeners) listener(); };
+    group = { listeners, stop };
+    sock.ws.on("close", stop);
+    sock.ws.on("error", stop);
+    disconnects.set(sock, group);
+  }
+  const { listeners, stop } = group;
   const event = DEF_TAG_PREFIX + id;
   let timer: NodeJS.Timeout | undefined;
   let resolve!: (outcome: MessageAck) => void;
@@ -55,8 +67,11 @@ function watchMessageAck(sock: WASocket, id: string) {
   function finish(outcome: MessageAck) {
     clearTimeout(timer);
     sock.ws.off(event, receive);
-    sock.ws.off("close", fail);
-    sock.ws.off("error", fail);
+    if (listeners.delete(fail) && !listeners.size) {
+      sock.ws.off("close", stop);
+      sock.ws.off("error", stop);
+      disconnects.delete(sock);
+    }
     resolve(outcome);
   }
   function receive(node: BinaryNode) {
@@ -65,12 +80,12 @@ function watchMessageAck(sock: WASocket, id: string) {
   }
   function fail() { finish("unconfirmed"); }
   sock.ws.on(event, receive);
-  sock.ws.on("close", fail);
-  sock.ws.on("error", fail);
+  listeners.add(fail);
   return {
     fail,
-    wait() {
+    wait(passive = false) {
       timer = setTimeout(fail, 10_000);
+      if (passive) timer.unref?.();
       return result.finally(() => clearTimeout(timer));
     },
   };
@@ -215,6 +230,43 @@ function buildQuotedContextInfo(
 export class Sender implements MessageResponder {
   private readonly deliveries = new InFlight();
   private nextNoticeAt = 0;
+  private pendingAcks = 0;
+
+  public getDeliveryStats() {
+    return {
+      pendingAcks: this.pendingAcks,
+      waitingBytes: this.mediaCapacity.waitingBytes,
+      ...this.mediaCapacity.snapshot(),
+    };
+  }
+
+  private countAck<T>(ack: Promise<T>) {
+    this.pendingAcks++;
+    return ack.finally(() => { this.pendingAcks--; });
+  }
+
+  // Subscribe before submission to catch synchronous ACKs. Only commands that
+  // explicitly require confirmation keep waiting after leaving the send queue.
+  private async submitResult(
+    sock: WASocket, id: string, timeout: number,
+    send: () => Promise<WAMessage | undefined>, requireAck = false,
+  ) {
+    const observe = measuringResult() && typeof sock.ws?.on === "function";
+    const ack = requireAck || observe ? watchMessageAck(sock, id) : undefined;
+    try {
+      const sent = await submit(sock, timeout, send);
+      if (!ack || sent?.key?.id !== id) {
+        ack?.fail();
+        return { sent: requireAck ? undefined : sent };
+      }
+      const accepted = this.countAck(ack.wait(!requireAck));
+      recordResultAck(accepted.then(result => result === "accepted"));
+      return { sent, accepted: requireAck ? accepted : undefined };
+    } catch (err) {
+      ack?.fail();
+      throw err;
+    }
+  }
   private readonly textQueue = new ChatQueue({
     concurrency: 1,
     interval: 1_000,
@@ -376,7 +428,7 @@ export class Sender implements MessageResponder {
       return { accepted, startedAt, submittedAt: performance.now() };
     }, { chatId, priority: TEXT_MESSAGE_PRIORITY + 1 });
     if (!result) return false;
-    const accepted = await result.accepted;
+    const accepted = await this.countAck(result.accepted);
     const finishedAt = performance.now();
     this.logger.info({
       queueMs: Math.round(result.startedAt - queuedAt),
@@ -421,7 +473,7 @@ export class Sender implements MessageResponder {
 
         const msgId = generateMessageIDV2(sock.user?.id);
         this.intake.markBotSent(msgId);
-        const sent = await submit(sock, 15_000, () => sock.sendMessage(
+        const { sent } = await this.submitResult(sock, msgId, 15_000, () => sock.sendMessage(
           chatId,
           { text: chunk, ...(options?.linkPreview === false ? { linkPreview: null } : {}) },
           {
@@ -462,7 +514,7 @@ export class Sender implements MessageResponder {
       if (!claim()) return;
       this.intake.markBotSent(messageId);
       const ack = watchMessageAck(sock, messageId);
-      const outcome = ack.wait();
+      const outcome = this.countAck(ack.wait());
       const submit = async () => {
         const sent = await sock.sendMessage(chatId, {
           text, ...(mentions?.length ? { mentions: [...mentions] } : {}),
@@ -499,7 +551,7 @@ export class Sender implements MessageResponder {
 
         const msgId = generateMessageIDV2(sock.user?.id);
         this.intake.markBotSent(msgId);
-        const sent = await submit(sock, 15_000, () => sock.sendMessage(
+        const { sent } = await this.submitResult(sock, msgId, 15_000, () => sock.sendMessage(
           chatId,
           {
             text: chunk,
@@ -555,16 +607,18 @@ export class Sender implements MessageResponder {
     options?: { requireAck: boolean },
   ): Promise<string | undefined> {
     return this.deliveries.track(this.mediaCapacity.upload([media.filePath],
-      () => this.deliverMedia(chatId, media, quotedRaw, options)));
+      start => this.deliverMedia(start, chatId, media, quotedRaw, options)));
   }
 
   private async deliverMedia(
+    startUpload: () => void,
     chatId: string,
     media: OutboundMediaPayload,
     quotedRaw?: RawInboundMessage,
     options?: { requireAck: boolean },
   ): Promise<string | undefined> {
     const submitted = await this.mediaQueue.add(queuedTask(async () => {
+      startUpload();
       if (accessRevoked()) return undefined;
       const sock = this.getSocket();
       if (!sock || (options?.requireAck && !sock.ws.isOpen)) {
@@ -576,31 +630,22 @@ export class Sender implements MessageResponder {
       const content = toBaileysMediaContent(media);
       const msgId = generateMessageIDV2(sock.user?.id);
       this.intake.markBotSent(msgId);
-      const ack = options?.requireAck ? watchMessageAck(sock, msgId) : undefined;
-      try {
-        const sent = await submit(sock, 120_000, () => sock.sendMessage(chatId, content, {
-          messageId: msgId,
-          ...(quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
-        }));
-        if (!sent?.key?.id || (ack && sent.key.id !== msgId)) {
-          ack?.fail();
-          return undefined;
-        }
-        const id = sent.key.id;
-        this.intake.markBotSent(id);
-        if (sent?.message) this.sentProtoCache.set(this.sentKey(chatId, id), sent.message);
-        return { id, accepted: ack?.wait() };
-      } catch (err) {
-        ack?.fail();
-        throw err;
-      }
+      const { sent, accepted } = await this.submitResult(sock, msgId, 120_000, () => sock.sendMessage(chatId, content, {
+        messageId: msgId,
+        ...(quotedRaw ? { quoted: quotedRaw as unknown as WAMessage } : {}),
+      }), options?.requireAck);
+      const id = sent?.key?.id;
+      if (!id) return undefined;
+      this.intake.markBotSent(id);
+      if (sent.message) this.sentProtoCache.set(this.sentKey(chatId, id), sent.message);
+      return { id, accepted };
     }, "send"), { chatId });
 
+    if (submitted) markFirstResponse();
     if (!submitted || (submitted.accepted && await submitted.accepted !== "accepted")) {
       markCommandFailure();
       return undefined;
     }
-    markFirstResponse();
     return submitted.id;
   }
 
@@ -610,15 +655,17 @@ export class Sender implements MessageResponder {
     quotedRaw?: RawInboundMessage,
   ): Promise<string | undefined> {
     return this.deliveries.track(this.mediaCapacity.upload([payload.stickerFilePath, payload.audioFilePath],
-      () => this.deliverSoundSticker(chatId, payload, quotedRaw)));
+      start => this.deliverSoundSticker(start, chatId, payload, quotedRaw)));
   }
 
   private async deliverSoundSticker(
+    startUpload: () => void,
     chatId: string,
     payload: SoundStickerOutboundPayload,
     quotedRaw?: RawInboundMessage,
   ): Promise<string | undefined> {
     const sentId = await this.mediaQueue.add(queuedTask(async () => {
+      startUpload();
       const sock = this.getSocket();
       if (!sock) {
         markCommandFailure();
@@ -642,9 +689,19 @@ export class Sender implements MessageResponder {
         const msgId = generateMessageIDV2(sock.user?.id);
         this.intake.markBotSent(msgId);
 
-        await sock.relayMessage(chatId, messageProto, {
-          messageId: msgId,
-        });
+        const ack = measuringResult() && typeof sock.ws?.on === "function" ? watchMessageAck(sock, msgId) : undefined;
+        if (ack) {
+          signal.addEventListener("abort", ack.fail, { once: true });
+          recordResultAck(this.countAck(ack.wait(true)).then(result => result === "accepted"));
+        }
+        try {
+          await sock.relayMessage(chatId, messageProto, { messageId: msgId });
+        } catch (error) {
+          ack?.fail();
+          throw error;
+        } finally {
+          if (ack) signal.removeEventListener("abort", ack.fail);
+        }
 
         if (accessRevoked() || signal.aborted || sock !== this.getSocket()) return undefined;
         this.sentProtoCache.set(this.sentKey(chatId, msgId), messageProto);

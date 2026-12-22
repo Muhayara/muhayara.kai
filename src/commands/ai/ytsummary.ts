@@ -1,3 +1,4 @@
+import { preparationNotice } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import { videoUrl, youtubeText } from "../../services/ai/youtube-text.js";
 import { speechSetup, transcript, type Speech } from "../../services/ai/transcribe.js";
@@ -28,7 +29,7 @@ export function createYtSummaryCommand(service: LocalMedia, ai: Analyzer, speech
         let text: string;
         if (audio && speech) {
           speech.checkAvailability?.();
-          if (!await ctx.reply("Audio YouTube akan dikirim ke Groq Whisper untuk transkripsi."))
+          if (!await preparationNotice(() => ctx.reply("Audio YouTube akan dikirim ke Groq Whisper untuk transkripsi.")))
             throw new LocalMediaError("Pemberitahuan gagal dikirim. Audio tidak diunggah.");
           const file = output("audio");
           await fetchText(url, file);

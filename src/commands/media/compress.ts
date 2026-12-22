@@ -1,3 +1,4 @@
+import { preparationNotice } from "../../services/health/command-perf.js";
 import { z } from "zod";
 import { DEFAULT_MAX_INBOUND_MEDIA_BYTES, type Command } from "../../core/types.js";
 import { LocalMediaError } from "../../services/media/local-media.js";
@@ -38,7 +39,7 @@ export function createCompressCommand(service: LocalMedia, prefix = ".", apiKey?
       }
       await runLocalJob(ctx, service, "cloudconvert", async output => {
         // Overlap the notice with the WhatsApp download, but do not upload if the notice failed.
-        const notice = ctx.reply("Menyiapkan media untuk kompresi lewat CloudConvert…").catch(() => undefined);
+        const notice = preparationNotice(() => ctx.reply("Menyiapkan media untuk kompresi lewat CloudConvert…")).catch(() => undefined);
         return withInput(ctx, media, async input => {
           if (!await notice) throw new LocalMediaError("Pemberitahuan gagal dikirim. Media tidak diunggah.");
           return compressMedia(key, input, output, video, flags.has("24fps"), flags.has("doc"));

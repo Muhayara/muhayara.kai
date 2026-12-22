@@ -25,14 +25,29 @@ if [ ! -f "${DB_FILE}" ]; then
   exit 1
 fi
 
+# Status is best effort. It must never change the backup/maintenance exit code.
+drive_status=local-failure
+write_status() {
+  node "${SCRIPT_DIR}/backup-status.mjs" "$DB_FILE" "${GZ_OUT:-}" "$drive_status" "${verified_at:-}" 2>/dev/null ||
+    echo "[backup] Status diagnostik tidak dapat disimpan." >&2
+}
+finish_backup() {
+  local result=$?
+  trap - ERR
+  write_status
+  if [[ -n "${staging:-}" ]]; then rm -rf -- "$staging"; fi
+  exit "$result"
+}
+staging=
+trap finish_backup EXIT
+
 mkdir -p "${BACKUP_DIR}"
 chmod 700 "${BACKUP_DIR}"
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
 GZ_OUT="${BACKUP_DIR}/bot-${STAMP}.db.gz"
-STAGING_DIR="$(mktemp -d "${BACKUP_DIR}/.verify.XXXXXXXX")"
-trap 'rm -rf -- "$STAGING_DIR"' EXIT
-RAW_OUT="${STAGING_DIR}/bot-${STAMP}.db"
+staging="$(mktemp -d "${BACKUP_DIR}/.verify.XXXXXXXX")"
+RAW_OUT="${staging}/bot-${STAMP}.db"
 STAGED_ARCHIVE="${RAW_OUT}.gz"
 
 echo "💾 [backup] Membuat snapshot atomik SQLite dari ${DB_FILE}..."
@@ -61,6 +76,9 @@ fi
 
 # Publikasikan arsip terverifikasi secara atomik dan jangan timpa arsip dengan timestamp yang sama.
 ln -- "${STAGED_ARCHIVE}" "${GZ_OUT}"
+verified_at="$(date +%s)"
+drive_status=pending
+write_status
 
 # Rotasi otomatis: simpan hanya KEEP_COUNT backup terbaru
 mapfile -t ALL_BACKUPS < <(ls -1t "${BACKUP_DIR}"/bot-*.db.gz 2>/dev/null || true)
@@ -74,6 +92,7 @@ SIZE_KB="$(du -k "${GZ_OUT}" | awk '{print $1}')"
 echo "✅ [backup] Lokal selesai: ${GZ_OUT} (${SIZE_KB} KB, total tersimpan: $(ls -1 "${BACKUP_DIR}"/bot-*.db.gz | wc -l)/${KEEP_COUNT})"
 
 trap - ERR
+drive_status=failed
 
 # Upload otomatis ke Google Drive (dipisahkan per hostname agar backup PC & Azure tidak bercampur)
 HOST_TAG="$(hostname -s 2>/dev/null | tr -cd 'a-zA-Z0-9._-' || echo 'host')"
@@ -89,6 +108,7 @@ fi
 
 if ! command -v rclone >/dev/null 2>&1; then
   echo "ℹ️  [backup] Google Drive: Dilewati (rclone belum terpasang)."
+  drive_status=skipped
   exit 0
 fi
 
@@ -104,6 +124,7 @@ fi
 
 if ! grep -Fxq -- "${RCLONE_REMOTE_NAME}:" <<< "${RCLONE_REMOTES}"; then
   echo "ℹ️  [backup] Google Drive: Dilewati (remote '${RCLONE_REMOTE_NAME}:' belum terpasang di host ini)."
+  drive_status=skipped
   exit 0
 fi
 
@@ -113,6 +134,7 @@ if ! rclone "${RCLONE_CFG_ARGS[@]}" copy "${GZ_OUT}" "${RCLONE_DEST}"; then
   exit 2
 fi
 
+drive_status=uploaded
 # Bersihkan arsip Google Drive pada folder host ini yang lebih lama dari 35 hari
 rclone "${RCLONE_CFG_ARGS[@]}" delete "${RCLONE_DEST}" --include "bot-*.db.gz" --min-age 35d >/dev/null 2>&1 || true
 echo "✅ [backup] Google Drive: Berhasil diunggah ke ${RCLONE_DEST}"

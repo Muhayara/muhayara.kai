@@ -6,7 +6,7 @@
 
 ## Audit 8b87a10 · Rencana prioritas 27–34
 
-Prioritas 27–33 sudah diterapkan dan diuji di PC. Prioritas 34 masih usulan. Reproduksi memakai berkas sintetis, SQLite sementara, soket WhatsApp dan API tiruan di PC. Tidak ada pesan sungguhan atau panggilan API berbayar. Pemeriksaan VPS hanya baca. Saat diperiksa, HEAD sama dengan PC, layanan aktif, RAM layanan sekitar 79 MiB dengan puncak 398 MiB dan batas 768 MiB. Ini satu pengamatan, belum menggambarkan beban puncak jangka panjang.
+Prioritas 27–34 sudah diterapkan dan diuji di PC. Reproduksi memakai berkas sintetis, SQLite sementara, soket WhatsApp dan API tiruan di PC. Tidak ada pesan sungguhan atau panggilan API berbayar. Pemeriksaan VPS hanya baca. Saat diperiksa, HEAD sama dengan PC, layanan aktif, RAM layanan sekitar 79 MiB dengan puncak 398 MiB dan batas 768 MiB. Ini satu pengamatan, belum menggambarkan beban puncak jangka panjang.
 
 ### Gelombang 1 · Akses dan ketahanan
 
@@ -33,6 +33,13 @@ Prioritas 27–33 sudah diterapkan dan diuji di PC. Prioritas 34 masih usulan. R
 | 32 · Restart saat menunggu konfirmasi | `Sender.drain()` kembali saat satu konfirmasi server masih ditunggu. Simulasi menerima ACK sesudah drain selesai. | Hentikan penerimaan tugas baru saat shutdown. Tunggu proses aktif dan ACK dengan tenggat bersama sebelum menutup SQLite. Uji ACK terlambat, hilang, dan ditolak. Statistik hanya naik sekali jika terkonfirmasi. Jangan kirim ulang otomatis ketika hasil tidak pasti. |
 | 33 · Pilihan `.yt` | Dua pencarian pengguna yang sama dalam satu chat selesai B lalu A. Hasil lama A menimpa menu B. | Beri versi pada pencarian dan tawaran kualitas cadangan. Hanya permintaan terbaru boleh memperbarui pilihan. Uji pembatalan saat pencarian, balasan ke menu lama, dua grup dan pencarian metadata bersama. |
 | 34 · Diagnostik Owner | `.health` selalu menuliskan `creds.json`, termasuk saat memakai SQLite. `.health perf` mencatat balasan pertama yang bisa berupa pemberitahuan persiapan. | Sesuaikan label sesi dengan penyimpanan, bedakan waktu pemberitahuan dan hasil akhir terkonfirmasi, tampilkan jumlah ACK tertunda serta byte menunggu unggah. Usulan `.health backup` menampilkan usia snapshot terverifikasi dan status Drive tanpa isi arsip atau kredensial. |
+
+### Hasil 34 · Diagnostik Owner di Bot 2 lokal
+
+- `.health` memeriksa baris kredensial SQLite secara baca-saja atau berkas `creds.json` sesuai penyimpanan. Nomor bot disamarkan. Laporan utama dan `.health resources` membedakan byte menunggu unggah dari total reservasi media, jumlah pekerjaan sebelum pemrosesan dan ACK yang masih tertunda.
+- `.health perf <perintah>` memisahkan persiapan, balasan pertama dan ACK hasil terakhir sejak pesan masuk. Hanya hasil terakhir yang sukses dan dikonfirmasi menyumbang sampel ACK. Pemantauan pasif tidak menghambat antrean teks. Pesan antrean dan reaksi tetap dikecualikan. Waktu sampai layar HP tidak terukur.
+- `.health backup` membaca metadata lokal per database. Skrip mencatat hasil verifikasi dan unggahan secara atomik dengan izin 0600. Jika verifikasi berikutnya gagal, snapshot terakhir yang lolos tetap tercatat. Laporan memeriksa keberadaan serta ukuran lokal dan tidak menampilkan isi, nama arsip, lokasi atau konfigurasi Drive. Jalur khusus `DB_PATH` dan `BACKUP_DIR` harus konsisten antara bot dan penjadwal. Riwayat arsip lama tidak diasumsikan sudah terverifikasi.
+- Simulasi dengan profil Bot 2 terverifikasi, 3 grup, 3 stiker sintetis, soket WA tiruan, database sementara dan rclone tiruan. Batas cgroup 768 MiB, 2 CPU, tanpa swap. Saat unggahan pertama tertahan, 7.560 dari 11.928 byte masih mengantre. Setelah semua diajukan, 0 byte mengantre dan 3 ACK ditunggu. ACK disimulasikan dalam urutan terbalik, 3 sampel tercatat dan semua penghitung kembali nol. Puncak cgroup 180,3 MiB, nol OOM dan nol file temp tersisa. Akses tamu ditolak. Laporan membedakan backup lokal sukses dan Drive gagal. Seluruh 77 tes terarah lulus dalam batas yang sama. VPS dan Bot 3 tidak diakses.
 
 ### Hasil 31–33 · Bot 2 lokal dibandingkan dengan 447519d
 

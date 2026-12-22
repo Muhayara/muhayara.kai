@@ -240,6 +240,7 @@ async function main(): Promise<void> {
     tmpRoot,
     getConnectionStatus: () => connection.getConnectionStatus(),
     getActiveAiModel: () => aiService.getActiveModel(),
+    getDeliveryStats: () => connection.sender.getDeliveryStats(),
     getQueues: () => [
       ...connection.sender.getQueueStats(),
       downloader.getQueueStats(),

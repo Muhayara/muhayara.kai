@@ -1,3 +1,5 @@
+import { hasStoredSqliteCreds } from "../../core/auth/sqlite-auth-provider.js";
+import { backupReport } from "./backup-status.js";
 import { ResourceMonitor } from "./resources.js";
 import { activeTempPaths } from "../active-temp.js";
 import { spawn } from "node:child_process";
@@ -103,6 +105,9 @@ export interface HealthServiceDeps {
   };
   readonly getActiveAiModel?: () => string;
   readonly getQueues?: () => readonly QueueSnapshot[];
+  readonly getDeliveryStats?: () => {
+    pendingAcks: number; waitingBytes: number; bytes: number; outstanding: number; waiting: number;
+  };
 }
 
 const COOKIE_FILES_TO_CHECK = [
@@ -367,6 +372,21 @@ export class HealthService {
 
   constructor(private readonly deps: HealthServiceDeps) {}
 
+  deliveryReport() {
+    const stats = this.deps.getDeliveryStats?.();
+    if (!stats) return "";
+    return [
+      `ACK WhatsApp tertunda • ${stats.pendingAcks}`,
+      `Menunggu unggah • ${formatBytesCompact(stats.waitingBytes)}`,
+      `Total media dalam pengiriman • ${stats.outstanding} pekerjaan (${formatBytesCompact(stats.bytes)})`,
+      `Menunggu sebelum pemrosesan • ${stats.waiting}`,
+    ].join("\n");
+  }
+
+  backupReport() {
+    return backupReport(this.deps.env);
+  }
+
   resourceReport() {
     const monitor = this.deps.resources ?? new ResourceMonitor(this.deps.env);
     return monitor.report(this.deps.getQueues?.() ?? []);
@@ -435,17 +455,14 @@ export class HealthService {
 
     try {
       if (authStorage === "sqlite") {
-        const authDbPath = path.resolve(this.deps.env.authDbPath);
-        if (fs.existsSync(authDbPath) && fs.statSync(authDbPath).size > 0) {
-          credsPresent = true;
-          authFilesCount = 1;
-        }
+        credsPresent = hasStoredSqliteCreds(this.deps.env.authDbPath);
       } else {
         const authDir = path.resolve(this.deps.env.authDir);
         if (fs.existsSync(authDir)) {
-          const files = fs.readdirSync(authDir);
-          authFilesCount = files.length;
-          credsPresent = files.includes("creds.json");
+          const files = fs.readdirSync(authDir, { withFileTypes: true });
+          authFilesCount = files.filter(f => f.isFile() && f.name.endsWith(".json") && f.name !== "creds.json").length;
+          const credentials = fs.lstatSync(path.join(authDir, "creds.json"));
+          credsPresent = credentials.isFile() && credentials.size > 0;
         }
       }
     } catch {
@@ -475,6 +492,7 @@ export class HealthService {
     const criticalReasons: string[] = [];
     const degradedReasons: string[] = [];
 
+    if (!credsPresent) degradedReasons.push("Kredensial sesi belum ditemukan atau tidak terbaca");
     if (!conn.connected) {
       criticalReasons.push("Socket WhatsApp sedang terputus");
     }

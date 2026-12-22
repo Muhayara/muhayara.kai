@@ -20,6 +20,15 @@ import { hasEstablishedWaSession } from "./multifile-auth-provider.js";
 
 const CREDS_ROW_KEY = "__creds__";
 
+// Health only checks for a stored row. Never load keys or initialize a session here.
+export function hasStoredSqliteCreds(file: string): boolean {
+  if (!fs.existsSync(file)) return false;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return !!db.prepare("SELECT 1 FROM creds WHERE key = ? AND length(value) > 0").get(CREDS_ROW_KEY);
+  } finally { db.close(); }
+}
+
 const CREATE_AUTH_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS creds (
   key TEXT PRIMARY KEY,

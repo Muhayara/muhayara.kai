@@ -33,6 +33,7 @@ export interface AppEnv {
   readonly logLevel: LogLevel;
   readonly gold?: { readonly socket: string; readonly groupJid: string; readonly communityJid: string };
   readonly dbPath: string;
+  readonly backupDir?: string;
   readonly authStorage: AuthStorage;
   readonly authDir: string;
   readonly authDbPath: string;
@@ -91,6 +92,7 @@ const RawEnvSchema = z.object({
   GOLD_SOCKET: z.string().trim().optional(),
   GOLD_GROUP_JID: z.string().trim().optional(),
   GOLD_COMMUNITY_JID: z.string().trim().optional(),
+  BACKUP_DIR: z.string().trim().min(1).optional(),
   DB_PATH: z.string().trim().min(1).default("./data/bot.db"),
   AUTH_STORAGE: z
     .string()
@@ -254,6 +256,7 @@ export function parseEnv(raw: Record<string, string | undefined> = process.env):
     logLevel: data.LOG_LEVEL,
     gold,
     dbPath: data.DB_PATH,
+    backupDir: data.BACKUP_DIR,
     authStorage: data.AUTH_STORAGE,
     authDir: data.AUTH_DIR,
     authDbPath: data.AUTH_DB_PATH,

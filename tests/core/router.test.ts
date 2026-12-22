@@ -84,11 +84,19 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
 
   it("guards resources for owners and blocks unavailable tools before command I/O", async () => {
     const resourceReport = vi.fn(async () => "RAM layanan");
-    registry.register(createHealthCommand({ resourceReport } as unknown as HealthService, undefined, ".", router.perf));
+    const backupReport = vi.fn(async () => "Backup lokal");
+    const deliveryReport = vi.fn(() => "ACK tertunda");
+    registry.register(createHealthCommand({ backupReport, resourceReport, deliveryReport } as unknown as HealthService, undefined, ".", router.perf));
+    await router.dispatch({ ...makeCtx("guest@s.whatsapp.net", ".health backup"), isWhitelisted: true });
+    expect(backupReport).not.toHaveBeenCalled();
+    await router.dispatch(makeCtx(ownerNumber + "@s.whatsapp.net", ".hc backup"));
+    expect(replies.at(-1)?.text).toBe("Backup lokal");
     await router.dispatch({ ...makeCtx("guest@s.whatsapp.net", ".hc resources"), isWhitelisted: true });
     expect(resourceReport).not.toHaveBeenCalled();
+    expect(deliveryReport).not.toHaveBeenCalled();
     await router.dispatch(makeCtx(ownerNumber + "@s.whatsapp.net", ".health resources"));
     expect(replies.at(-1)?.text).toContain("RAM layanan");
+    expect(replies.at(-1)?.text).toContain("ACK tertunda");
     const run = vi.fn(async () => {});
     registry.register({ ...pingCommand, name: "compresspdf", aliases: [], run });
     const guarded = new CommandRouter({ prefixes: ["."], registry, store: db, accessMode: "whitelist",

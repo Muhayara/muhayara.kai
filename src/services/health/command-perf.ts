@@ -9,15 +9,40 @@ const labels = {
   send: "Kirim WhatsApp",
 };
 type Phase = keyof typeof labels;
-type Sample = { received: number; first?: number; total: number; failed: boolean; stages: Partial<Record<Phase, number>> };
+type Result = { confirmed?: number };
+type Sample = { received: number; notice?: number; first?: number; result?: Result; total: number; failed: boolean; stages: Partial<Record<Phase, number>> };
 const current = new AsyncLocalStorage<Sample>();
 const LIMIT = 100;
+const preparing = new AsyncLocalStorage<boolean>();
+
+export function preparationNotice<T>(send: () => Promise<T>): Promise<T> {
+  return preparing.run(true, send);
+}
+
+export function measuringResult() {
+  return !!current.getStore() && !preparing.getStore();
+}
+
+// Only the final submission owns the sample. An earlier chunk's late ACK must
+// never confirm a newer result, even after the command leaves the router.
+export function recordResultAck(accepted: Promise<boolean>): void {
+  const sample = current.getStore();
+  if (!sample || preparing.getStore()) return;
+  const result: Result = {};
+  sample.result = result;
+  const received = sample.received;
+  void accepted.then(ok => {
+    if (ok) result.confirmed = performance.now() - received;
+  }, () => {});
+}
 
 // Reactions and queue notices are not answers. Measure only the first
 // successful text/media submission, including time before router dispatch.
 export function markFirstResponse(): void {
   const sample = current.getStore();
-  if (sample && sample.first === undefined) sample.first = performance.now() - sample.received;
+  if (!sample) return;
+  const key = preparing.getStore() ? "notice" : "first";
+  sample[key] ??= performance.now() - sample.received;
 }
 
 export function outsideCommandPerf<T>(task: () => T): T {
@@ -107,15 +132,20 @@ export class CommandPerf {
       if (name && cmd !== name) continue;
       lines.push(`*${prefix}${cmd}* ${percentiles(rows.map(r => r.total))} • ${rows.length} • ${rows.filter(r => r.failed).length}`);
       if (!name) continue;
+      const notices = rows.flatMap(row => row.notice ?? []);
+      if (notices.length) lines.push(`Pemberitahuan persiapan · ${percentiles(notices)} (${notices.length})`);
       const first = rows.flatMap(row => row.first ?? []);
       if (first.length) lines.push(`Balasan pertama sejak pesan masuk · ${percentiles(first)} (${first.length})`);
+      const confirmed = rows.flatMap(row => row.failed ? [] : row.result?.confirmed ?? []);
+      lines.push("Hasil terakhir dikonfirmasi server WA · " +
+        (confirmed.length ? percentiles(confirmed) + " (" + confirmed.length + ")" : "belum ada sampel"));
       for (const stage of Object.keys(labels) as Phase[]) {
         const values = rows.flatMap(r => r.stages[stage] ?? []);
         if (values.length) lines.push(`${labels[stage]} · ${percentiles(values)} (${values.length})`);
       }
     }
     if (lines.length === 3) return "Belum ada sampel untuk laporan ini.";
-    lines.push(name ? "Tahap bisa tumpang tindih. Angka dalam kurung adalah jumlah sampel tahap."
+    lines.push(name ? "Persiapan, balasan dan konfirmasi dihitung sejak pesan masuk. Tahap bisa tumpang tindih. Angka dalam kurung menunjukkan jumlah sampel."
       : `Detail per perintah · ${prefix}health perf dl`);
     lines.push("Total dihitung dari awal proses perintah hingga selesai. Waktu tampil di HP tidak diukur.");
     return lines.join("\n");

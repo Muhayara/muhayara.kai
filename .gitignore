@@ -24,4 +24,5 @@ __pycache__/
 *cookies.json
 creds.json
 *.db.gz
+*.backup-status.json*
 /standalonescript/

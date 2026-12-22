@@ -1,3 +1,4 @@
+import { backupReport } from "../../src/services/health/backup-status.js";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -53,11 +54,11 @@ if [ "$1" = "is-active" ]; then printf 'active\\n'; else printf '%s\\n' "$ACTIVE
   }
 });
 
-it("continues maintenance after a Drive failure only if the local snapshot succeeded", () => {
+it("continues maintenance after a Drive failure only if the local snapshot succeeded", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wa-backup-maintenance-"));
   try {
     fs.mkdirSync(path.join(root, "scripts"));
-    for (const script of ["backup-db.sh", "maintain-server.sh", "verify-backup.mjs"]) {
+    for (const script of ["backup-db.sh", "maintain-server.sh", "verify-backup.mjs", "backup-status.mjs"]) {
       fs.copyFileSync(`scripts/${script}`, path.join(root, "scripts", script));
     }
 
@@ -128,12 +129,18 @@ esac
     const listing = run("backup-db.sh", dbPath, path.join(root, "listing"), "list");
     expect(listing.status, listing.stderr).toBe(2);
     expect(listing.stderr).toContain("GAGAL membaca daftar remote");
+    expect(await backupReport({ dbPath, backupDir: path.join(root, "listing") })).toContain("unggahan gagal");
 
     const backupDir = path.join(root, "partial");
     const partial = run("maintain-server.sh", dbPath, backupDir, "copy");
     expect(partial.status, partial.stderr).toBe(0);
     expect(partial.stderr).toContain("Maintenance lanjut");
     expect(partial.stdout).toContain("ran-maintenance");
+    const report = await backupReport({ dbPath, backupDir });
+    expect(report).toContain("ukuran sesuai catatan");
+    expect(report).toContain("unggahan gagal");
+    expect(report).not.toMatch(/gdrive:test|bot-.*db.gz|rclone/);
+    expect(fs.statSync(dbPath + ".backup-status.json").mode & 0o777).toBe(0o600);
     const snapshot = fs.readdirSync(backupDir).find((name) => name.endsWith(".db.gz"));
     expect(snapshot).toBeDefined();
     const restored = path.join(root, "restored.db");
@@ -150,6 +157,19 @@ esac
     expect(valid.stdout.indexOf("Integritas: gzip dan SQLite OK")).toBeGreaterThanOrEqual(0);
     expect(valid.stdout.indexOf("ran-upload")).toBeGreaterThan(valid.stdout.indexOf("Integritas: gzip dan SQLite OK"));
 
+    const success = { dbPath, backupDir: path.join(root, "valid") };
+    const status = await backupReport(success, Date.now() + 8 * 86_400_000);
+    expect(status).toContain("8 hari");
+    expect(status).toContain("unggahan berhasil");
+    const bad = new DatabaseSync(dbPath);
+    try { bad.exec("DROP TABLE whitelisted_groups"); } finally { bad.close(); }
+    expect(run("backup-db.sh", dbPath, success.backupDir, "").status).toBe(1);
+    const failed = await backupReport(success);
+    expect(failed).toContain("terakhir gagal");
+    expect(failed).toContain("unggahan berhasil");
+    fs.rmSync(success.backupDir, { recursive: true });
+    expect(await backupReport(success)).toContain("Arsip lokal hilang");
+
     const invalidSource = path.join(root, "invalid.db");
     const invalidDb = new DatabaseSync(invalidSource);
     try {
@@ -163,6 +183,7 @@ esac
     expect(invalid.status).toBe(1);
     expect(invalid.stderr).toContain("Verifikasi gagal");
     expect(invalid.stdout).not.toContain("ran-upload");
+    expect(await backupReport({ dbPath: invalidSource, backupDir })).toContain("Belum ada snapshot");
     expect(invalid.stdout).not.toContain("ran-maintenance");
     expect(fs.readdirSync(backupDir)).toEqual(existingFiles);
 

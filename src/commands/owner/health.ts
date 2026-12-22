@@ -21,11 +21,16 @@ export function createHealthCommand(
     aliases: ["hc", "cekbot", "doctor"],
     category: "owner",
     description: "Pemeriksaan kesehatan operasional menyeluruh semua subsistem bot & pembersih temp.",
-    usage: "health [clean | perf [perintah] | provider | resources | quota]",
+    usage: "health [clean | perf [perintah] | provider | resources | quota | backup]",
     permission: "owner",
     cooldownMs: 0,
     async run(ctx, args) {
       const sub = (args[0] ?? "").trim().toLowerCase();
+
+      if (sub === "backup") {
+        await ctx.reply(await health.backupReport());
+        return;
+      }
 
       if (sub === "quota") {
         await ctx.reply(quotaReport?.() ?? "Laporan kuota belum tersedia.");
@@ -33,7 +38,7 @@ export function createHealthCommand(
       }
 
       if (sub === "resources") {
-        await ctx.reply([await health.resourceReport(), perf?.queueSummary()].filter(Boolean).join("\n"));
+        await ctx.reply([await health.resourceReport(), health.deliveryReport?.(), perf?.queueSummary()].filter(Boolean).join("\n"));
         return;
       }
 
@@ -90,13 +95,16 @@ export function createHealthCommand(
       }
 
       // 1. WhatsApp Socket & Auth
-      const botPhone = r.connection.botUserJid ? jidToDigits(r.connection.botUserJid) : "-";
+      const auth = r.connection.authStorage === "sqlite"
+        ? "SQLite • baris kredensial"
+        : "File • creds.json (" + r.connection.authFilesCount + " file key)";
+      const botPhone = r.connection.botUserJid ? "••••" + jidToDigits(r.connection.botUserJid).slice(-4) : "-";
       lines.push(
         "",
         "📡 *1. Koneksi WhatsApp & Sesi Auth*",
         `• Socket WA: ${r.connection.connected ? `🟢 Terhubung (\`${botPhone}\`)` : "🔴 Terputus"}`,
         `• Reconnect tercatat: *${r.connection.reconnectCount}x*`,
-        `• Kredensial Auth: ${r.connection.credsPresent ? "✅ creds.json siap" : "❌ creds.json hilang"} (${r.connection.authFilesCount} file key)`,
+        `• Kredensial Auth: ${auth} • ${r.connection.credsPresent ? "✅ tersedia" : "❌ tidak terbaca"}`,
       );
 
       // 2. Database SQLite
@@ -155,6 +163,7 @@ export function createHealthCommand(
         `• Event Loop Lag: *${r.runtime.eventLoopLagMs.toFixed(2)} ms*`,
         `• Memori Proses: RSS *${formatBytesCompact(r.runtime.rssBytes)}* | Heap *${formatBytesCompact(r.runtime.heapUsedBytes)}*`,
         `• Antrean: ${queueText}`,
+        health.deliveryReport(),
         `• Temp (\`data/tmp\`): *${r.runtime.temp.totalFiles}* file (${formatBytesCompact(r.runtime.temp.totalBytes)}) • Gantung >30m: *${r.runtime.temp.staleFiles}* file`,
       );
 

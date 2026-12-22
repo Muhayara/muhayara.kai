@@ -20,6 +20,9 @@ export class MediaCapacity {
   private readonly producers: MediaJobQueue;
   private files = 0;
   private bytes = 0;
+  private queuedBytes = 0;
+
+  get waitingBytes() { return this.queuedBytes; }
 
   constructor(
     readonly limitBytes = 256 * 1024 * 1024,
@@ -49,7 +52,7 @@ export class MediaCapacity {
 
   // A batch or a direct Sender call can bypass the one-command/one-file assumption.
   // Check actual sizes atomically and retain the budget through ACK settlement.
-  async upload<T>(paths: readonly string[], send: () => Promise<T>): Promise<T> {
+  async upload<T>(paths: readonly string[], send: (startUpload: () => void) => Promise<T>): Promise<T> {
     if (this.files >= this.limitJobs) throw new MediaQueueFullError();
     const size = paths.reduce((total, file) => total + statSync(file).size, 0);
     // Allow one configured large document only while it has exclusive use.
@@ -57,7 +60,13 @@ export class MediaCapacity {
     if (!exclusive && size > this.limitBytes - this.bytes) throw new MediaQueueFullError();
     this.files++;
     this.bytes += size;
-    try { return await send(); }
-    finally { this.files--; this.bytes -= size; }
+    this.queuedBytes += size;
+    let waiting = true;
+    const startUpload = () => {
+      if (waiting) this.queuedBytes -= size;
+      waiting = false;
+    };
+    try { return await send(startUpload); }
+    finally { startUpload(); this.files--; this.bytes -= size; }
   }
 }
