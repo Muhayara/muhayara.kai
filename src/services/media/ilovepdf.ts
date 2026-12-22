@@ -1,3 +1,4 @@
+import { requireAccess, withGroupSignal } from "../group-access.js";
 import { rateLimited, reserveRequest } from "../health/quota.js";
 import { JobCancelledError } from "../command-jobs.js";
 import { MediaQueueFullError } from "../media-job-queue.js";
@@ -30,6 +31,7 @@ async function request(url: string, signal: AbortSignal, token?: string, payload
   if (token) headers.set("Authorization", "Bearer " + token);
   const multipart = payload instanceof FormData;
   if (payload && !multipart) headers.set("Content-Type", "application/json");
+  requireAccess();
   const response = await fetch(url, {
     method: payload ? "POST" : "GET", headers, redirect: "error", signal,
     body: multipart ? payload : payload ? JSON.stringify(payload) : undefined,
@@ -49,7 +51,7 @@ async function run(key: string, tool: PdfTool, files: string[], output: string) 
     throw new LocalMediaError("Jumlah file tidak sesuai.");
   // Reject invalid, signed, encrypted or oversized input before external transfer.
   const source = await processPdf(tool === "imagepdf" ? "photo" : "inspect", files);
-  const signal = AbortSignal.timeout(90000);
+  const signal = withGroupSignal(AbortSignal.timeout(90000));
   reserveRequest("iloveapi");
   const { token } = auth.parse(await request(base + "/auth", signal, undefined, { public_key: key }));
   const { server, task } = start.parse(await request(base + "/start/" + tool, signal, token));

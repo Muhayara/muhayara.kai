@@ -14,7 +14,7 @@ export interface CreateViewOnceCommandOptions {
   readonly primaryOwnerJid?: string | null;
   readonly defaultPrefix?: string;
   readonly waBrowserProfile?: WaBrowserProfile;
-  readonly wasWebRestrictedStub?: (stanzaId: string | null | undefined) => boolean;
+  readonly wasWebRestrictedStub?: (chatId: string, stanzaId: string | null | undefined) => boolean;
   readonly requestViewOnceResend?: (params: {
     readonly chatId: string;
     readonly stanzaId: string;
@@ -62,7 +62,7 @@ export function createViewOnceCommand(options: CreateViewOnceCommandOptions = {}
 
       if (!targetVo.hasDownloadKeys) {
         void ctx.react("⚠️").catch(() => {});
-        const webRestricted = Boolean(options.wasWebRestrictedStub?.(quotedStanzaId));
+        const webRestricted = Boolean(options.wasWebRestrictedStub?.(ctx.chatId, quotedStanzaId));
         const reason = webRestricted
           ? "Server pusat WhatsApp memfilter kunci enkripsi (`view_once_unavailable_fanout`) untuk pesan 1x lihat ini pada perangkat tertaut berbasis Web/Desktop."
           : "Server WhatsApp tidak menyertakan `mediaKey` pada pesan 1x lihat ini untuk perangkat tertaut (dibatasi kebijakan privasi multi-device WhatsApp terbaru), dan HP utama tidak mengirimkan salinannya via PDO.";

@@ -1,3 +1,4 @@
+import { groupAccess, GroupGrants } from "../group-access.js";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -147,6 +148,7 @@ export interface ProfileNameEntry {
 const UNSAFE_ANDROID_FUSE_PREFIXES = ["/sdcard", "/storage/emulated", "/mnt/sdcard"];
 
 export class BotDatabase {
+  readonly grants = new GroupGrants();
   private readonly sqlite: DatabaseSync;
   private readonly resolvedDbPath: string | null;
 
@@ -553,6 +555,17 @@ export class BotDatabase {
       .all() as unknown as WhitelistedGroupRow[];
   }
 
+  // Scope ephemeral media to the peer and, in groups, to the current grant.
+  public mediaChatKey(chatId: string): string {
+    const peer = normalizeUserJid(chatId) ?? chatId;
+    if (isGroupJid(peer)) {
+      const current = groupAccess.getStore();
+      const grant = current?.chatId === peer ? current : this.grants.capture(peer);
+      return JSON.stringify([peer, grant.version]);
+    }
+    return isLidJid(peer) ? this.getPnForLid(peer) ?? peer : peer;
+  }
+
   public isGroupWhitelisted(jid: string | null | undefined): boolean {
     if (!jid || !isGroupJid(jid)) return false;
     const row = this.sqlite
@@ -573,6 +586,7 @@ export class BotDatabase {
       this.sqlite.exec("ROLLBACK");
       throw err;
     }
+    this.grants.revoke(jid);
   }
 
   public removeWhitelistedGroup(jidOrNameQuery: string): {
@@ -638,6 +652,7 @@ export class BotDatabase {
          ON CONFLICT(jid) DO UPDATE SET name = excluded.name`,
       )
       .run(cleanJid, cleanName, params.addedBy, now);
+    this.grants.revoke(cleanJid);
 
     return this.sqlite
       .prepare(

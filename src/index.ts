@@ -183,7 +183,8 @@ async function main(): Promise<void> {
     env.authStorage === "sqlite"
       ? new SqliteAuthProvider(env.authDbPath, logger)
       : new MultiFileAuthProvider(env.authDir, logger);
-  const viewOnceCache = new ViewOnceCache();
+  const chatKey = (chat: string) => store.mediaChatKey(chat);
+  const viewOnceCache = new ViewOnceCache({ chatKey });
   let triggerShutdown: ((signal: string, exitCode?: number) => Promise<void>) | null = null;
   const connection = new ConnectionManager(
     {
@@ -203,7 +204,7 @@ async function main(): Promise<void> {
         }
       },
     },
-    (getSocket) => new Sender(getSocket, intake, logger, tmpRoot),
+    (getSocket) => new Sender(getSocket, intake, logger, tmpRoot, chatKey),
   );
   connectionRef = connection;
 
@@ -353,7 +354,7 @@ async function main(): Promise<void> {
       primaryOwnerJid,
       defaultPrefix,
       waBrowserProfile: env.waBrowserProfile,
-      wasWebRestrictedStub: (stanzaId) => viewOnceCache.wasWebRestrictedStub(stanzaId),
+      wasWebRestrictedStub: (chat, stanzaId) => viewOnceCache.wasWebRestrictedStub(chat, stanzaId),
       // Di mode self-bot, hindari request PDO resend aktif agar jejak jaringan tetap 100% pasif & tidak mencurigakan
       ...(isSelfMode
         ? {}

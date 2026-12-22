@@ -1167,7 +1167,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
     // Format 3: stripped mediaKey/directPath in quote recovered via ViewOnceCache
     const voCache = new ViewOnceCache();
     expect(
-      voCache.remember("VO_MSG_99", {
+      voCache.remember("628555666777@s.whatsapp.net", "VO_MSG_99", {
         viewOnceMessageV2: {
           message: {
             imageMessage: {
@@ -1285,9 +1285,9 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
 
     // Real-time PDO waiter resolves immediately when primary phone sends placeholder resend
     const cache = new ViewOnceCache();
-    const waitPromise = cache.waitFor("PDO_VO_1", 2_000);
+    const waitPromise = cache.waitFor("a@g.us", "PDO_VO_1", 2_000);
     setTimeout(() => {
-      cache.remember("PDO_VO_1", {
+      cache.remember("a@g.us", "PDO_VO_1", {
         viewOnceMessageV2: {
           message: {
             videoMessage: {
@@ -1306,13 +1306,14 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
     expect(resolvedPdo?.recoveredFromCache).toBe(true);
 
     // When session is still old Web Companion and PDO yields null, Owner receives actionable re-pair instructions
-    cache.markWebRestrictedStub("WEB_STUB_1");
-    expect(cache.wasWebRestrictedStub("WEB_STUB_1")).toBe(true);
+    const group = "100000000000021@g.us";
+    cache.markWebRestrictedStub(group, "WEB_STUB_1");
+    expect(cache.wasWebRestrictedStub(group, "WEB_STUB_1")).toBe(true);
 
     const replies: string[] = [];
     const rvoCmd = createViewOnceCommand({
       waBrowserProfile: "android",
-      wasWebRestrictedStub: (id) => cache.wasWebRestrictedStub(id),
+      wasWebRestrictedStub: (chat, id) => cache.wasWebRestrictedStub(chat, id),
       requestViewOnceResend: async () => null,
     });
 

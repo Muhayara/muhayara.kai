@@ -1,3 +1,4 @@
+import { groupAccess, requireAccess } from "../group-access.js";
 import { CommandJobs, JobCancelledError } from "../command-jobs.js";
 import { outsideCommandPerf, queuedTask } from "../health/command-perf.js";
 import { MediaJobQueue, MediaQueueFullError } from "../media-job-queue.js";
@@ -27,10 +28,12 @@ export class YoutubeMetadataQueue {
   }
 
   lookup(url: string, fetch: () => Promise<Metadata>, onWaiting?: (id: string) => unknown): Promise<Metadata> {
+    requireAccess();
     let entry = this.active.get(url);
     if (!entry) {
       if (this.queue.isFull) return Promise.reject(new MediaQueueFullError());
-      entry = this.enqueue(url, fetch);
+      // The shared fetch belongs to all subscribers. Only their tickets are group-scoped.
+      entry = groupAccess.exit(() => this.enqueue(url, fetch));
     }
     // A join does not need a new process or waiting slot.
     if (entry.subscribers >= MAX_SUBSCRIBERS) return Promise.reject(new MediaQueueFullError());
@@ -63,7 +66,11 @@ export class YoutubeMetadataQueue {
 
   private subscribe(url: string, entry: Lookup, onWaiting?: (id: string) => unknown): Promise<Metadata> {
     entry.subscribers++;
-    const receive = queuedTask(() => entry.result, "provider");
+    const receive = queuedTask(async () => {
+      const result = await entry.result;
+      requireAccess();
+      return result;
+    }, "provider");
     return new Promise<Metadata>((resolve, reject) => {
       const start = () => {
         ticket?.start();

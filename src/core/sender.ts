@@ -3,7 +3,10 @@ import { markCommandFailure, markFirstResponse, queuedTask } from "../services/h
 import type { ReminderDelivery, ReminderResult } from "../services/scheduler/scheduler-service.js";
 import { tempPath } from "../services/active-temp.js";
 import crypto from "node:crypto";
-import { once } from "node:events";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { accessRevoked, requireAccess, withGroupSignal } from "../services/group-access.js";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -74,7 +77,7 @@ function watchMessageAck(sock: WASocket, id: string) {
 // may still finish on the old socket, so never retry an uncertain result.
 async function submit<T>(sock: WASocket, timeoutMs: number, task: (signal: AbortSignal) => Promise<T>) {
   const closed = () => sock.ws?.isOpen === false;
-  if (closed()) { markCommandFailure(); return undefined; }
+  if (accessRevoked() || closed()) { markCommandFailure(); return undefined; }
   const controller = new AbortController();
   let stop!: () => void;
   const interrupted = new Promise<undefined>(resolve => {
@@ -229,6 +232,7 @@ export class Sender implements MessageResponder {
     private readonly intake: IntakeFilter,
     private readonly logger: Logger,
     private readonly tmpRoot: string = path.resolve("./data/tmp"),
+    private readonly chatKey: (chat: string) => string = chat => chat,
   ) {
     fs.mkdirSync(this.tmpRoot, { recursive: true });
   }
@@ -248,9 +252,13 @@ export class Sender implements MessageResponder {
     ];
   }
 
-  public getCachedSentMessage(id: string | undefined | null): proto.IMessage | undefined {
-    if (!id) return undefined;
-    return this.sentProtoCache.get(id);
+  private sentKey(chatId: string, id: string) {
+    return JSON.stringify([this.chatKey(chatId), id]);
+  }
+
+  public getCachedSentMessage(id: string | undefined | null, chatId: string | undefined | null): proto.IMessage | undefined {
+    if (!id || !chatId) return undefined;
+    return this.sentProtoCache.get(this.sentKey(chatId, id));
   }
 
   public async downloadMedia(
@@ -263,41 +271,70 @@ export class Sender implements MessageResponder {
       );
     }
 
+    requireAccess();
     const sock = this.getSocket();
+    if (sock?.ws?.isOpen === false) throw new Error("Koneksi WhatsApp terputus.");
     const downloadable = media.rawMediaMessage as unknown as DownloadableMessage;
     const mediaType = toBaileysMediaType(media.kind);
+    const token = crypto.randomBytes(12).toString("hex");
+    const filePath = tempPath(this.tmpRoot, `in_${media.kind}_${token}${inferInboundExtension(media)}`);
+    const controller = new AbortController();
+    const signal = withGroupSignal(controller.signal);
+    const disconnect = () => controller.abort(new Error("Koneksi WhatsApp terputus."));
+    const timeout = () => controller.abort(new Error("Waktu unduh media habis."));
+    const idle = setTimeout(timeout, 30_000);
+    const deadline = setTimeout(timeout, 180_000);
+    sock?.ws?.on?.("close", disconnect);
+    sock?.ws?.on?.("error", disconnect);
 
-    const stream = sock?.downloadContentFromMessage
-      ? await sock.downloadContentFromMessage(downloadable, mediaType)
-      : await downloadContentFromMessage(downloadable, mediaType);
-
-    fs.mkdirSync(this.tmpRoot, { recursive: true });
-    const ext = inferInboundExtension(media);
-    const token = crypto.randomBytes(6).toString("hex");
-    const filePath = tempPath(this.tmpRoot, `in_${media.kind}_${token}${ext}`);
-    const out = fs.createWriteStream(filePath);
-
-    let totalWritten = 0;
+    let output: fs.WriteStream | undefined;
+    let onAbort: (() => void) | undefined;
+    let written = 0;
     try {
-      for await (const chunk of stream) {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-        totalWritten += buf.length;
-        if (totalWritten > maxBytes) {
-          stream.destroy();
-          throw new Error(
-            `Stream media masuk melebihi batas ${(maxBytes / (1024 * 1024)).toFixed(0)} MB.`,
-          );
-        }
-        if (!out.write(buf)) {
-          await once(out, "drain");
-        }
-      }
-      out.end();
-      await once(out, "finish");
+      const options = { options: { signal } };
+      const opening = sock?.downloadContentFromMessage
+        ? sock.downloadContentFromMessage(downloadable, mediaType, options)
+        : downloadContentFromMessage(downloadable, mediaType, options);
+      // Some transports ignore cancellation until the response headers arrive.
+      const interrupted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) reject(signal.reason);
+      });
+      const input = await Promise.race([opening.then(stream => {
+        if (signal.aborted) stream.destroy();
+        return stream;
+      }), interrupted]);
+      signal.throwIfAborted();
+      idle.refresh();
+      const limit = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          idle.refresh();
+          written += chunk.length;
+          if (written > maxBytes) return done(new Error(`Stream media masuk melebihi batas ${(maxBytes / (1024 * 1024)).toFixed(0)} MB.`));
+          done(null, chunk);
+        },
+      });
+      output = fs.createWriteStream(filePath, { flags: "wx", mode: 0o600 });
+      await pipeline(input, limit, output, { signal });
+      if (!written) throw new Error("Media masuk kosong.");
     } catch (err) {
-      out.destroy();
-      fs.rmSync(filePath, { force: true });
+      controller.abort();
+      if (output) {
+        const sink = output;
+        if (!sink.closed) await new Promise<void>(done => {
+          sink.once("close", done);
+          sink.destroy();
+        });
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") await fs.promises.rm(filePath, { force: true });
+      }
       throw err;
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+      clearTimeout(idle);
+      clearTimeout(deadline);
+      sock?.ws?.off?.("close", disconnect);
+      sock?.ws?.off?.("error", disconnect);
     }
 
     return {
@@ -325,7 +362,7 @@ export class Sender implements MessageResponder {
 
       const sent = await submit(sock, 10_000, () => sock.sendMessage(chatId, { text, linkPreview: null }, { messageId }));
       if (sent?.key?.id !== messageId) return undefined;
-      if (sent.message) this.sentProtoCache.set(messageId, sent.message);
+      if (sent.message) this.sentProtoCache.set(this.sentKey(chatId, messageId), sent.message);
       return { accepted, startedAt, submittedAt: performance.now() };
     }, { chatId, priority: TEXT_MESSAGE_PRIORITY + 1 });
     if (!result) return false;
@@ -382,7 +419,7 @@ export class Sender implements MessageResponder {
         if (id) {
           this.intake.markBotSent(id);
           if (sent?.message) {
-            this.sentProtoCache.set(id, sent.message);
+            this.sentProtoCache.set(this.sentKey(chatId, id), sent.message);
           }
         }
         return id;
@@ -411,7 +448,7 @@ export class Sender implements MessageResponder {
         const sent = await sock.sendMessage(chatId, {
           text, ...(mentions?.length ? { mentions: [...mentions] } : {}),
         }, { messageId });
-        if (sent?.key?.id === messageId && sent.message) this.sentProtoCache.set(messageId, sent.message);
+        if (sent?.key?.id === messageId && sent.message) this.sentProtoCache.set(this.sentKey(chatId, messageId), sent.message);
       };
       // A disconnect can leave sendMessage unresolved. Bound the queue slot too.
       // Only an explicit negative ACK proves the server rejected the submission.
@@ -459,7 +496,7 @@ export class Sender implements MessageResponder {
         if (id) {
           this.intake.markBotSent(id);
           if (sent?.message) {
-            this.sentProtoCache.set(id, sent.message);
+            this.sentProtoCache.set(this.sentKey(chatId, id), sent.message);
           }
         }
         return id;
@@ -499,6 +536,7 @@ export class Sender implements MessageResponder {
     options?: { requireAck: boolean },
   ): Promise<string | undefined> {
     const submitted = await this.mediaQueue.add(queuedTask(async () => {
+      if (accessRevoked()) return undefined;
       const sock = this.getSocket();
       if (!sock || (options?.requireAck && !sock.ws.isOpen)) {
         markCommandFailure();
@@ -521,7 +559,7 @@ export class Sender implements MessageResponder {
         }
         const id = sent.key.id;
         this.intake.markBotSent(id);
-        if (sent?.message) this.sentProtoCache.set(id, sent.message);
+        if (sent?.message) this.sentProtoCache.set(this.sentKey(chatId, id), sent.message);
         return { id, accepted: ack?.wait() };
       } catch (err) {
         ack?.fail();
@@ -562,7 +600,7 @@ export class Sender implements MessageResponder {
           logger: this.logger,
         });
 
-        if (signal.aborted || sock !== this.getSocket()) return undefined;
+        if (accessRevoked() || signal.aborted || sock !== this.getSocket()) return undefined;
         const msgId = generateMessageIDV2(sock.user?.id);
         this.intake.markBotSent(msgId);
 
@@ -570,8 +608,8 @@ export class Sender implements MessageResponder {
           messageId: msgId,
         });
 
-        if (signal.aborted || sock !== this.getSocket()) return undefined;
-        this.sentProtoCache.set(msgId, messageProto);
+        if (accessRevoked() || signal.aborted || sock !== this.getSocket()) return undefined;
+        this.sentProtoCache.set(this.sentKey(chatId, msgId), messageProto);
         return msgId;
       });
     }, "send"), { chatId });
@@ -596,9 +634,9 @@ export class Sender implements MessageResponder {
     // Let text submitted in this turn claim an idle slot first. All reactions
     // yield once, preserving their FIFO order within the same chat.
     await Promise.resolve();
-    await this.textQueue.add(async () => {
+    await this.textQueue.add(AsyncLocalStorage.bind(async () => {
       const sock = this.getSocket();
-      if (!sock || !key.id) return;
+      if (!sock || !key.id || accessRevoked()) return;
       const sent = await submit(sock, 10_000, () => sock.sendMessage(chatId, {
         react: {
           text: emoji,
@@ -613,7 +651,7 @@ export class Sender implements MessageResponder {
       if (sent?.key?.id) {
         this.intake.markBotSent(sent.key.id);
       }
-    }, { chatId });
+    }), { chatId });
   }
 
   public async drain(timeoutMs: number = 8_000): Promise<void> {

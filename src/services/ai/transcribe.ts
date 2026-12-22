@@ -1,3 +1,4 @@
+import { withGroupSignal } from "../group-access.js";
 import { rateLimited, reserveRequest } from "../health/quota.js";
 import { computeQueue } from "../media/resources.js";
 import { execFile } from "node:child_process";
@@ -64,7 +65,7 @@ export function groqSpeech(apiKey?: string): Speech | undefined {
       reserveRequest("groq");
       const response = await fetch(endpoint, {
         method: "POST", headers: { Authorization: "Bearer " + key }, body: form,
-        redirect: "error", signal: AbortSignal.timeout(60_000),
+        redirect: "error", signal: withGroupSignal(AbortSignal.timeout(60_000)),
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => {});

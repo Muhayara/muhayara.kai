@@ -1,3 +1,4 @@
+import { accessRevoked, groupAccess, requireAccess } from "../services/group-access.js";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -564,7 +565,7 @@ export class ConnectionManager {
         stanzaId: string | null | undefined,
         targetSenderId?: string | null,
       ): Promise<boolean> => {
-        if (stanzaId && this.sender.getCachedSentMessage(stanzaId)) {
+        if (stanzaId && this.sender.getCachedSentMessage(stanzaId, groupJid)) {
           return true;
         }
         if (!targetSenderId) return false;
@@ -615,6 +616,7 @@ export class ConnectionManager {
         if (!sock) {
           throw new Error("Koneksi WhatsApp sedang tidak aktif.");
         }
+        requireAccess();
         const results = await sock.groupParticipantsUpdate(groupJid, [pnJid], "add");
         this.groupMetadataCache.delete(groupJid);
         const firstStatus = results?.[0]?.status ? String(results[0].status) : "200";
@@ -626,6 +628,7 @@ export class ConnectionManager {
         if (!sock) {
           throw new Error("Koneksi WhatsApp sedang tidak aktif.");
         }
+        requireAccess();
         const code = await sock.groupInviteCode(groupJid);
         return typeof code === "string" && code.trim() ? code.trim() : null;
       },
@@ -635,6 +638,7 @@ export class ConnectionManager {
         if (!sock) {
           throw new Error("Koneksi WhatsApp sedang tidak aktif.");
         }
+        requireAccess();
         const code = await sock.groupRevokeInvite(groupJid);
         return typeof code === "string" && code.trim() ? code.trim() : null;
       },
@@ -647,6 +651,7 @@ export class ConnectionManager {
         if (!sock) {
           throw new Error("Koneksi WhatsApp sedang tidak aktif.");
         }
+        requireAccess();
         await sock.groupParticipantsUpdate(groupJid, [...participants], action);
         this.groupMetadataCache.delete(groupJid);
       },
@@ -656,6 +661,7 @@ export class ConnectionManager {
         if (!sock) {
           throw new Error("Koneksi WhatsApp sedang tidak aktif.");
         }
+        requireAccess();
         await sock.groupSettingUpdate(groupJid, setting);
         this.groupMetadataCache.delete(groupJid);
       },
@@ -673,7 +679,7 @@ export class ConnectionManager {
 
     const media = extractMediaFromMessage(unwrapMessageObject(rawMsg.message));
     if (media?.kind === "sticker" && media.pairedAudioMessage) {
-      this.recentSoundStickers.set(`${normalizeUserJid(chatId) ?? chatId}:${id}`, media);
+      this.recentSoundStickers.set(`${this.deps.store.mediaChatKey(chatId)}:${id}`, media);
     }
   }
 
@@ -691,7 +697,7 @@ export class ConnectionManager {
     }
 
     if (rawMsg.message) {
-      cache.remember(msgId, rawMsg.message);
+      cache.remember(chatId, msgId, rawMsg.message);
       return;
     }
 
@@ -703,7 +709,7 @@ export class ConnectionManager {
       Boolean(keyWithVo?.isViewOnce) ||
       Boolean(msgRecord.messageStubParameters?.includes("Message absent from node"));
     if (isAbsentStub) {
-      cache.markWebRestrictedStub(msgId);
+      cache.markWebRestrictedStub(chatId, msgId);
     }
   }
 
@@ -715,7 +721,7 @@ export class ConnectionManager {
     const cache = this.deps.viewOnceCache;
     if (!cache || !params.stanzaId) return null;
 
-    const already = cache.get(params.stanzaId);
+    const already = cache.get(params.chatId, params.stanzaId);
     if (already) {
       return { ...already, recoveredFromCache: true };
     }
@@ -739,8 +745,9 @@ export class ConnectionManager {
       cleanParticipant && (cleanParticipant === mePn || cleanParticipant === meLid),
     );
 
-    const waitPromise = cache.waitFor(params.stanzaId, 5_500);
+    const waitPromise = cache.waitFor(params.chatId, params.stanzaId, 5_500);
     try {
+      requireAccess();
       await sock.requestPlaceholderResend({
         remoteJid: params.chatId,
         fromMe,
@@ -752,7 +759,7 @@ export class ConnectionManager {
         { err: String(err), stanzaId: params.stanzaId },
         "Gagal meminta placeholder resend PDO untuk View-Once",
       );
-      return cache.get(params.stanzaId) ?? null;
+      return cache.get(params.chatId, params.stanzaId) ?? null;
     }
 
     return waitPromise;
@@ -1283,7 +1290,7 @@ export class ConnectionManager {
         syncFullHistory: false,
         msgRetryCounterCache: this.msgRetryCounterCache,
         cachedGroupMetadata: async (jid) => this.groupMetadataCache.get(jid),
-        getMessage: async (key) => this.sender.getCachedSentMessage(key.id),
+        getMessage: async (key) => this.sender.getCachedSentMessage(key.id, key.remoteJid),
         shouldSyncHistoryMessage: (msg) => {
           const syncType = Number(msg.syncType ?? -1);
           // 0 = INITIAL_BOOTSTRAP, 4 = PUSH_NAME -> hanya untuk ekstraksi LID mapping awal
@@ -1387,7 +1394,7 @@ export class ConnectionManager {
         if (isJoin && !groupSettings.welcome) return;
         if (!isJoin && !groupSettings.goodbye) return;
 
-        void (async () => {
+        void groupAccess.run(this.deps.store.grants.capture(event.id), async () => {
           try {
             const rawParticipants = Array.isArray(event.participants) ? event.participants : [];
             const botSelf = this.getBotSelfIdentifiers();
@@ -1426,7 +1433,7 @@ export class ConnectionManager {
               "Gagal mengirim pesan welcome/goodbye grup",
             );
           }
-        })();
+        });
       };
       sock.ev.on("group-participants.update", onGroupParticipantsUpdate);
       this.socketDisposers.push(() =>
@@ -1659,8 +1666,10 @@ export class ConnectionManager {
               return;
             }
 
+            if (accessRevoked()) return;
             this.cacheInboundSoundSticker(rawMsg);
             await this.tryHydrateSenderLid(rawMsg);
+            if (accessRevoked()) return;
 
             const botSelf = this.getBotSelfIdentifiers();
             const ctx = normalizeInboundMessage({
@@ -1676,7 +1685,7 @@ export class ConnectionManager {
               responder: this.sender,
               resolveDisplayName: (targetJid, chatId) => this.resolveDisplayName(targetJid, chatId),
               isOwnerJid: (targetJid, chatId) => this.isOwnerJid(targetJid, chatId),
-              getRecentSoundSticker: (chatId, id) => this.recentSoundStickers.get(`${chatId}:${id}`),
+              getRecentSoundSticker: (chatId, id) => this.recentSoundStickers.get(`${this.deps.store.mediaChatKey(chatId)}:${id}`),
               createGroupOperations: (groupParams) =>
                 this.createGroupOperationsForMessage(groupParams),
             });
@@ -1698,9 +1707,11 @@ export class ConnectionManager {
 
           // Keep order within a batch for drafts and group settings. Other chats
           // can enter the shared queues while a long command is still running.
-          await Promise.all(Array.from(chats.values(), async (messages) => {
+          await Promise.all(Array.from(chats, async ([chat, messages]) => {
+            const grant = isGroupJid(chat) && (this.deps.env.accessMode === "self" || this.deps.store.isGroupWhitelisted(chat))
+              ? this.deps.store.grants.capture(chat) : undefined;
             for (const message of messages) {
-              await handleMessage(message).catch((err: unknown) => {
+              await groupAccess.run(grant, handleMessage, message).catch((err: unknown) => {
                 this.deps.logger.error({ err: String(err) }, "Gagal memproses pesan masuk");
               });
             }

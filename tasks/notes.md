@@ -4,6 +4,36 @@
 
 ---
 
+## Audit 8b87a10 · Rencana prioritas 27–34
+
+Prioritas 27–30 sudah diterapkan dan diuji di PC. Prioritas 31–34 masih usulan. Reproduksi memakai berkas sintetis, SQLite sementara, soket WhatsApp dan API tiruan di PC. Tidak ada pesan sungguhan atau panggilan API berbayar. Pemeriksaan VPS hanya baca. Saat diperiksa, HEAD sama dengan PC, layanan aktif, RAM layanan sekitar 79 MiB dengan puncak 398 MiB dan batas 768 MiB. Ini satu pengamatan, belum menggambarkan beban puncak jangka panjang.
+
+### Gelombang 1 · Akses dan ketahanan
+
+| Prioritas | Bukti dan dampak | Perubahan dan kriteria lulus |
+|---|---|---|
+| 27 · Pencabutan akses grup | Satu `.brat` yang sudah antre tetap sampai di soket tiruan sesudah grup dihapus. Filter masuk dan pemeriksaan pengingat belum melindungi semua pekerjaan lama. | Ikat pekerjaan dan draf ke versi izin grup. Periksa ulang sebelum mengunduh, mengunggah ke API, dan mengirim dari Sender. Batalkan tugas lama secara senyap, termasuk saat grup ditambahkan kembali. Pertahankan pengecualian Owner untuk `.add` dan aturan mode self. Uji dua grup, pastikan grup lain tetap berjalan. |
+| 28 · Media WA masuk | Simulasi kesalahan tulis ENOSPC saat aliran masih terbuka memicu pengecualian di luar penanganan `Sender.downloadMedia`. Permintaan tetap menggantung. | Gunakan pipeline dengan penghitung byte, batas waktu mulai dan jeda data, serta pembersihan setelah stream ditutup. Uji ruang habis, input berhenti, putus koneksi dan ukuran berlebih. Tidak ada crash, berkas parsial atau slot tertahan. |
+| 29 · Isolasi media dan notifikasi | Pada dua contoh dengan ID sama, pencarian View-Once untuk B menghasilkan data A. Ini simulasi benturan ID. Pada uji terpisah, `.imgprompt` tetap memanggil Gemini tiruan sekali saat pemberitahuan mengembalikan `undefined`. | Sertakan chat dan ID pesan pada cache, penanda, serta penunggu kirim ulang. Tinjau cache media balasan lain. Uji ID sama di dua chat dan identitas PN/LID. Hentikan unggahan `.imgprompt` bila pemberitahuan gagal. Pastikan nol panggilan provider pada kegagalan tersebut. |
+| 30 · Rotasi backup | Dengan `BACKUP_KEEP_COUNT=0`, uji di direktori sementara menghapus arsip lama dan arsip baru sebelum skrip keluar gagal. Nilai bawaan 4. | Validasi bilangan bulat positif sebelum membuat atau menghapus arsip. Uji 0, negatif, teks, 1 dan 4. Konfigurasi salah harus membiarkan seluruh arsip utuh. Pertahankan verifikasi sebelum unggah dan status parsial Drive. |
+
+### Hasil prioritas 27–30 · Bot 2
+
+- Izin grup memiliki versi selama proses berjalan. Pencabutan atau blacklist membatalkan tiket lama dan memutus unduhan WA aktif. Draf lama tidak bisa dipakai sesudah izin diberikan lagi. Pemeriksaan dilakukan saat masuk antrean, sebelum permintaan API dan saat giliran kirim. Permintaan yang terlanjur diterima layanan eksternal tidak dapat ditarik kembali.
+- Unduhan masuk memakai pipeline dengan pemeriksaan byte, batas mulai dan jeda data 30 detik serta batas total 180 detik. Uji lokal mencakup ENOSPC, data kosong, ukuran berlebih, respons terlambat dan koneksi putus.
+- Cache View-Once, penanda, penunggu kirim ulang dan cache balasan dibatasi per chat. PN dan LID yang telah dipetakan berbagi identitas DM. Pemberitahuan `.imgprompt` yang gagal menghasilkan nol pemanggilan Gemini tiruan, uji positif satu panggilan.
+- Retensi backup tetap empat arsip bila variabel tidak disetel. Nilai eksplisit `BACKUP_KEEP_COUNT` harus 1–999999999 dalam notasi desimal tanpa nol di depan. Nilai kosong atau tidak valid membuat skrip berhenti sebelum membuat atau menghapus arsip.
+- Simulasi profil dan sesi Bot 2 terverifikasi dengan tiga grup sintetis, SQLite di memori, socket dan API tiruan. Batas cgroup 768 MiB, CPU 0–1 dengan kuota 200%, swap dimatikan. Pada uji akhir puncak RAM 135,9 MiB, nol OOM, nol file sementara tersisa. Grup A dicabut saat `.bratvid` mengantre dan ketika `.scanqr` mengunduh. Tidak ada balasan lama. Setelah penambahan ulang, `.brat` baru berhasil. Grup B menyelesaikan `.bratvid` dan grup C menerima balasan `.ping`. Pengukuran hanya untuk skenario ini, tanpa trafik WhatsApp atau beban FFmpeg produksi.
+
+### Gelombang 2 · Efisiensi dan konsistensi
+
+| Prioritas | Bukti dan dampak | Perubahan dan kriteria lulus |
+|---|---|---|
+| 31 · Batasi media siap kirim | Uji 12 stiker dari tiga chat dengan unggahan pertama ditahan. Antrean render sudah kosong, sedangkan Sender memiliki satu aktif, 11 menunggu dan 12 berkas sementara. Semua dibersihkan setelah simulasi putus. | Batasi jumlah dan total byte media yang menunggu unggah lintas chat. Periksa kapasitas sebelum konversi mahal. Pertahankan giliran antar-chat dan jalur teks. Bandingkan P95 `.ping`, waktu tunggu, RAM puncak dan byte temp pada batas 768 MiB. |
+| 32 · Restart saat menunggu konfirmasi | `Sender.drain()` kembali saat satu konfirmasi server masih ditunggu. Simulasi menerima ACK sesudah drain selesai. | Hentikan penerimaan tugas baru saat shutdown. Tunggu proses aktif dan ACK dengan tenggat bersama sebelum menutup SQLite. Uji ACK terlambat, hilang, dan ditolak. Statistik hanya naik sekali jika terkonfirmasi. Jangan kirim ulang otomatis ketika hasil tidak pasti. |
+| 33 · Pilihan `.yt` | Dua pencarian pengguna yang sama dalam satu chat selesai B lalu A. Hasil lama A menimpa menu B. | Beri versi pada pencarian dan tawaran kualitas cadangan. Hanya permintaan terbaru boleh memperbarui pilihan. Uji pembatalan saat pencarian, balasan ke menu lama, dua grup dan pencarian metadata bersama. |
+| 34 · Diagnostik Owner | `.health` selalu menuliskan `creds.json`, termasuk saat memakai SQLite. `.health perf` mencatat balasan pertama yang bisa berupa pemberitahuan persiapan. | Sesuaikan label sesi dengan penyimpanan, bedakan waktu pemberitahuan dan hasil akhir terkonfirmasi, tampilkan jumlah ACK tertunda serta byte menunggu unggah. Usulan `.health backup` menampilkan usia snapshot terverifikasi dan status Drive tanpa isi arsip atau kredensial. |
+
 ## Brat rata kiri · Bot 2 lokal
 
 - `.brat` dan `.bratvid` memakai margin kiri 32 piksel. Tata letak frasa lengkap menentukan ukuran huruf dan posisi atas untuk animasi kata demi kata.

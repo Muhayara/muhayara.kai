@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { groupAccess } from "./group-access.js";
 import { randomInt } from "node:crypto";
 
 export class JobCancelledError extends Error {
@@ -29,14 +30,23 @@ export class CommandJobs {
     const context = scope.getStore();
     if (!context) return;
     const { registry, owner, command } = context;
-    const job: Job = { scope: context, owner, command, cancel };
+    const job: Job = { scope: context, owner, command };
     let id: string;
     do { id = String(randomInt(100000, 1000000)); } while (registry.jobs.has(id));
+    const signal = groupAccess.getStore()?.signal;
+    const revoke = () => registry.cancel(owner, id);
+    const detach = () => signal?.removeEventListener("abort", revoke);
+    signal?.addEventListener("abort", revoke, { once: true });
+    job.cancel = () => {
+      if (!cancel()) return false;
+      detach();
+      return true;
+    };
     registry.jobs.set(id, job);
     return {
       id,
-      start() { delete job.cancel; },
-      finish() { registry.jobs.delete(id); },
+      start() { detach(); delete job.cancel; },
+      finish() { detach(); registry.jobs.delete(id); },
     };
   }
 

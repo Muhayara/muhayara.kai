@@ -1,3 +1,4 @@
+import { requireAccess, withGroupSignal } from "../group-access.js";
 import { rateLimited, reserveRequest } from "../health/quota.js";
 import { openAsBlob } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -53,7 +54,7 @@ async function checkResponse(response: Response) {
 }
 
 async function transfer(key: string, input: string, output: string, options: Conversion, bytes: number) {
-  const signal = AbortSignal.timeout(330_000);
+  const signal = withGroupSignal(AbortSignal.timeout(330_000));
   const headers = { Authorization: "Bearer " + key, "Content-Type": "application/json" };
   // Create exactly one job. Neither the job nor the file upload is replayed on errors.
   await assertSafePublicUrl(jobs);
@@ -78,6 +79,7 @@ async function transfer(key: string, input: string, output: string, options: Con
     for (const [name, value] of Object.entries(form.parameters)) body.set(name, String(value));
     // CloudConvert requires file last. Never share the API key with signed storage endpoints.
     body.append("file", await openAsBlob(input), "input." + options.input_format);
+    requireAccess();
     const sent = await fetch(form.url, { method: "POST", body, redirect: "error", signal });
     await checkResponse(sent);
     await sent.body?.cancel();

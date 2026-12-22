@@ -1,3 +1,4 @@
+import { accessRevoked, groupAccess, requireAccess } from "../services/group-access.js";
 import { ApiQuota } from "../services/health/quota.js";
 import { CommandPerf, commandFailed, markCommandFailure } from "../services/health/command-perf.js";
 import { withTempFiles } from "../services/active-temp.js";
@@ -10,7 +11,7 @@ import { draftKey } from "./draft-key.js";
 import { CommandJobs, JobCancelledError } from "../services/command-jobs.js";
 import { commandChat } from "../services/media-job-queue.js";
 import type { CommandRegistry } from "./registry.js";
-import type { BotContext } from "./types.js";
+import type { BotContext, Command } from "./types.js";
 
 export interface CommandRouterOptions {
   readonly prefixes: readonly string[];
@@ -71,7 +72,20 @@ export class CommandRouter {
     const command = this.registry.get(trigger);
     if (!command) return;
 
-    const cmdLabel = `${matchedPrefix}${command.name}`;
+    const self = this.accessMode === "self";
+    const control = self ? command.name === "bl" && ctx.raw.key?.fromMe
+      : ctx.isOwner && (command.name === "add" || command.name === "wl");
+    if (ctx.isGroup && !control) {
+      if (accessRevoked()) return;
+      if (self ? this.store.isGroupBlacklisted(ctx.chatId) : !this.store.isGroupWhitelisted(ctx.chatId)) return;
+    }
+    const grant = ctx.isGroup && !control ? this.store.grants.capture(ctx.chatId) : undefined;
+    const rawArgs = withoutPrefix.slice(parts[0]!.length).trim();
+    return groupAccess.run(grant, () => this.execute(ctx, command, matchedPrefix, parts, rawArgs));
+  }
+
+  private async execute(ctx: BotContext, command: Command, matchedPrefix: string, parts: string[], rawArgs: string): Promise<void> {
+    const cmdLabel = matchedPrefix + command.name;
 
     // 1. Access Mode Gate (strangers are ignored silently on WA, logged in AAA audit + triggers owner alert on 5x/10m)
     if (this.accessMode === "self") {
@@ -200,7 +214,7 @@ export class CommandRouter {
 
     // 5. Safe Execution
     const args = parts.slice(1);
-    const rawArgs = withoutPrefix.slice(trigger.length).trim();
+    const trigger = parts[0]!.toLowerCase();
     const startedAt = Date.now();
 
     try {
@@ -214,7 +228,9 @@ export class CommandRouter {
               await ctx.reply(issue);
               return true;
             }
+            requireAccess();
             await this.quota.run(ctx, () => command.run(ctx, args, rawArgs));
+            requireAccess();
             return commandFailed();
           })),
         ),
@@ -236,6 +252,7 @@ export class CommandRouter {
         "Command selesai",
       );
     } catch (err) {
+      if (accessRevoked()) return;
       if (err instanceof JobCancelledError) {
         await ctx.react("🚫").catch(() => {});
         return;

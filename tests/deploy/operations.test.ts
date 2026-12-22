@@ -87,7 +87,7 @@ esac
       db.close();
     }
 
-    const run = (script: string, source: string, backupDir: string, driveFailure: string) =>
+    const run = (script: string, source: string, backupDir: string, driveFailure: string, keep = "1") =>
       spawnSync("bash", [`scripts/${script}`], {
         cwd: root,
         env: {
@@ -95,11 +95,35 @@ esac
           DB_PATH: source,
           BACKUP_DIR: backupDir,
           BACKUP_RCLONE_REMOTE: "gdrive:test",
-          BACKUP_KEEP_COUNT: "1",
+          BACKUP_KEEP_COUNT: keep,
           DRIVE_FAILURE: driveFailure,
         },
         encoding: "utf8",
       });
+
+    const rotation = path.join(root, "rotation");
+    fs.mkdirSync(rotation);
+    for (let i = 0; i < 5; i++) {
+      const archive = path.join(rotation, `bot-old-${i}.db.gz`);
+      fs.writeFileSync(archive, "preserve");
+      fs.utimesSync(archive, 1, 1);
+    }
+    const before = fs.readdirSync(rotation);
+    for (const keep of ["0", "-1", "", "abc", "1+1", "08", "9".repeat(25)]) {
+      const invalid = run("backup-db.sh", dbPath, rotation, "", keep);
+      expect(invalid.status).toBe(1);
+      expect(invalid.stderr).toContain("BACKUP_KEEP_COUNT");
+      expect(invalid.stdout).toBe("");
+      expect(fs.readdirSync(rotation)).toEqual(before);
+    }
+    for (const keep of [4, 1]) {
+      const valid = run("backup-db.sh", dbPath, rotation, "list", String(keep));
+      expect(valid.status, valid.stderr).toBe(2);
+      expect(fs.readdirSync(rotation)).toHaveLength(keep);
+      // Allow the next test to run during the same second.
+      const latest = fs.readdirSync(rotation).find(name => !name.startsWith("bot-old-"))!;
+      fs.renameSync(path.join(rotation, latest), path.join(rotation, `bot-old-snapshot-${keep}.db.gz`));
+    }
 
     const listing = run("backup-db.sh", dbPath, path.join(root, "listing"), "list");
     expect(listing.status, listing.stderr).toBe(2);

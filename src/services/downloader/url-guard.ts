@@ -1,3 +1,4 @@
+import { withGroupSignal } from "../group-access.js";
 import { measure } from "../health/command-perf.js";
 import dns from "node:dns/promises";
 import fs from "node:fs";
@@ -186,13 +187,14 @@ export async function safeFetchFollowingRedirects(
   const maxRedirects = options.maxRedirects ?? 5;
   const timeoutMs = options.timeoutMs ?? 25_000;
   const timeout = AbortSignal.timeout(timeoutMs);
-  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+  const signal = withGroupSignal(options.signal ? AbortSignal.any([timeout, options.signal]) : timeout);
   const headers = new Headers(options.headers ?? DEFAULT_HTTP_HEADERS);
   let currentUrl = rawUrl;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
     signal.throwIfAborted();
     await assertSafePublicUrl(currentUrl);
+    signal.throwIfAborted();
     if (
       options.allowedRedirectDomains &&
       (!hostnameMatches(currentUrl, options.allowedRedirectDomains) ||

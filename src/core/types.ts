@@ -170,7 +170,7 @@ export interface MessageResponder {
     quotedRaw?: RawInboundMessage,
   ): Promise<string | undefined>;
   getProfilePictureUrl?(jid: string): Promise<string | null>;
-  getCachedSentMessage?(id: string | undefined | null): unknown;
+  getCachedSentMessage?(id: string | undefined | null, chatId: string): unknown;
 }
 
 /**

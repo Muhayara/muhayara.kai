@@ -1,3 +1,4 @@
+import { normalizeUserJid } from "../../utils/jid.js";
 import { LRUCache } from "lru-cache";
 import type { InboundMediaDescriptor } from "../../core/types.js";
 
@@ -167,7 +168,14 @@ export class ViewOnceCache {
   private readonly webRestrictedStubs: LRUCache<string, true>;
   private readonly waiters = new Map<string, Set<(vo: ViewOnceMediaDescriptor) => void>>();
 
-  constructor(options?: { readonly max?: number; readonly ttlMs?: number }) {
+  private readonly chatKey: (chat: string) => string;
+
+  private key(chat: string, id: string): string {
+    return JSON.stringify([this.chatKey(chat), id]);
+  }
+
+  constructor(options?: { readonly max?: number; readonly ttlMs?: number; chatKey?: (chat: string) => string }) {
+    this.chatKey = options?.chatKey ?? (chat => normalizeUserJid(chat) ?? chat);
     const max = options?.max ?? 500;
     const ttl = options?.ttlMs ?? 1000 * 60 * 60; // 60 menit
     this.store = new LRUCache<string, ViewOnceMediaDescriptor>({ max, ttl });
@@ -175,10 +183,12 @@ export class ViewOnceCache {
   }
 
   public remember(
-    msgId: string | null | undefined,
+    chatId: string,
+    id: string | null | undefined,
     rawMessage: Record<string, unknown> | null | undefined,
   ): boolean {
-    if (!msgId) return false;
+    if (!chatId || !id) return false;
+    const msgId = this.key(chatId, id);
     const extracted = extractViewOnceMedia(rawMessage);
     if (!extracted || !extracted.hasDownloadKeys) {
       return false;
@@ -196,25 +206,28 @@ export class ViewOnceCache {
     return true;
   }
 
-  public markWebRestrictedStub(msgId: string | null | undefined): void {
-    if (!msgId || this.store.has(msgId)) return;
+  public markWebRestrictedStub(chatId: string, id: string | null | undefined): void {
+    if (!chatId || !id) return;
+    const msgId = this.key(chatId, id);
+    if (this.store.has(msgId)) return;
     this.webRestrictedStubs.set(msgId, true);
   }
 
-  public wasWebRestrictedStub(msgId: string | null | undefined): boolean {
-    if (!msgId) return false;
-    return this.webRestrictedStubs.has(msgId);
+  public wasWebRestrictedStub(chatId: string, msgId: string | null | undefined): boolean {
+    return !!chatId && !!msgId && this.webRestrictedStubs.has(this.key(chatId, msgId));
   }
 
-  public get(msgId: string | null | undefined): ViewOnceMediaDescriptor | undefined {
+  public get(chatId: string, msgId: string | null | undefined): ViewOnceMediaDescriptor | undefined {
     if (!msgId) return undefined;
-    return this.store.get(msgId);
+    return this.store.get(this.key(chatId, msgId));
   }
 
   public waitFor(
-    msgId: string,
+    chatId: string,
+    id: string,
     timeoutMs: number = 5_500,
   ): Promise<ViewOnceMediaDescriptor | null> {
+    const msgId = this.key(chatId, id);
     const existing = this.store.get(msgId);
     if (existing) {
       return Promise.resolve({ ...existing, recoveredFromCache: true });
@@ -254,11 +267,12 @@ export class ViewOnceCache {
 }
 
 export function resolveQuotedViewOnceMedia(params: {
+  readonly chatId: string;
   readonly rawQuotedMessage: Record<string, unknown> | null | undefined;
   readonly stanzaId: string | null | undefined;
   readonly cache?: ViewOnceCache;
 }): ViewOnceMediaDescriptor | null {
-  const fromCache = params.cache?.get(params.stanzaId);
+  const fromCache = params.cache?.get(params.chatId, params.stanzaId);
   if (fromCache) {
     return {
       ...fromCache,

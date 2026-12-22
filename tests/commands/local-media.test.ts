@@ -6,6 +6,7 @@ import type { WASocket } from "@whiskeysockets/baileys";
 import pino from "pino";
 import sharp from "sharp";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createImgPromptCommand } from "../../src/commands/ai/imgprompt.js";
 import { createBratCommand } from "../../src/commands/media/brat.js";
 import { createBratVidCommand } from "../../src/commands/media/bratvid.js";
 import * as cloud from "../../src/services/media/cloudconvert.js";
@@ -172,6 +173,20 @@ it("animates one word and rejects overlong or invisible Brat input", async () =>
   for (const text of ["a ".repeat(25), "a".repeat(201), "\u200b"]) await cmd.run(f.ctx, [], text);
   expect(f.sendMedia).toHaveBeenCalledOnce();
   expect(f.reply).toHaveBeenCalledTimes(3);
+});
+
+it("never submits an image to Gemini if the upload notice has no message ID", async () => {
+  const f = fixture();
+  await sharp({ create: { width: 12, height: 12, channels: 3, background: "white" } }).png().toFile(f.input);
+  const analyzeStateless = vi.fn(async () => "test");
+  const cmd = createImgPromptCommand(f.service, { isConfigured: true, analyzeStateless });
+  const reply = vi.fn(async () => undefined);
+  await cmd.run({ ...f.ctx, reply }, [], "");
+  expect(reply).toHaveBeenCalledWith(expect.stringContaining("tidak diunggah"));
+  expect(analyzeStateless).not.toHaveBeenCalled();
+  expect(f.cleanup).toHaveBeenCalledOnce();
+  await cmd.run(f.ctx, [], "");
+  expect(analyzeStateless).toHaveBeenCalledOnce();
 });
 
 it("requires an API key and a successful notice before uploading", async () => {

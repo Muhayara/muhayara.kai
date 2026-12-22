@@ -1,3 +1,4 @@
+import { requireAccess, withGroupSignal } from "../group-access.js";
 import { beginProvider, providerSkipped } from "./provider-metrics.js";
 import { ProviderHealth, retryDelay } from "./provider-health.js";
 import fs from "node:fs";
@@ -309,6 +310,7 @@ export class JereXdKeyPool {
       const finish = beginProvider(route);
       lastError = null;
       try {
+        requireAccess();
         const res = await fetch(fullUrl, {
           method,
           headers: {
@@ -413,6 +415,7 @@ export class JereXdKeyPool {
         const form = new FormData();
         form.append("file", new Blob([fileBuf], { type: inputMime }), fileName);
 
+        requireAccess();
         const res = await fetch(fullUrl, {
           method: "POST",
           headers: {
@@ -420,7 +423,7 @@ export class JereXdKeyPool {
           },
           body: form,
           redirect: "error",
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: withGroupSignal(AbortSignal.timeout(timeoutMs)),
         });
 
         const meta = this.parseRateLimitHeaders(res, idx);

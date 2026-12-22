@@ -12,7 +12,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DB_FILE="${DB_PATH:-${REPO_DIR}/data/bot.db}"
 BACKUP_DIR="${BACKUP_DIR:-${REPO_DIR}/data/backups}"
-KEEP_COUNT="${BACKUP_KEEP_COUNT:-4}"
+KEEP_COUNT="${BACKUP_KEEP_COUNT-4}"
+# Validate before creating a snapshot or touching any existing archive. Avoid
+# Bash arithmetic on arbitrary input, octal literals and overflowing integers.
+if [[ ! "$KEEP_COUNT" =~ ^[1-9][0-9]{0,8}$ ]]; then
+  echo "[backup] BACKUP_KEEP_COUNT harus bilangan bulat positif (1–999999999)." >&2
+  exit 1
+fi
 
 if [ ! -f "${DB_FILE}" ]; then
   echo "[backup] Database tidak ditemukan di ${DB_FILE}, melewati backup." >&2

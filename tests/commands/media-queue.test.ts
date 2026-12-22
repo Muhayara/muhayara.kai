@@ -31,6 +31,12 @@ import type { BotContext, InboundMediaDescriptor } from "../../src/core/types.js
 import { commandChat, MediaJobQueue, MediaQueueFullError } from "../../src/services/media-job-queue.js";
 import { StickerService } from "../../src/services/media/sticker-service.js";
 
+function groupStore() {
+  const store = new BotDatabase(":memory:");
+  for (const jid of ["1@g.us", "2@g.us"]) store.addWhitelistedGroup({ jid, name: jid, addedBy: "test" });
+  return store;
+}
+
 function makeCtx(kind: "sticker" | "video" | "audio") {
   const media: InboundMediaDescriptor = {
     kind,
@@ -169,7 +175,7 @@ describe("Media queue admission", () => {
   });
 
   it("rotates group and DM commands in FIFO order per chat, even after a job fails", async () => {
-    const store = new BotDatabase(":memory:");
+    const store = groupStore();
     const registry = new CommandRegistry();
     const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
     const queue = new MediaJobQueue(1);
@@ -406,7 +412,7 @@ describe("Chat isolation and temp cleanup", () => {
   }
 
   it("limits queue control to sender + chat, returns slots immediately and preserves turns", async () => {
-    const store = new BotDatabase(":memory:");
+    const store = groupStore();
     const registry = new CommandRegistry();
     const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
     registry.register(createAntreanCommand(router.jobs));
@@ -472,7 +478,7 @@ describe("Chat isolation and temp cleanup", () => {
 
   it("cancels queued .dl and .toimg independently and cleans up without a failure reply", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-cancel-"));
-    const store = new BotDatabase(":memory:");
+    const store = groupStore();
     const registry = new CommandRegistry();
     const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
     const env = parseEnv({ OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "bot.db"), DOWNLOAD_CONCURRENCY: "1" });
@@ -518,7 +524,7 @@ describe("Chat isolation and temp cleanup", () => {
   });
 
   it("cancels only the waiting AI turn without consuming a provider request", async () => {
-    const store = new BotDatabase(":memory:");
+    const store = groupStore();
     const registry = new CommandRegistry();
     const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
     let release!: () => void;
@@ -552,7 +558,7 @@ describe("Chat isolation and temp cleanup", () => {
 
   it("shares one yt-dlp metadata process across ten requests but keeps quality choices local", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-shared-"));
-    const store = new BotDatabase(":memory:");
+    const store = groupStore();
     const binary = vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
     const lookup = vi.spyOn(ytDlp, "runYtDlp").mockResolvedValue({
       code: 0, timedOut: false, stderr: "",
@@ -594,7 +600,7 @@ describe("Chat isolation and temp cleanup", () => {
 
   it("keeps shared queued lookups alive until the last caller cancels", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-cancel-"));
-    const store = new BotDatabase(":memory:");
+    const store = groupStore();
     const binary = vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });
@@ -650,7 +656,7 @@ describe("Chat isolation and temp cleanup", () => {
 
   it("offers unverified targets on metadata timeout only with a backup and keeps the 1080p choice", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-lookup-"));
-    const store = new BotDatabase(":memory:");
+    const store = groupStore();
     const binary = vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
     const lookup = vi.spyOn(ytDlp, "runYtDlp").mockResolvedValue({ code: null, timedOut: true, stderr: "", stdout: "" });
     try {
@@ -721,7 +727,7 @@ describe("Chat isolation and temp cleanup", () => {
 
   it("isolates yt selection and cancellation across two groups, a DM and a second user", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-"));
-    const store = new BotDatabase(":memory:");
+    const store = groupStore();
     try {
       const downloader = new DownloaderService(parseEnv({ OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "test.db") }), store, pino({ level: "silent" }));
       vi.spyOn(downloader, "analyzeYoutube").mockImplementation(async url => ({
@@ -750,7 +756,7 @@ describe("Chat isolation and temp cleanup", () => {
 
   it("offers a verified lower resolution in its original chat and delivers only on confirmation", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-offer-"));
-    const store = new BotDatabase(":memory:");
+    const store = groupStore();
     try {
       const service = new DownloaderService(parseEnv({ OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "bot.db") }), store, pino({ level: "silent" }));
       const yt = createYtCommand(service);
@@ -817,7 +823,7 @@ describe("Chat isolation and temp cleanup", () => {
 
   it("protects queued files and job directories through upload and releases them on failure", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-clean-"));
-    const store = new BotDatabase(":memory:");
+    const store = groupStore();
     const registry = new CommandRegistry();
     const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
     const queue = new MediaJobQueue(1);

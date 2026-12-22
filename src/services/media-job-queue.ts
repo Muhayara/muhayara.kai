@@ -1,6 +1,7 @@
 import { outsideCommandPerf, queuedTask } from "./health/command-perf.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { CommandJobs, JobCancelledError } from "./command-jobs.js";
+import { accessRevoked, requireAccess } from "./group-access.js";
 import { ChatRotation } from "./chat-queue.js";
 
 // Bind the chat once at command dispatch, including jobs added after an await.
@@ -59,6 +60,7 @@ export class MediaJobQueue {
     // A shared lookup owns a separate ticket for each caller.
     register: typeof CommandJobs.register = CommandJobs.register,
   ): Promise<T> {
+    if (accessRevoked()) return Promise.reject(new JobCancelledError());
     if (this.isFull) return Promise.reject(new MediaQueueFullError());
 
     const chatId = commandChat.getStore() ?? "";
@@ -66,7 +68,10 @@ export class MediaJobQueue {
     // p-queue checks AbortSignal only at dequeue. Unlink here so a cancellation
     // releases capacity and settles the caller even if the active task stalls.
     const notify = onQueued ?? waitNotice.getStore();
-    const execute = queuedTask(notify ? () => waitNotice.run(notify, task) : task, this.stage);
+    const execute = queuedTask(async () => {
+      requireAccess();
+      return notify ? waitNotice.run(notify, task) : task();
+    }, this.stage);
     return new Promise<T>((resolve, reject) => {
       const notice = { waiting: true };
       const run = async () => {

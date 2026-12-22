@@ -289,6 +289,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   const rawQuoted = unwrapMessageObject(rawQuotedOriginal);
   const stanzaId = typeof contextInfo?.stanzaId === "string" ? contextInfo.stanzaId : null;
   const quotedViewOnce = resolveQuotedViewOnceMedia({
+    chatId,
     rawQuotedMessage: rawQuotedOriginal,
     stanzaId,
     cache: params.viewOnceCache,
@@ -303,7 +304,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
       (!quotedMedia?.pairedAudioMessage?.mediaKey || !quotedMedia.rawMediaMessage.mediaKey)
     ) {
       const cachedSent = unwrapMessageObject(
-        asRecord(params.responder.getCachedSentMessage?.(stanzaId)),
+        asRecord(params.responder.getCachedSentMessage?.(stanzaId, chatId)),
       );
       const cachedMedia = params.getRecentSoundSticker?.(chatId, stanzaId) ?? extractMediaFromMessage(cachedSent);
       if (cachedMedia?.kind === "sticker" && cachedMedia.pairedAudioMessage) {

@@ -1,7 +1,7 @@
 import { computeQueue } from "../../services/media/resources.js";
 import type { Command } from "../../core/types.js";
 import { analyze, type Analyzer } from "../../services/ai/analyze.js";
-import { readPhoto } from "../../services/media/local-media.js";
+import { LocalMediaError, readPhoto } from "../../services/media/local-media.js";
 import { mediaKind, runLocalJob, withInput, type LocalMedia } from "../media/local-job.js";
 
 export function createImgPromptCommand(service: LocalMedia, ai: Analyzer, prefix = "."): Command {
@@ -21,7 +21,8 @@ export function createImgPromptCommand(service: LocalMedia, ai: Analyzer, prefix
         const render = () => photo.resize({ width: 1280, height: 1280, fit: "inside", withoutEnlargement: true })
           .flatten({ background: "white" }).jpeg({ quality: 85 }).toBuffer();
         const buffer = await (meta.width * meta.height > 2_000_000 ? computeQueue.add(render) : render());
-        await ctx.reply("Foto dikirim ke Gemini untuk membuat prompt tanpa riwayat .ai.");
+        if (!await ctx.reply("Foto dikirim ke Gemini untuk membuat prompt tanpa riwayat .ai."))
+          throw new LocalMediaError("Pemberitahuan gagal dikirim. Foto tidak diunggah.");
         return analyze(ai, "prompt", buffer.toString("base64"));
       }));
     },

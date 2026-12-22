@@ -1,3 +1,4 @@
+import { requireAccess } from "../group-access.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import type { AppEnv } from "../../config/env.js";
@@ -17,6 +18,7 @@ const duplicate = "Permintaan ini sudah diproses. Periksa chat sebelum mencoba l
 const scope = new AsyncLocalStorage<{ quota: ApiQuota; id: string }>();
 
 export function reserveRequest(service: Service, step = "main") {
+  requireAccess();
   const current = scope.getStore();
   if (current) current.quota.reserve(service, current.id, step);
 }

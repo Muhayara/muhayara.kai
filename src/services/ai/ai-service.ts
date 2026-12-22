@@ -1,3 +1,4 @@
+import { requireAccess } from "../group-access.js";
 import { MediaJobQueue, MediaQueueFullError } from "../media-job-queue.js";
 import { readFile, stat } from "node:fs/promises";
 import { JobCancelledError } from "../command-jobs.js";
@@ -573,6 +574,7 @@ export class AiService {
     if (state.count >= MAX_CHAT_REQUESTS) throw new MediaQueueFullError();
     const version = state.version;
     const checkVersion = () => {
+      requireAccess();
       if (state.version !== version) throw new AiResetError("Permintaan lama dibatalkan karena sesi direset.");
     };
     const startedAt = Date.now();
