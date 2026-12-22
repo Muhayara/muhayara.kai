@@ -62,7 +62,7 @@ export class DownloaderService {
   private readonly maxMediaBytes: number;
   private readonly jerexdPool: JereXdKeyPool;
 
-  private readonly youtubeRequests = new Map<string, symbol>();
+  private readonly youtubeRequests = new Map<string, AbortController>();
   private readonly pendingYtByChatSender = new LRUCache<string, PendingYoutubeChoice>({
     max: 500,
     maxSize: 256 * 1024 * 1024,
@@ -119,16 +119,18 @@ export class DownloaderService {
     };
   }
 
-  public async withYoutubeRequest<T>(key: string, task: (current: () => boolean) => Promise<T>) {
-    const token = Symbol();
+  public async withYoutubeRequest<T>(key: string, task: (current: () => boolean, signal: AbortSignal) => Promise<T>) {
+    const token = new AbortController();
+    this.youtubeRequests.get(key)?.abort();
     this.youtubeRequests.set(key, token);
     this.pendingYtByChatSender.delete(key);
     const current = () => this.youtubeRequests.get(key) === token;
-    try { return await task(current); }
+    try { return await task(current, token.signal); }
     finally { if (current()) this.youtubeRequests.delete(key); }
   }
 
   public cancelYoutubeRequest(key: string): boolean {
+    this.youtubeRequests.get(key)?.abort();
     const active = this.youtubeRequests.delete(key);
     return this.pendingYtByChatSender.delete(key) || active;
   }
@@ -189,15 +191,16 @@ export class DownloaderService {
     return this.metrics.report(this.jerexdPool.health, this.jerexdPool.cooldowns(), this.jerexdPool.size);
   }
 
-  public async analyzeYoutube(url: string, onWaiting?: (id: string) => unknown) {
+  public async analyzeYoutube(url: string, onWaiting?: (id: string) => unknown, signal?: AbortSignal) {
     const canonical = canonicalYoutubeUrl(url);
-    const info = await this.metadata.lookup(canonical, () => this.metrics.run("metadata", () => analyzeYoutubeVideo({
+    const info = await this.metadata.lookup(canonical, sharedSignal => this.metrics.run("metadata", () => analyzeYoutubeVideo({
+      signal: sharedSignal,
       hasBackup: this.jerexdPool.hasKeys,
       logger: this.logger,
       health: this.jerexdPool.health,
       url: canonical,
       cookiesDir: this.env.cookiesDir,
-    })), onWaiting);
+    })), onWaiting, signal);
     return { ...info, url };
   }
 

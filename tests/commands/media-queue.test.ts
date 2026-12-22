@@ -795,6 +795,68 @@ describe("Chat isolation and temp cleanup", () => {
     }
   });
 
+  it.each(["cancel", "replace", "shared", "active"])("detaches metadata on .yt 0 or replacement (%s)", async mode => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-detach-"));
+    const store = groupStore();
+    const binary = vi.spyOn(ytDlp, "hasSystemBinary").mockReturnValue(true);
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const lookup = vi.spyOn(ytDlp, "runYtDlp").mockImplementation(async (_args, _timeout, _startup, signal) => {
+      await hold;
+      signal?.throwIfAborted();
+      return { code: 0, timedOut: false, stderr: "", stdout: '{"title":"fixture"}' };
+    });
+    const tasks: Promise<unknown>[] = [];
+    try {
+      const service = new DownloaderService(parseEnv({
+        OWNER_NUMBERS: "12345678", DB_PATH: path.join(root, "bot.db"), COOKIES_DIR: root, DOWNLOAD_CONCURRENCY: "1",
+      }), store, pino({ level: "silent" }));
+      const registry = new CommandRegistry();
+      const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store });
+      registry.register(createYtCommand(service));
+      registry.register(createAntreanCommand(router.jobs));
+      const first = { ...chat(a), quoted: null, isOwner: mode === "replace" };
+      const second = { ...chat(b), quoted: null };
+      const url = "https://youtu.be/Abcdef12345";
+      const newer = "https://youtu.be/abcdefghijk";
+      if (mode !== "active") tasks.push(service.analyzeYoutube("https://youtu.be/Busy0000001"));
+      tasks.push(router.dispatch({ ...first, text: ".yt " + url }));
+      if (mode === "shared" || mode === "active") tasks.push(router.dispatch({ ...second, text: ".yt " + url }));
+      const [old] = router.jobs.list(draftKey(first));
+      expect(old).toBeDefined();
+      if (mode === "replace") tasks.push(router.dispatch({ ...first, text: ".yt " + newer }));
+      else await router.dispatch({ ...first, text: ".yt 0" });
+      expect(router.jobs.list(draftKey(first)).some(job => job.id === old!.id)).toBe(false);
+      if (mode !== "replace") {
+        await router.dispatch({ ...first, text: ".antrean" });
+        expect(first.reply).toHaveBeenCalledWith(expect.stringContaining("Tidak ada pekerjaanmu"));
+      }
+      expect(service.getMetadataQueueStats().queued).toBe(mode === "shared" || mode === "replace" ? 1 : 0);
+      if (mode === "active") {
+        const signal = lookup.mock.calls[0]![3];
+        expect(signal?.aborted).toBe(false);
+        await router.dispatch({ ...second, text: ".yt 0" });
+        expect(signal?.aborted).toBe(true);
+        expect(router.jobs.list(draftKey(second))).toEqual([]);
+      }
+      release();
+      await Promise.all(tasks);
+      await vi.waitFor(() => expect(service.getMetadataQueueStats()).toMatchObject({ running: 0, queued: 0 }));
+      const queries = lookup.mock.calls.map(([args]) => args.at(-1)!);
+      expect(queries.filter(q => q.endsWith("Abcdef12345"))).toHaveLength(mode === "shared" || mode === "active" ? 1 : 0);
+      expect(service.getPendingYoutubeChoice(draftKey(first))?.url).toBe(mode === "replace" ? newer : undefined);
+      expect(service.getPendingYoutubeChoice(draftKey(second))?.url).toBe(mode === "shared" ? url : undefined);
+      if (mode === "active") expect(service.providerReport()).not.toContain("yt-dlp publik");
+    } finally {
+      release();
+      await Promise.allSettled(tasks);
+      binary.mockRestore();
+      lookup.mockRestore();
+      store.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("offers unverified targets on metadata timeout only with a backup and keeps the 1080p choice", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-lookup-"));
     const store = groupStore();

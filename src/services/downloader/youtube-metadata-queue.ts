@@ -1,15 +1,20 @@
-import { groupAccess, requireAccess } from "../group-access.js";
-import { CommandJobs, JobCancelledError } from "../command-jobs.js";
+import { groupAccess, requireAccess, withGroupSignal } from "../group-access.js";
+import { CommandJobs, JobCancelledError, replyGuard } from "../command-jobs.js";
 import { outsideCommandPerf, queuedTask } from "../health/command-perf.js";
 import { MediaJobQueue, MediaQueueFullError } from "../media-job-queue.js";
 import type { analyzeYoutubeVideo } from "./providers/youtube.js";
 
 type Metadata = Awaited<ReturnType<typeof analyzeYoutubeVideo>>;
+type FetchMetadata = (signal: AbortSignal) => Promise<Metadata>;
+type Subscriber = {
+  start: () => void;
+  resolve: (result: Metadata) => void;
+  reject: (error: unknown) => void;
+};
 type Lookup = {
-  result: Promise<Metadata>;
-  waiting: Set<() => void>;
+  controller: AbortController;
+  subscribers: Set<Subscriber>;
   cancel?: () => boolean;
-  subscribers: number;
 };
 
 // Bound both processes and retained command contexts for a single popular video.
@@ -27,70 +32,80 @@ export class YoutubeMetadataQueue {
     return { name: "Metadata YouTube", running: this.queue.pending, queued: this.queue.size };
   }
 
-  lookup(url: string, fetch: () => Promise<Metadata>, onWaiting?: (id: string) => unknown): Promise<Metadata> {
+  lookup(url: string, fetch: FetchMetadata, onWaiting?: (id: string) => unknown, signal?: AbortSignal): Promise<Metadata> {
     requireAccess();
+    if (signal?.aborted) return Promise.reject(new JobCancelledError());
     let entry = this.active.get(url);
     if (!entry) {
       if (this.queue.isFull) return Promise.reject(new MediaQueueFullError());
       // The shared fetch belongs to all subscribers. Only their tickets are group-scoped.
       entry = groupAccess.exit(() => this.enqueue(url, fetch));
     }
-    // A join does not need a new process or waiting slot.
-    if (entry.subscribers >= MAX_SUBSCRIBERS) return Promise.reject(new MediaQueueFullError());
-    return this.subscribe(url, entry, onWaiting);
+    if (entry.subscribers.size >= MAX_SUBSCRIBERS) return Promise.reject(new MediaQueueFullError());
+    const lifetime = signal ? withGroupSignal(signal) : groupAccess.getStore()?.signal;
+    return this.subscribe(url, entry, onWaiting, lifetime);
   }
 
-  private enqueue(url: string, fetch: () => Promise<Metadata>): Lookup {
-    const waiting = new Set<() => void>();
-    let cancel: Lookup["cancel"];
-    // Admission can start synchronously. The first caller subscribes after
-    // admission, while later callers may join a queued or a running job.
+  private enqueue(url: string, fetch: FetchMetadata): Lookup {
+    const entry: Lookup = { controller: new AbortController(), subscribers: new Set() };
+    this.active.set(url, entry);
     const result = outsideCommandPerf(() => this.queue.add(() => {
-      cancel = undefined;
-      for (const start of waiting) start();
-      waiting.clear();
-      return fetch();
+      entry.cancel = undefined;
+      for (const subscriber of entry.subscribers) subscriber.start();
+      return fetch(entry.controller.signal);
     }, undefined, remove => {
-      cancel = remove;
+      entry.cancel = remove;
       return undefined;
     }));
-    const entry: Lookup = { result, waiting, subscribers: 0, get cancel() { return cancel; } };
-    this.active.set(url, entry);
-    const clear = () => {
+    const settle = (deliver: (subscriber: Subscriber) => void) => {
       if (this.active.get(url) === entry) this.active.delete(url);
+      for (const subscriber of entry.subscribers) deliver(subscriber);
+      entry.subscribers.clear();
     };
-    // Never cache a result, rejection or timeout after this lookup settles.
-    void result.then(clear, clear);
+    void result.then(value => settle(s => s.resolve(value)), error => settle(s => s.reject(error)));
     return entry;
   }
 
-  private subscribe(url: string, entry: Lookup, onWaiting?: (id: string) => unknown): Promise<Metadata> {
-    entry.subscribers++;
-    const receive = queuedTask(async () => {
-      const result = await entry.result;
-      requireAccess();
-      return result;
-    }, "provider");
+  private subscribe(url: string, entry: Lookup, onWaiting?: (id: string) => unknown, signal?: AbortSignal): Promise<Metadata> {
+    // A detached caller must not be retained by the shared promise.
     return new Promise<Metadata>((resolve, reject) => {
-      const start = () => {
-        ticket?.start();
-        resolve(receive().finally(() => ticket?.finish()));
+      let receive!: (value: Metadata) => void;
+      let fail = reject;
+      const run = queuedTask(async () => {
+        const result = await new Promise<Metadata>((ok, error) => { receive = ok; fail = error; });
+        requireAccess();
+        return result;
+      }, "provider");
+      const detach = () => {
+        signal?.removeEventListener("abort", cancel);
+        ticket?.finish();
       };
-      const ticket = CommandJobs.register(() => {
-        if (!entry.waiting.delete(start)) return false;
-        entry.subscribers--;
-        if (!entry.waiting.size && entry.cancel?.()) this.active.delete(url);
-        reject(new JobCancelledError());
+      const cancel = () => {
+        if (!entry.subscribers.delete(subscriber)) return false;
+        detach();
+        const error = new JobCancelledError();
+        fail(error);
+        if (!entry.subscribers.size) {
+          if (this.active.get(url) === entry) this.active.delete(url);
+          if (entry.cancel) entry.cancel();
+          else entry.controller.abort(error);
+        }
         return true;
-      });
-      if (!entry.cancel) {
-        start();
-        return;
-      }
-      entry.waiting.add(start);
-      if (ticket && onWaiting) {
+      };
+      const ticket = CommandJobs.register(cancel);
+      const subscriber: Subscriber = {
+        start() { ticket?.start(); resolve(run()); },
+        resolve(value) { detach(); receive(value); },
+        reject(error) { detach(); fail(error); },
+      };
+      entry.subscribers.add(subscriber);
+      signal?.addEventListener("abort", cancel, { once: true });
+      if (signal?.aborted) cancel();
+      else if (!entry.cancel) subscriber.start();
+      else if (ticket && onWaiting) {
+        const waiting = () => !!entry.cancel && entry.subscribers.has(subscriber);
         void outsideCommandPerf(() => Promise.resolve()
-          .then(() => entry.waiting.has(start) ? onWaiting(ticket.id) : undefined)
+          .then(() => waiting() ? replyGuard.run(waiting, () => onWaiting(ticket.id)) : undefined)
           .catch(() => {}));
       }
     });

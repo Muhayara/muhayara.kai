@@ -116,6 +116,7 @@ function pauseFailedRoute(health: ProviderHealth | undefined, route: string, err
 type YoutubeTargets = Pick<YoutubeVideoInfo, "title" | "url" | "options"> & { readonly unverified: true };
 
 export async function analyzeYoutubeVideo(params: {
+  readonly signal?: AbortSignal;
   readonly hasBackup?: boolean;
   readonly logger?: Logger;
   readonly health?: ProviderHealth;
@@ -143,7 +144,9 @@ export async function analyzeYoutubeVideo(params: {
         lastErr = "Binary `yt-dlp` belum terpasang";
         break;
       }
-      const res = await measuredYtDlp(route, args, 9000);
+      params.signal?.throwIfAborted();
+      const res = await measuredYtDlp(route, args, 9000, undefined, params.signal);
+      params.signal?.throwIfAborted();
       if (res.code === 0 && res.stdout.trim().startsWith("{")) {
         rawJson = res.stdout;
         break;

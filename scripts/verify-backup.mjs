@@ -6,6 +6,41 @@ import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 
+// Keep the verifier standalone, including on hosts without a dist/ build.
+// Project the same columns as BotDatabase, even when a table is empty.
+// Optional tables are created by migrate() if absent. Views cannot replace them.
+function checkApplicationReads(db) {
+  const tables = new Map(db.prepare("PRAGMA main.table_list").all().map(row => [row.name, row.type]));
+  const check = (table, fields, clause = "", required = false, ...params) => {
+    if (!required && !tables.has(table)) return;
+    if (tables.get(table) !== "table") throw new Error(`Tabel aplikasi tidak tersedia: ${table}.`);
+    // Only hard-coded identifiers and clauses are used here. Never print row values.
+    const columns = new Set(db.prepare(`PRAGMA main.table_info(${table})`).all().map(col => col.name));
+    for (const field of fields.split(", ")) {
+      if (!columns.has(field)) throw new Error(`Kolom wajib tidak tersedia: ${table}.${field}.`);
+    }
+    db.prepare(`SELECT ${fields} FROM ${table} ${clause} LIMIT 1`).get(...params);
+    return columns;
+  };
+
+  check("whitelisted_users", "id, pn, lid, note, added_by, created_at", "ORDER BY id ASC", true);
+  const groups = check("whitelisted_groups", "jid, name, note, added_by, created_at", "ORDER BY created_at ASC, name ASC", true);
+  check("reminders", "id, chat_id, user_id, message, trigger_at, status, created_at",
+    "WHERE status = 'pending' AND trigger_at <= ? ORDER BY trigger_at ASC", true, Date.now());
+  check("jid_mappings", "lid, pn, updated_at");
+  check("blacklisted_groups", "jid, name, added_by, created_at");
+  check("command_stats", "command, count, last_used_at");
+  check("api_usage", "service, day, attempts, limited, retry_at");
+  check("api_reservations", "request_hash, expires");
+  check("settings", "key, value");
+  check("profile_names", "jid, name, updated_at");
+  check("download_stats", "user_id, platform, count, last_used_at");
+  check("audit_logs", "id, ts_ms, actor_id, actor_name, action, target, status, severity, detail_json");
+  check("ai_sessions", "chat_id, last_interaction_id, model, turns_count, updated_at");
+  // The two supported column migrations add settings_json and profile_names.priority.
+  return groups.has("settings_json");
+}
+
 function inspectSnapshot(filePath) {
   const db = new DatabaseSync(filePath, { readOnly: true });
   try {
@@ -18,6 +53,7 @@ function inspectSnapshot(filePath) {
       throw new Error("Ditemukan pelanggaran foreign key.");
     }
 
+    const hasSettings = checkApplicationReads(db);
     const whitelist = db.prepare(`
       SELECT count(*) AS users,
              count(CASE WHEN trim(lid) <> '' THEN 1 END) AS usersWithLid,
@@ -26,7 +62,9 @@ function inspectSnapshot(filePath) {
     `).get();
 
     const groupSettings = { custom: 0, defaults: 0, invalid: 0, antilink: 0, welcome: 0, goodbye: 0, muted: 0 };
-    for (const { settings_json: raw } of db.prepare("SELECT settings_json FROM whitelisted_groups").iterate()) {
+    const settings = hasSettings ? "SELECT settings_json FROM whitelisted_groups"
+      : "SELECT '{}' AS settings_json FROM whitelisted_groups";
+    for (const { settings_json: raw } of db.prepare(settings).iterate()) {
       let options;
       try {
         options = JSON.parse(raw);
@@ -97,6 +135,7 @@ if (!archive || extra.length > 0 || !/^bot-.+\.db\.gz$/.test(path.basename(archi
     const { whitelist, groupSettings, reminders } = await verifyArchive(archive);
     console.log(`Arsip: ${path.basename(archive)}`);
     console.log("Integritas: gzip dan SQLite OK, tanpa pelanggaran foreign key.");
+    console.log("Skema dan kueri baca aplikasi OK.");
     console.log(`Whitelist: ${whitelist.users} pengguna (${whitelist.usersWithLid} punya LID), ${whitelist.groups} grup.`);
     console.log(`Pengaturan grup: ${groupSettings.custom} berisi opsi, ${groupSettings.defaults} bawaan kosong, ${groupSettings.invalid} tidak valid.`);
     console.log(`Aktif per grup: antilink ${groupSettings.antilink}, welcome ${groupSettings.welcome}, goodbye ${groupSettings.goodbye}, mute ${groupSettings.muted}.`);

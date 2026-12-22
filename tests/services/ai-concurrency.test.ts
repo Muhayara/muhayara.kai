@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parseEnv } from "../../src/config/env.js";
 import { BotDatabase } from "../../src/services/db/store.js";
@@ -7,8 +11,8 @@ import { createLogger } from "../../src/utils/logger.js";
 
 let db: BotDatabase;
 const input = { chatId: "a", actorId: "user", actorName: "Test", prompt: "hello" };
-const makeAi = (create: InteractionClientLike["interactions"]["create"]) =>
-  new AiService(parseEnv({ OWNER_NUMBERS: "12345678" }), db, createLogger("silent"), undefined, { interactions: { create } });
+const makeAi = (create: InteractionClientLike["interactions"]["create"], store = db) =>
+  new AiService(parseEnv({ OWNER_NUMBERS: "12345678" }), store, createLogger("silent"), undefined, { interactions: { create } });
 function barrier() {
   let release!: () => void;
   const promise = new Promise<void>(resolve => { release = resolve; });
@@ -92,4 +96,55 @@ it("marks Gemini 429 once, blocking new calls during cooldown", async () => {
   expect(quota.check("ai", ["reset"], false)).toBeUndefined();
   expect(quota.check("tr", ["en"], false)).toContain("dibatasi");
   expect(create).toHaveBeenCalledOnce();
+});
+
+it.each(["1@g.us", "Grup A"])("forgets only the revoked grant on removal via %s, even after restart", async target => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wa-ai-revoke-"));
+  const file = path.join(tmp, "test.db");
+  const wait = barrier();
+  const create = vi.fn<InteractionClientLike["interactions"]["create"]>(async req => {
+    if (req.input === "late") await wait.promise;
+    return { id: String(req.input), output_text: "answer" };
+  });
+  const a = "1@g.us", b = "2@g.us", dm = "1234@s.whatsapp.net";
+  const grant = { jid: a, name: "Grup A", addedBy: "fixture" };
+  let db = new BotDatabase(file);
+  try {
+    db.addWhitelistedGroup(grant);
+    db.addWhitelistedGroup({ ...grant, jid: b, name: "Grup B" });
+    const ai = makeAi(create, db);
+    for (const chatId of [a, b, dm]) await ai.ask({ ...input, chatId, prompt: "first-" + chatId });
+    const old = ai.ask({ ...input, chatId: a, prompt: "late" });
+    const pending = ai.ask({ ...input, chatId: a, prompt: "queued" });
+    const results = Promise.allSettled([old, pending]);
+    await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(4));
+    expect(db.removeWhitelistedGroup(target).removed?.jid).toBe(a);
+    expect(db.getAiSession(a)).toBeNull();
+    db.addWhitelistedGroup(grant);
+    wait.release();
+    expect((await results).map(item => item.status)).toEqual(["rejected", "rejected"]);
+    expect(create).toHaveBeenCalledTimes(4);
+    db.close();
+    db = new BotDatabase(file);
+    const restarted = makeAi(create, db);
+    for (const chatId of [a, b, dm]) {
+      await restarted.ask({ ...input, chatId, prompt: "new" });
+      expect(create.mock.calls.at(-1)![0].previous_interaction_id).toBe(chatId === a ? undefined : "first-" + chatId);
+      expect(db.getAiSession(chatId)?.turnsCount).toBe(chatId === a ? 1 : 2);
+    }
+  } finally {
+    wait.release();
+    db.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+it("rolls back whitelist removal when the session cannot be deleted", () => {
+  const jid = "1@g.us";
+  db.addWhitelistedGroup({ jid, name: "test", addedBy: "fixture" });
+  const original = db.grants.capture(jid);
+  vi.spyOn(db, "clearAiSession").mockImplementationOnce(() => { throw new Error("unavailable"); });
+  expect(() => db.removeWhitelistedGroup(jid)).toThrow("unavailable");
+  expect(db.isGroupWhitelisted(jid)).toBe(true);
+  expect(original.signal.aborted).toBe(false);
 });

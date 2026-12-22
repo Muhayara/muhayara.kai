@@ -4,6 +4,19 @@
 
 ---
 
+## Prioritas 38–40 · Rencana dan verifikasi Bot 2
+
+- **38 · Memori AI.** Hapus sesi lokal dalam transaksi pencabutan whitelist. Uji pencabutan lewat nama dan JID, respons terlambat, penambahan ulang, restart, isolasi grup dan DM.
+- **39 · Pemulihan backup.** Validasi struktur dan kueri aplikasi di salinan sementara. Pastikan versi lama yang bisa dimigrasikan tetap lolos. Jika gagal, pertahankan arsip baik terakhir dan hentikan unggahan.
+- **40 · Metadata YouTube.** Lepas pemesan yang membatalkan atau mengganti pencarian. Bebaskan slot tunggu segera dan hentikan proses metadata jika tidak ada pemesan tersisa. Pertahankan permintaan yang masih dibutuhkan chat lain.
+
+### Hasil implementasi 38–40
+
+- **38 selesai.** Pencabutan melalui nama atau JID menghapus referensi `ai_sessions` bersama entri whitelist dalam satu transaksi. Jika penghapusan sesi gagal, akses tetap seperti semula. Uji setelah grup ditambahkan kembali dan database dibuka ulang memastikan jawaban lama tidak memulihkan sesi. Dua grup lain dan DM tetap memiliki konteks. Penghapusan hanya berlaku untuk referensi lokal saat pencabutan.
+- **39 selesai.** `scripts/verify-backup.mjs` memeriksa tabel dan kolom serta menjalankan kueri baca dari salinan sementara, termasuk ketika pengingat kosong. Skema lama yang mendukung penambahan `settings_json` dan `priority` tetap lolos. Pemulihan melalui BotDatabase membaca whitelist, pengaturan grup dan pengingat. Perubahan nama kolom `reminders.message` menghentikan publikasi, rotasi dan unggahan. Arsip baik terakhir tetap identik.
+- **40 selesai.** `.yt 0` dan penggantian pencarian melepas tiket sesuai chat dan pengirim. Uji pembatalan sebelum giliran menghasilkan nol proses untuk video tersebut. Dua grup berbagi satu pencarian ketika satu pemesan mundur. Proses metadata sintetis menerima SIGTERM saat pemesan terakhir batal. Unduhan media yang telah berjalan tetap lanjut. Uji 64 pemesan dengan 363 pembatalan kumulatif hanya membutuhkan satu pencarian untuk dua pemesan tersisa. Antrean akhir kosong.
+- **Verifikasi lokal.** Profil dan sesi Bot 2 diperiksa tanpa menautkan ulang. Dua simulasi tiga grup memakai SQLite sementara, soket WA dan Gemini tiruan, serta proses anak sintetis untuk yt-dlp dan rclone. Batas 768 MiB, dua CPU, swap nonaktif, puncak masing-masing 142,6 dan 132,9 MiB tanpa OOM. Tidak ada pesan WA sungguhan, akses VPS, panggilan provider berbayar atau perubahan database produksi. Typecheck, 389 tes Vitest dalam 39 berkas di batas yang sama, build, pemeriksaan perbedaan Git dan pemindaian rahasia lulus.
+
 ## Implementasi prioritas 35–37 · Bot 2
 
 - **35 · Privasi audit.** `.logs`, `.logexport` dan alias hanya menampilkan laporan di DM Owner. Grup mendapat petunjuk DM tanpa isi laporan atau pembuatan CSV. Anti-Link mencatat jenis tautan dan status penghapusan. Laporan, ringkasan dan CSV menyamarkan undangan lama. Data historis SQLite tetap utuh.

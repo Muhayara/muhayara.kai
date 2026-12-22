@@ -579,6 +579,7 @@ export class BotDatabase {
     this.sqlite.exec("BEGIN IMMEDIATE");
     try {
       this.sqlite.prepare("DELETE FROM whitelisted_groups WHERE jid = ?").run(jid);
+      this.clearAiSession(jid);
       // A negative ACK arriving after re-add must not requeue an old reminder.
       this.sqlite.prepare("UPDATE reminders SET status = 'cancelled' WHERE chat_id = ? AND status IN ('pending', 'unconfirmed')").run(jid);
       this.sqlite.exec("COMMIT");

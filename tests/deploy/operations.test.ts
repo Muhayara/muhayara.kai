@@ -1,3 +1,4 @@
+import { BotDatabase } from "../../src/services/db/store.js";
 import { backupReport } from "../../src/services/health/backup-status.js";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -75,14 +76,12 @@ esac
     fs.writeFileSync(path.join(root, "yt-dlp"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
 
     const dbPath = path.join(root, "bot.db");
+    new BotDatabase(dbPath).close();
     const db = new DatabaseSync(dbPath);
     try {
       db.exec(`
         CREATE TABLE sample (value INTEGER);
         INSERT INTO sample VALUES (7);
-        CREATE TABLE whitelisted_users (lid TEXT);
-        CREATE TABLE whitelisted_groups (settings_json TEXT);
-        CREATE TABLE reminders (status TEXT, trigger_at INTEGER);
       `);
     } finally {
       db.close();
@@ -161,9 +160,17 @@ esac
     const status = await backupReport(success, Date.now() + 8 * 86_400_000);
     expect(status).toContain("8 hari");
     expect(status).toContain("unggahan berhasil");
+    const [good] = fs.readdirSync(success.backupDir);
+    const goodPath = path.join(success.backupDir, good!);
+    const original = fs.readFileSync(goodPath);
     const bad = new DatabaseSync(dbPath);
-    try { bad.exec("DROP TABLE whitelisted_groups"); } finally { bad.close(); }
-    expect(run("backup-db.sh", dbPath, success.backupDir, "").status).toBe(1);
+    try { bad.exec("ALTER TABLE reminders RENAME COLUMN message TO renamed"); } finally { bad.close(); }
+    const rejected = run("backup-db.sh", dbPath, success.backupDir, "");
+    expect(rejected.status).toBe(1);
+    expect(rejected.stderr).toContain("reminders.message");
+    expect(rejected.stdout).not.toContain("ran-upload");
+    expect(fs.readdirSync(success.backupDir)).toEqual([good]);
+    expect(fs.readFileSync(goodPath)).toEqual(original);
     const failed = await backupReport(success);
     expect(failed).toContain("terakhir gagal");
     expect(failed).toContain("unggahan berhasil");

@@ -78,12 +78,14 @@ export function beginProvider(route: string) {
 
 export async function measuredYtDlp(route: string, ...args: Parameters<typeof runYtDlp>) {
   const finish = beginProvider(route);
+  const [, , , signal] = args;
   try {
     const result = await runYtDlp(...args);
+    signal?.throwIfAborted();
     finish?.(result.timedOut ? "timeout" : result.code === 0 ? undefined : result.stderr);
     return result;
   } catch (error) {
-    finish?.(error);
+    if (!signal?.aborted) finish?.(error);
     throw error;
   }
 }

@@ -138,11 +138,12 @@ export function createYtCommand(
       const targetUrl = urls[0];
       if (!targetUrl) return;
 
-      await downloader.withYoutubeRequest(key, async current => {
+      await downloader.withYoutubeRequest(key, async (current, signal) => {
         void ctx.react("🔍").catch(() => {});
         try {
           const info = await downloader.analyzeYoutube(targetUrl, id =>
             current() && ctx.reply(`Pencarian kualitas YouTube #${id} mengantre. Ketik \`${defaultPrefix}batal ${id}\` untuk membatalkan.`),
+            signal,
           );
           if (!current()) return;
           const lines = "unverified" in info ? [
@@ -171,8 +172,8 @@ export function createYtCommand(
           });
           await ctx.react("unverified" in info ? "📋" : "✅").catch(() => {});
         } catch (err) {
-          if (!current()) return;
           if (err instanceof JobCancelledError) throw err;
+          if (!current()) return;
           markCommandFailure();
           void ctx.react("❌").catch(() => {});
           const msg = err instanceof Error ? err.message : String(err);

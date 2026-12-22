@@ -31,7 +31,8 @@ export interface SpawnResult {
   readonly timedOut: boolean;
 }
 
-export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000, startMs?: number): Promise<SpawnResult> {
+export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000, startMs?: number, signal?: AbortSignal): Promise<SpawnResult> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   if (!hasSystemBinary("yt-dlp")) {
     return Promise.reject(
       new Error(
@@ -63,6 +64,7 @@ export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000, s
         child.kill("SIGKILL");
       }, 3_000).unref();
     };
+    signal?.addEventListener("abort", stop, { once: true });
     const timer = setTimeout(stop, timeoutMs);
     let startup = startMs ? setTimeout(stop, startMs) : undefined;
     let tail = "";
@@ -93,18 +95,21 @@ export function runYtDlp(args: readonly string[], timeoutMs: number = 180_000, s
       }
     });
 
-    child.on("error", (err) => {
+    const cleanup = () => {
+      signal?.removeEventListener("abort", stop);
       clearTimeout(timer);
       clearTimeout(startup);
       clearTimeout(forceKill);
-      reject(err);
+    };
+    child.on("error", (err) => {
+      cleanup();
+      reject(signal?.aborted ? signal.reason : err);
     });
 
     child.on("close", (code) => {
-      clearTimeout(timer);
-      clearTimeout(startup);
-      clearTimeout(forceKill);
-      resolve({ code, stdout, stderr, timedOut });
+      cleanup();
+      if (signal?.aborted) reject(signal.reason);
+      else resolve({ code, stdout, stderr, timedOut });
     });
   });
 }

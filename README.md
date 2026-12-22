@@ -4,7 +4,7 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
 
 ## Antrean dan reset AI
 
-`.ai` memproses satu giliran per chat dengan maksimal tiga permintaan termasuk yang aktif. Gemini berbagi dua slot aktif dan delapan tempat total dengan terjemahan, ringkasan serta prompt foto. Foto `.ai` baru diunduh setelah mendapat giliran. `.ai reset` mengabaikan jawaban lama dan pekerjaan yang menunggu dari sesi itu. Permintaan yang telanjur terkirim ke provider masih mungkin menggunakan kuota. Chat lain tidak ikut direset.
+`.ai` memproses satu giliran per chat dengan maksimal tiga permintaan termasuk yang aktif. Gemini berbagi dua slot aktif dan delapan tempat total dengan terjemahan, ringkasan serta prompt foto. Foto `.ai` baru diunduh setelah mendapat giliran. `.ai reset` mengabaikan jawaban lama dan pekerjaan yang menunggu dari sesi itu. Permintaan yang telanjur terkirim ke provider masih mungkin menggunakan kuota. Chat lain tidak ikut direset. Saat Owner mencabut whitelist grup, bot menghapus referensi sesi AI lokal grup itu dalam transaksi yang sama. Respons yang terlambat diabaikan. Grup yang diberi akses kembali memulai percakapan baru.
 
 Log operasional Pino menyamarkan identitas WhatsApp, alamat media sementara dan kredensial umum sebelum ditulis ke JSON atau pretty. Audit Owner tetap memakai identitas asli untuk pencarian dan ekspor.
 
@@ -162,7 +162,7 @@ Gunakan hanya file publik yang tepercaya, tanpa sandi atau login. File mengikuti
 | `.soundcloud` | yt-dlp (ekstrak audio) |
 | `.play`, `.spotify <judul>` | JereXD `play` → yt-dlp `ytsearch1` |
 
-Untuk `.yt <link>`, permintaan bersamaan dengan ID video yang sama berbagi satu pencarian kualitas. Setiap pengguna tetap memilih sendiri di chat asal. Pencarian metadata memiliki antrean terpisah dari unduhan, dengan jumlah proses aktif mengikuti `DOWNLOAD_CONCURRENCY` hingga maksimal dua. Hingga lima video lain dapat mengantre, dengan satu tempat disisakan untuk chat lain. Setiap pencarian menerima maksimal 64 pemohon. Gunakan `.antrean` dan `.batal <id>` saat menunggu. Pencarian yang masih mengantre dilepas jika pemohon terakhir membatalkan.
+Untuk `.yt <link>`, permintaan bersamaan dengan ID video yang sama berbagi satu pencarian kualitas. Setiap pengguna tetap memilih sendiri di chat asal. Pencarian metadata memiliki antrean terpisah dari unduhan, dengan jumlah proses aktif mengikuti `DOWNLOAD_CONCURRENCY` hingga maksimal dua. Hingga lima video lain dapat mengantre, dengan satu tempat disisakan untuk chat lain. Setiap pencarian menerima maksimal 64 pemohon. Gunakan `.antrean` dan `.batal <id>` saat menunggu. Ketik `.yt 0` tanpa mengutip pesan untuk membatalkan pencarian kualitas atau menu aktif di chat tersebut. Memulai pencarian baru juga melepas permintaan lama milikmu. Jika pemesan terakhir batal, bot langsung melepas slot tunggu atau menghentikan proses metadata yang sudah berjalan. Pencarian grup lain dan unduhan media yang sudah berjalan tetap lanjut.
 
 Untuk TikTok, lookup TikWM dibatasi 4,5 detik dan lookup JereXD 7 detik untuk seluruh key. Jika metadata TikWM menunjukkan durasi minimal 2 menit, bot mencoba versi H.264 publik hingga 15 detik sebelum mengunduh versi HD. Versi H.264 harus lolos pemeriksaan dimensi, durasi, dan audio. Jika percobaan itu gagal, bot kembali ke urutan unduhan biasa, termasuk versi standar jika HD gagal.
 
@@ -174,7 +174,7 @@ Untuk foto Instagram, bot menyimpan foto pertama yang berhasil diunduh sambil me
 node scripts/verify-backup.mjs ~/Downloads/bot-YYYYMMDD-HHMMSS.db.gz
 ```
 
-Skrip membaca satu arsip gzip, membuka salinan SQLite sementara dalam mode baca saja, dan melaporkan integritas database serta jumlah data whitelist, pengaturan grup, dan pengingat. Salinan dibersihkan setelah pemeriksaan. Status keluar `0` berarti pemeriksaan lulus.
+Skrip membaca satu arsip gzip, membuka salinan SQLite sementara dalam mode baca saja, dan melaporkan integritas database serta jumlah data whitelist, pengaturan grup, dan pengingat. Verifikasi juga memeriksa kolom wajib dan menjalankan kueri baca aplikasi, termasuk ketika tabel pengingat kosong. Versi lama tanpa `settings_json` memakai pengaturan grup bawaan saat diverifikasi. Jika verifikasi mingguan gagal, arsip lokal sebelumnya tetap tersimpan dan unggahan Drive dibatalkan. Salinan dibersihkan setelah pemeriksaan. Status keluar `0` berarti pemeriksaan lulus.
 
 ## Persyaratan Sistem
 - **Node.js** `>= 22.13.0`
