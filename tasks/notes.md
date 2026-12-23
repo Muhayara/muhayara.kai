@@ -4,6 +4,12 @@
 
 ---
 
+## Pemeriksaan suara putaran kedua .sac
+
+- Laporan dari video bersuara langsung pada HP dan Desktop. Tangkapan layar tidak memuat berkas sumber atau trek audio. Uji sintetis 9:16 dua detik menunjukkan WebP mengulang tanpa batas (ANIM 0) dengan satu putaran sekitar dua detik. Audio Opus dikirim terpisah melalui field 26. Pemutaran ulang oleh aplikasi belum terverifikasi.
+- Dua regresi terukur diperbaiki. Jalur pasangan visual + audio menambahkan keheningan hingga batas 30 detik (hasil awal 30,0025 detik untuk sumber 2 detik). Metadata durasi 15 detik dipotong ke 10 detik saat unggah. Tes kini memeriksa durasi, flag animasi, dan kecocokan SHA-256 audio sesudah serialisasi Baileys memakai unggahan tiruan.
+- Verifikasi perangkat yang tersisa. Buat stiker baru dari video yang sama di Bot 2 dan lewat pembuat bawaan WhatsApp jika tersedia. Bandingkan putaran kedua setelah satu ketukan ikon suara di HP dan Desktop. Stiker lama di favorit tidak ikut berubah.
+
 ## Implementasi 50–52 · Bot 2 · dasar 589da22
 
 - **50.** Pembatalan memakai satu UPDATE bersyarat pada status pending, pengirim dan grup aktif. Kebijakan awal yang dipilih membatasi Owner di grup ke pengingat sendiri, dengan pembatalan global hanya dari DM Owner. Pengguna lain lewat DM tetap dapat membatalkan pengingat sendiri dari semua chat. Nomor di luar cakupan mendapat balasan yang sama dengan nomor tidak ditemukan. Alias serta status yang sudah diklaim ikut diuji.

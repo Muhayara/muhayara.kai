@@ -424,6 +424,10 @@ export async function uploadAndBuildSoundSticker(params: {
   ensureSoundStickerProtoPatched();
   const baileysLogger = params.logger.child({ module: "sound-sticker" }, { level: "warn" });
 
+  // Keep the same duration range as the encoder, including clips longer than 10 s.
+  const seconds = params.audioSeconds && Number.isFinite(params.audioSeconds)
+    ? Math.min(30, Math.max(1, Math.round(params.audioSeconds)))
+    : undefined;
   const [stickerMedia, audioMedia] = await Promise.all([
     prepareWAMessageMedia(
       {
@@ -443,9 +447,7 @@ export async function uploadAndBuildSoundSticker(params: {
         audio: { url: params.audioFilePath },
         mimetype: "audio/ogg; codecs=opus",
         ptt: false,
-        ...(params.audioSeconds
-          ? { seconds: Math.min(10, Math.max(1, Math.round(params.audioSeconds))) }
-          : {}),
+        ...(seconds ? { seconds } : {}),
       },
       {
         upload: params.sock.waUploadToServer,
@@ -461,11 +463,8 @@ export async function uploadAndBuildSoundSticker(params: {
     throw new Error("Gagal menyiapkan upload media Opus untuk Sound Sticker.");
   }
 
-  if (params.audioSeconds && !audioMedia.audioMessage.seconds) {
-    audioMedia.audioMessage.seconds = Math.min(10, Math.max(1, Math.round(params.audioSeconds)));
-  } else if ((audioMedia.audioMessage.seconds ?? 0) > 10) {
-    audioMedia.audioMessage.seconds = 10;
-  }
+  if (seconds) audioMedia.audioMessage.seconds = seconds;
+  else if ((audioMedia.audioMessage.seconds ?? 0) > 30) audioMedia.audioMessage.seconds = 30;
 
   return buildSoundStickerMessageProto({
     stickerMessage: stickerMedia.stickerMessage,

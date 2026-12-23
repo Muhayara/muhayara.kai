@@ -22,6 +22,7 @@ import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 import {
   buildSoundStickerMessageProto,
+  uploadAndBuildSoundSticker,
   ensureSoundStickerProtoPatched,
   type StickerMessageWithAudio,
 } from "../../src/services/media/audio-sticker-proto.js";
@@ -974,6 +975,9 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
         expect(extracted.canvasWidth).toBe(512);
         expect(extracted.canvasHeight).toBe(512);
         expect(extracted.frames.length).toBeGreaterThanOrEqual(46);
+        expect(parseWebpChunks(webpBuf).find(c => c.fourCC === "ANIM")?.data.readUInt16LE(4)).toBe(0);
+        const loopMs = extracted.frames.reduce((sum, frame) => sum + frame.durationMs, 0);
+        expect(Math.abs(loopMs - 2000)).toBeLessThanOrEqual(5);
         expect(Math.max(...extracted.frames.map((frame) => frame.durationMs))).toBeLessThanOrEqual(45);
         expect(fs.statSync(soundSticker.audioFilePath).size).toBeGreaterThan(1_000);
 
@@ -989,6 +993,22 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
         }
       } finally {
         soundSticker.cleanup();
+      }
+
+      // Two-step path with the same timing. A duration limit must not become trailing silence.
+      const pair = await service.createSoundStickerFromPair({
+        actorId: "test", visualKind: "video", visualPath: sampleVideo,
+        audioInputPath: sampleVideo, cropMode: "center",
+      });
+      try {
+        const audio = await probeMediaFile(pair.audioFilePath);
+        expect(audio.durationSec).toBeCloseTo(2, 1);
+        expect(pair.audioSeconds).toBe(2);
+        const frames = extractAnimatedWebpFrames(fs.readFileSync(pair.stickerFilePath)).frames;
+        const loopMs = frames.reduce((sum, frame) => sum + frame.durationMs, 0);
+        expect(Math.abs(loopMs - audio.durationSec * 1000)).toBeLessThan(10);
+      } finally {
+        pair.cleanup();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1398,6 +1418,16 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
       });
       try {
         expect(stage1.audioSeconds).toBe(15);
+        const outbound = await uploadAndBuildSoundSticker({
+          ...stage1,
+          sock: { waUploadToServer: async () => ({ mediaUrl: "https://example.invalid/file", directPath: "/file" }) } as never,
+          logger: createLogger("silent"),
+        });
+        const decoded = proto.Message.decode(proto.Message.encode(outbound).finish());
+        const sticker = decoded.stickerMessage as StickerMessageWithAudio;
+        expect(sticker.audioMessage?.seconds).toBe(15);
+        expect(Buffer.from(sticker.audioMessage!.fileSha256!).toString("base64"))
+          .toBe(extractWhatsappExifJson(fs.readFileSync(stage1.stickerFilePath))?.["sound-sha256"]);
         expect(fs.statSync(stage1.stickerFilePath).size).toBeLessThan(950 * 1024);
       } finally {
         stage1.cleanup();

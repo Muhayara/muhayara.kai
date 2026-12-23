@@ -1151,7 +1151,7 @@ export class StickerService {
     inputPath: string,
     outPath: string,
     maxSeconds: number = this.maxSoundDurationSec,
-    audioLeadMs: number = 0,
+    videoTiming?: { leadMs: number },
   ): Promise<{
     readonly audioSeconds: number;
     readonly audioDurationMs: number;
@@ -1165,8 +1165,8 @@ export class StickerService {
     );
     // Aktifkan pre-lead hanya bila klip >= 1.2 detik agar klip super pendek tidak terpotong
     const effectiveLeadSec =
-      audioLeadMs > 0 && safeCapSec >= 1.2
-        ? Number(Math.min(0.18, audioLeadMs / 1000).toFixed(3))
+      videoTiming && videoTiming.leadMs > 0 && safeCapSec >= 1.2
+        ? Number(Math.min(0.18, videoTiming.leadMs / 1000).toFixed(3))
         : 0;
 
     const audioFilterChain = [
@@ -1175,7 +1175,8 @@ export class StickerService {
         ? [`atrim=start=${effectiveLeadSec}:duration=${safeCapSec}`, "asetpts=PTS-STARTPTS"]
         : [`atrim=start=0:duration=${safeCapSec}`, "asetpts=PTS-STARTPTS"]),
       "afade=t=in:st=0:d=0.003",
-      `apad=whole_dur=${safeCapSec}`,
+      // Only direct video has a known timeline. For pairs the cap is not a target length.
+      ...(videoTiming ? [`apad=whole_dur=${safeCapSec}`] : []),
     ].join(",");
 
     let lastStderr = "";
@@ -2025,7 +2026,7 @@ export class StickerService {
             params.videoPath,
             audioPath,
             clipSec,
-            SOUND_STICKER_VIDEO_AUDIO_LEAD_MS,
+            { leadMs: SOUND_STICKER_VIDEO_AUDIO_LEAD_MS },
           ),
         ]);
 
