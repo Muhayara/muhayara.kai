@@ -4,6 +4,12 @@
 
 ---
 
+## Cadangan MediaFire saat verifikasi Cloudflare
+
+- Jalur biasa tetap memakai halaman publik. Saat menerima `cf-mitigated: challenge`, periksa ID, status publik, sandi, kesiapan, ukuran dan SHA-256 melalui API MediaFire. Untuk berkas yang memenuhi syarat, kirim URL berbasis ID ke Prexzy tanpa nama file, parameter sesi atau kredensial. Unduhan tetap dari CDN MediaFire dengan pemeriksaan ID, batas transfer, ukuran akhir, hash dan format. Tidak memakai JereXD. Tautan perbaikan hanya memakai qkey.
+- Dua pengujian jaringan dengan profil Bot 2 dan SQLite sementara menghasilkan HTTP 403 challenge lalu HTTP 200 untuk metadata. Ukuran ZIP 4.161.479.760 byte melampaui batas 1024 MiB. Bot berhenti setelah 923 ms dan 2147 ms tanpa transfer ZIP, kenaikan statistik atau sisa berkas. Dalam probe terpisah Prexzy gagal pada ZIP tersebut, tetapi memberi tautan CDN pada ID contoh publik lain. Ketersediaan provider tidak terjamin.
+- Uji berkas kecil memakai respons sintetis dan simulasi konfirmasi WhatsApp. Satu pengiriman terhitung dan tidak ada berkas tersisa. Tidak ada pengiriman nyata atau akses VPS. Typecheck, build dan 452 tes di 41 berkas lulus.
+
 ## Tanda hubung otomatis pada .bratvid dan .brat
 
 - Pango menambahkan tanda hubung ketika kata panjang berganti baris. Nonaktifkan penyisipan otomatis di renderer bersama untuk pengukuran ukuran huruf dan seluruh frame. Pertahankan rata kiri, latar putih, pemenggalan baris, dan tanda yang diketik pengguna.

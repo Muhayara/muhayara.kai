@@ -27,26 +27,79 @@ export async function jsonUrl(url: string, hosts: readonly string[]) {
   return readProviderJson(response, 3 * 1024 * 1024);
 }
 
-type Source = { url: string; domains: string[]; name: string; bytes?: number };
+type Source = { url: string; domains: string[]; name: string; bytes?: number; sha256?: string };
 
-export function mediaFireButton(html: string) {
-  const tag = html.match(/<a\b[^>]{0,6000}\bid=["']downloadButton["'][^>]{0,6000}>/i)?.[0];
-  const raw = tag?.match(/\shref=["']([^"']+)["']/i)?.[1]?.replaceAll("&amp;", "&");
+function mediaFireCdn(raw: string | undefined) {
   if (!raw || !raw.startsWith("https://") || !hostnameMatches(raw, mf) ||
       !/^download[\w-]*\.mediafire\.com$/i.test(new URL(raw).hostname))
     throw new LocalMediaError("MediaFire tidak memberikan tautan unduh publik. Cek login, kata sandi atau masa berlaku.");
   return raw;
 }
 
-export async function mediaFire(raw: string): Promise<Source> {
+export function mediaFireButton(html: string) {
+  const tag = html.match(/<a\b[^>]{0,6000}\bid=["']downloadButton["'][^>]{0,6000}>/i)?.[0];
+  const raw = tag?.match(/\shref=["']([^"']+)["']/i)?.[1]?.replaceAll("&amp;", "&");
+  return mediaFireCdn(raw);
+}
+
+const mediaFireInfo = z.object({ response: z.object({
+  result: z.literal("Success"),
+  file_info: z.object({
+    quickkey: z.string(), filename: z.string().min(1).max(1024),
+    size: z.union([z.string().regex(/^\d+$/), z.number()]).pipe(z.coerce.number<string | number>().int().positive().safe()),
+    privacy: z.literal("public"), password_protected: z.literal("no"), ready: z.literal("yes"),
+    hash: z.string().regex(/^[a-f0-9]{64}$/i),
+  }),
+}) });
+const prexzyFile = z.object({
+  status: z.literal(true), type: z.literal("file"), file_key: z.string(),
+  download_url: z.string().max(4096),
+});
+
+async function mediaFireBackup(key: string, maxBytes: number): Promise<Source> {
+  // Verify public access and size first. Never forward a user's query string or session.
+  const infoUrl = "https://www.mediafire.com/api/1.5/file/get_info.php?quick_key=" + key + "&response_format=json";
+  const meta = mediaFireInfo.safeParse(await jsonUrl(infoUrl, mf).catch(() => null));
+  if (!meta.success || meta.data.response.file_info.quickkey !== key)
+    throw new LocalMediaError("Cloudflare meminta verifikasi. MediaFire belum mengonfirmasi file publik tanpa sandi.");
+  const info = meta.data.response.file_info;
+  if (info.size > maxBytes) {
+    const mib = 1024 * 1024;
+    throw new LocalMediaError(`Ukuran file MediaFire ${(info.size / mib).toFixed(1)} MiB melebihi batas bot ${maxBytes / mib} MiB. Gunakan tautan asli untuk mengunduh lewat browser.`);
+  }
+  const page = "https://www.mediafire.com/file/" + key + "/";
+  const api = "https://prexzyapis.com/download/mediafire?url=" + encodeURIComponent(page);
+  const result = prexzyFile.safeParse(await jsonUrl(api, ["prexzyapis.com"]).catch(() => null));
+  if (!result.success || result.data.file_key !== key)
+    throw new LocalMediaError("Cloudflare meminta verifikasi dan cadangan MediaFire belum berhasil. Coba lagi nanti.");
+  const url = mediaFireCdn(result.data.download_url);
+  if (!new URL(url).pathname.split("/").includes(key))
+    throw new LocalMediaError("Tautan cadangan tidak cocok dengan file MediaFire.");
+  return { url, domains: mf, name: info.filename, bytes: info.size, sha256: info.hash.toLowerCase() };
+}
+
+export async function mediaFire(raw: string, maxBytes: number): Promise<Source> {
   const link = publicUrl(raw, mf);
-  if (!/^\/(?:file|view)\/[a-z0-9]{8,32}(?:\/|$)/i.test(link.pathname))
+  const repair = link.pathname === "/download_repair.php";
+  const key = repair ? link.searchParams.get("qkey") : link.pathname.match(/^\/(?:file|view)\/([a-z0-9]{8,32})(?:\/|$)/i)?.[1];
+  if (!key || !/^[a-z0-9]{8,32}$/i.test(key))
     throw new LocalMediaError("Gunakan tautan satu file MediaFire, bukan folder.");
   link.search = "";
+  link.hash = "";
+  if (repair) {
+    link.host = "www.mediafire.com";
+    link.pathname = "/file/" + key + "/";
+  }
   const { response } = await safeFetchFollowingRedirects(link.href, { allowedRedirectDomains: mf, timeoutMs: 15000 });
+  if (response.status !== 429 && response.headers.get("cf-mitigated") === "challenge") {
+    await response.body?.cancel().catch(() => {});
+    return mediaFireBackup(key, maxBytes);
+  }
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    throw new LocalMediaError("File MediaFire tidak tersedia.");
+    if (response.status === 429) throw new LocalMediaError("MediaFire membatasi permintaan. Coba lagi nanti.");
+    if (response.status === 403) throw new LocalMediaError("MediaFire menolak akses. Periksa izin berbagi file.");
+    throw new LocalMediaError(`Halaman MediaFire tidak tersedia (HTTP ${response.status}).`);
   }
   const reader = response.body.getReader();
   let html = "";
@@ -106,8 +159,10 @@ export async function sharedFile(source: Source, filePath: string, maxBytes: num
   if (!name || /\.(exe|com|bat|cmd|msi|apk|jar|js|scr|ps1|sh|svg|html?|lnk|vbs|desktop|hta|php)(?:\.|$)/i.test(name))
     throw new LocalMediaError("Jenis file ini tidak didukung.");
   const ext = name.split(".").pop()!.toLowerCase();
-  const ok = await streamHttpDownload({ url: source.url, destPath: filePath, maxBytes,
-    allowPlainText: ext === "txt", allowedRedirectDomains: source.domains, signal: AbortSignal.timeout(90000) });
+  const ok = await streamHttpDownload({
+    url: source.url, destPath: filePath, maxBytes, expectedSha256: source.sha256,
+    allowPlainText: ext === "txt", allowedRedirectDomains: source.domains, signal: AbortSignal.timeout(90000),
+  });
   if (!ok) throw new LocalMediaError("Berkas unduhan kosong.");
   const size = (await stat(filePath)).size;
   if (!size || (source.bytes !== undefined && source.bytes !== size)) throw new LocalMediaError("File kosong atau tidak lengkap.");

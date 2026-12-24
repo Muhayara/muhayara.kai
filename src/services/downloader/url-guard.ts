@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { workspace, TempLimitError } from "./temp-budget.js";
 import { withGroupSignal } from "../group-access.js";
 import { measure } from "../health/command-perf.js";
@@ -256,6 +257,7 @@ export async function readProviderJson(response: Response, maxBytes = 2 * 1024 *
 }
 
 type DownloadRequest = {
+  readonly expectedSha256?: string;
   readonly maxRedirects?: number;
   readonly allowedRedirectDomains?: readonly string[];
   readonly allowPlainText?: boolean;
@@ -325,6 +327,7 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
   try { job?.claim(params.destPath, 0, expected); }
   catch (error) { await response.body.cancel().catch(() => {}); throw error; }
   const reader = response.body.getReader();
+  const digest = params.expectedSha256 ? createHash("sha256") : undefined;
   let written = 0;
   const output = fs.createWriteStream(params.destPath, { mode: 0o600 });
 
@@ -340,9 +343,11 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
           throw new FileTooLargeError(`> ${Math.floor(params.maxBytes / (1024 * 1024))} MB`);
         }
         job?.claim(params.destPath, written, expected);
+        digest?.update(value);
         yield value;
       }
     }, output);
+    if (digest && digest.digest("hex") !== params.expectedSha256) throw new Error("Checksum file tidak cocok.");
   } catch (err) {
     await reader.cancel().catch(() => {});
     // A source error can reject pipeline before the pending file open completes.

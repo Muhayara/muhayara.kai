@@ -136,7 +136,7 @@ Gunakan perintah khusus berikut di WhatsApp. `.dl` tetap memakai daftar platform
 | `.ttsticker <URL video>` | Pilih Bagikan lalu Salin tautan di TikTok. Bot membaca maksimal tiga halaman komentar publik dan mencari stiker asli. Komentar teks dan foto biasa dilewati. |
 | `.telesticker <URL paket>` | Baca paket `https://t.me/addstickers/NamaPaket` dengan token Telegram opsional. Mendukung WebP dan WebM. TGS dilewati. |
 | `.telesticker api <URL paket>` | Baca daftar paket melalui JereXD tanpa token Telegram. |
-| `.mediafire <URL>` | Unduh satu file dari halaman publik MediaFire dan kirim sebagai dokumen. |
+| `.mediafire <URL>` | Unduh satu file publik sebagai dokumen. Jika halaman menampilkan verifikasi Cloudflare, bot memeriksa metadata resmi lalu otomatis membagikan tautan berbasis ID file ke Prexzy untuk file publik tanpa sandi yang muat. Gunakan hanya untuk tautan yang boleh dibagikan ke pihak ketiga. |
 | `.terabox <URL>` | Baca informasi resmi satu file publik, lalu unduh bila penyedia mengembalikan tautan langsung. |
 | `.terabox api <URL>` | Izinkan JereXD menerima tautan berbagi publik jika TeraBox tidak mengembalikan tautan langsung. Ukuran hasil harus sama dengan metadata resmi. |
 

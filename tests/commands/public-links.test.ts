@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -79,6 +80,73 @@ it("downloads only the real MediaFire button and counts a confirmed document", a
   expect(db.getUserDownloadStats("alice")[0]?.platform).toBe("mediafire");
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(() => mediaFireButton(button.replace("mediafire.com", "mediafire.com.evil.test"))).toThrow();
+});
+
+const challenge = () => new Response("Just a moment...", { status: 403, headers: { "cf-mitigated": "challenge" } });
+const key = "abcdefgh12345";
+const info = (overrides = {}) => Response.json({ response: { result: "Success", file_info: {
+  quickkey: key, filename: "demo.txt", ready: "yes", privacy: "public", password_protected: "no",
+  size: "4", hash: createHash("sha256").update("test").digest("hex"), ...overrides,
+} } });
+const backup = (overrides = {}) => Response.json({
+  status: true, type: "file", file_key: key, download_url: "https://download1.mediafire.com/token/" + key + "/demo.txt",
+  ...overrides,
+});
+
+it("falls back on a Cloudflare challenge using only the verified public key", async () => {
+  const f = fixture();
+  incoming(challenge(), info(), backup(), new Response("test"));
+  await run(createMediaFireCommand(dl), f.ctx, "https://www.mediafire.com/download_repair.php?qkey=" + key + "&dkey=private");
+  const requests = fetcher.mock.calls.map(([url]) => String(url));
+  expect(requests[0]).toBe("https://www.mediafire.com/file/" + key + "/");
+  expect(requests.join(" ")).not.toMatch(/private|jerexd/i);
+  expect(new URL(requests[2]!).hostname).toBe("prexzyapis.com");
+  expect(new URL(requests[2]!).searchParams.get("url")).toBe(requests[0]);
+  expect(f.sent[0]?.toString()).toBe("test");
+  expect(db.getUserDownloadStats("alice")[0]?.platform).toBe("mediafire");
+});
+
+it.each([{ size: true }, { privacy: "private" }, { password_protected: "yes" },
+  { quickkey: "another" }, { hash: "" }])("does not share unverified files %o", async change => {
+  const f = fixture();
+  incoming(challenge(), info(change));
+  await run(createMediaFireCommand(dl), f.ctx, mf);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(f.sent).toHaveLength(0);
+});
+
+it("stops at the official size check on a regular MediaFire link", async () => {
+  const f = fixture();
+  incoming(challenge(), info({ size: "4161479760" }));
+  await run(createMediaFireCommand(dl), f.ctx, mf);
+  expect(f.reply.mock.calls[0]?.[0]).toContain("3968.7 MiB");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(db.getUserDownloadStats("alice")).toHaveLength(0);
+});
+
+it.each([403, 404, 429])("does not treat ordinary HTTP %i as a challenge", async status => {
+  incoming(new Response(null, { status }));
+  await run(createMediaFireCommand(dl), fixture().ctx, mf);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each([{ file_key: "other" }, { download_url: "https://download1.mediafire.com/other/file" },
+  { download_url: "https://example.org/" + key + "/demo.txt" }, { status: false }])(
+  "rejects unrelated backup responses %o", async change => {
+    const f = fixture();
+    incoming(challenge(), info(), backup(change));
+    await run(createMediaFireCommand(dl), f.ctx, mf);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(f.sent).toHaveLength(0);
+  });
+
+it("rejects substituted content of the same size without counting it", async () => {
+  const f = fixture();
+  incoming(challenge(), info(), backup(), new Response("fake"));
+  await run(createMediaFireCommand(dl), f.ctx, mf);
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  expect(f.sent).toHaveLength(0);
+  expect(db.getUserDownloadStats("alice")).toHaveLength(0);
 });
 
 it.each(["https://mediafire.com/folder/test", "https://evilmediafire.com/file/test", "http://localhost/file/demo",
