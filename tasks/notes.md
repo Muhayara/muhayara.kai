@@ -4,6 +4,13 @@
 
 ---
 
+## Pembagian otomatis file MediaFire besar
+
+- Tujuan dan implementasi — batasi penyimpanan tanpa memuat seluruh file ke RAM. Gunakan HTTP Range berurutan, satu transfer besar per proses, maksimum 32 bagian sebesar nilai terkecil antara 128 MiB dan `MAX_MEDIA_MB`. Periksa ruang unduhan dan enkripsi, ID, ukuran, rentang serta SHA-256 sebelum bagian terakhir. Tunggu konfirmasi tiap bagian lalu bersihkan direktori. Statistik bertambah sekali setelah semua bagian terkonfirmasi. Transfer terhenti harus diulang dari awal.
+- Uji jaringan profil Bot 2, SQLite sementara, dua bentuk tautan yang sama — metadata resmi mengonfirmasi 4.161.479.760 byte, halaman memberi HTTP 403 Cloudflare dan Prexzy memberi HTTP 500. Batas sampel 64 KiB, tidak ada byte ZIP yang didapat. Akses CDN dan dukungan Range untuk tautan ini belum terbukti. Uji lanjutan ketika provider kembali memberikan tautan CDN, tetap batasi sampel jaringan.
+- Simulasi Bot 2 lokal dengan 2 CPU, 768 MiB, enkripsi Baileys asli, CDN dan konfirmasi WhatsApp tiruan — 32 bagian sintetis dengan ukuran total yang sama, SHA-256 setelah digabung cocok, statistik sekali, tidak ada sisa file. Puncak memori cgroup sekitar 397 MiB, berkas sementara sekitar 256 MiB termasuk salinan terenkripsi. ZIP sintetis lain lolos `7z t` dengan 3 bagian. Tidak ada pesan WhatsApp nyata atau akses VPS.
+- Typecheck, build dan 464 tes di 41 berkas lulus. Uji terarah mencakup penolakan rentang yang salah, hash berbeda, konfirmasi gagal dan persaingan lintas grup.
+
 ## Cadangan MediaFire saat verifikasi Cloudflare
 
 - Jalur biasa tetap memakai halaman publik. Saat menerima `cf-mitigated: challenge`, periksa ID, status publik, sandi, kesiapan, ukuran dan SHA-256 melalui API MediaFire. Untuk berkas yang memenuhi syarat, kirim URL berbasis ID ke Prexzy tanpa nama file, parameter sesi atau kredensial. Unduhan tetap dari CDN MediaFire dengan pemeriksaan ID, batas transfer, ukuran akhir, hash dan format. Tidak memakai JereXD. Tautan perbaikan hanya memakai qkey.

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import { workspace, TempLimitError } from "./temp-budget.js";
 import { withGroupSignal } from "../group-access.js";
 import { measure } from "../health/command-perf.js";
@@ -256,7 +256,17 @@ export async function readProviderJson(response: Response, maxBytes = 2 * 1024 *
   }
 }
 
+export interface DownloadRange {
+  readonly start: number;
+  readonly end: number;
+  readonly total: number;
+  readonly digest: Hash;
+}
+
+export class InvalidRangeError extends Error {}
+
 type DownloadRequest = {
+  readonly range?: DownloadRange;
   readonly expectedSha256?: string;
   readonly maxRedirects?: number;
   readonly allowedRedirectDomains?: readonly string[];
@@ -290,8 +300,10 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
     throw new TempLimitError();
   }
   fs.mkdirSync(path.dirname(params.destPath), { recursive: true });
+  const range = params.range;
+  const headers = params.headers ?? DEFAULT_HTTP_HEADERS;
   const { response } = await safeFetchFollowingRedirects(params.url, {
-    headers: params.headers ?? DEFAULT_HTTP_HEADERS,
+    headers: range ? { ...headers, Range: `bytes=${range.start}-${range.end}`, "Accept-Encoding": "identity" } : headers,
     allowedRedirectDomains: params.allowedRedirectDomains,
     maxRedirects: params.maxRedirects,
     timeoutMs: params.timeoutMs ?? 45_000,
@@ -301,6 +313,16 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
   if (!response.ok || !response.body) {
     await response.body?.cancel().catch(() => {});
     throw new Error(`HTTP ${response.status}`);
+  }
+
+  // Never accept a full body, a compressed representation, or a different slice.
+  const rangeSize = range ? range.end - range.start + 1 : 0;
+  if (range && (response.status !== 206 ||
+      response.headers.get("content-range") !== `bytes ${range.start}-${range.end}/${range.total}` ||
+      (response.headers.get("content-encoding") ?? "identity") !== "identity" ||
+      (response.headers.has("content-length") && Number(response.headers.get("content-length")) !== rangeSize))) {
+    await response.body.cancel().catch(() => {});
+    throw new InvalidRangeError();
   }
 
   const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
@@ -323,7 +345,7 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
     }
   }
 
-  const expected = contentLength && /^\d+$/.test(contentLength) ? Number(contentLength) : 0;
+  const expected = range ? rangeSize : (contentLength && /^\d+$/.test(contentLength) ? Number(contentLength) : 0);
   try { job?.claim(params.destPath, 0, expected); }
   catch (error) { await response.body.cancel().catch(() => {}); throw error; }
   const reader = response.body.getReader();
@@ -339,14 +361,17 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
 
         if (value.byteLength) onProgress();
         written += value.byteLength;
+        if (range && written > rangeSize) throw new InvalidRangeError();
         if (written > params.maxBytes) {
           throw new FileTooLargeError(`> ${Math.floor(params.maxBytes / (1024 * 1024))} MB`);
         }
         job?.claim(params.destPath, written, expected);
+        range?.digest.update(value);
         digest?.update(value);
         yield value;
       }
     }, output);
+    if (range && written !== rangeSize) throw new InvalidRangeError();
     if (digest && digest.digest("hex") !== params.expectedSha256) throw new Error("Checksum file tidak cocok.");
   } catch (err) {
     await reader.cancel().catch(() => {});

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
@@ -343,4 +343,120 @@ it("charges public bytes through ACK without occupying a network slot", async ()
     expect(dl.tempBudget.snapshot()).toMatchObject({ total: 4, peaks: { total: 8 } });
   } finally { release?.(); await first; }
   expect(dl.tempBudget.snapshot().reserved).toBe(0);
+});
+
+const partSize = 5 * 1024 * 1024;
+function splitSource(data: Buffer, direct = false) {
+  const meta = info({ size: String(data.length), filename: "demo.zip",
+    hash: createHash("sha256").update(data).digest("hex") });
+  if (direct) {
+    incoming(new Response(button.replace("/test/", "/" + key + "/")),
+      new Response("", { headers: { "content-length": String(data.length) } }), meta);
+  } else incoming(challenge(), meta, backup());
+}
+
+function sliceResponse(data: Buffer, i: number, overrides: Record<string, string> = {}) {
+  const first = i * partSize, end = Math.min(first + partSize, data.length);
+  return new Response(new Uint8Array(data.subarray(first, end)), { status: 206, headers: {
+    "content-range": `bytes ${first}-${end - 1}/${data.length}`, ...overrides,
+  } });
+}
+
+it.each([true, false])("sends ordered MediaFire parts one at a time and counts once, direct=%s", async direct => {
+  const data = Buffer.alloc(2 * partSize + 111, 1);
+  data.write("PK"); data.write("<not a header>", partSize);
+  splitSource(data, direct);
+  incoming(...[0, 1, 2].map(i => sliceResponse(data, i)));
+  const f = fixture();
+  const paths: string[] = [];
+  const joined = createHash("sha256");
+  f.sendMedia.mockImplementation(async (payload, options) => {
+    const i = paths.length;
+    expect(options).toEqual({ requireAck: true });
+    expect(payload).toMatchObject({ kind: "document", fileName: "demo.zip.00" + (i + 1) });
+    expect(paths.some(p => existsSync(p))).toBe(false);
+    expect(activeTempPaths().has(payload.filePath)).toBe(true);
+    expect(dl.getQueueStats().running).toBe(0);
+    expect(dl.tempBudget.snapshot().files).toBe(1);
+    expect(fetcher).toHaveBeenCalledTimes(4 + i);
+    const h = new Headers(fetcher.mock.calls.at(-1)![1]?.headers);
+    expect(h.get("range")).toBe(`bytes=${i * partSize}-${Math.min((i + 1) * partSize, data.length) - 1}`);
+    expect(h.get("accept-encoding")).toBe("identity");
+    joined.update(readFileSync(payload.filePath));
+    paths.push(payload.filePath);
+    return "ack";
+  });
+  await run(createMediaFireCommand(dl), f.ctx, mf);
+  expect(paths).toHaveLength(3);
+  expect(joined.digest("hex")).toBe(createHash("sha256").update(data).digest("hex"));
+  expect(dl.tempBudget.snapshot()).toMatchObject({ total: 0, peaks: { total: partSize } });
+  expect(db.getUserDownloadStats("alice")).toHaveLength(1);
+});
+
+it.each(["full", "shifted", "short", "encoded", "bad-header", "overrun"])(
+  "fails closed before sending an invalid MediaFire range (%s)", async mode => {
+    const data = Buffer.alloc(partSize + 1);
+    if (mode !== "bad-header") data.write("PK");
+    splitSource(data);
+    const headers = { "content-range": `bytes 0-${partSize - 1}/${data.length}` };
+    incoming(mode === "full" ? new Response("full body") :
+      mode === "shifted" ? sliceResponse(data, 0, { "content-range": "bytes 1-2/3" }) :
+      mode === "encoded" ? sliceResponse(data, 0, { "content-encoding": "gzip" }) :
+      mode === "bad-header" ? sliceResponse(data, 0) :
+      new Response(mode === "short" ? "PK" : new Uint8Array(data), { status: 206, headers }));
+    const f = fixture();
+    await run(createMediaFireCommand(dl), f.ctx, mf);
+    expect(f.sendMedia).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(dl.tempBudget.snapshot().reserved).toBe(0);
+    expect(db.getUserDownloadStats("alice")).toHaveLength(0);
+  });
+
+it.each(["hash", "ack", "cdn"])("stops partial delivery on %s failure", async mode => {
+  const data = Buffer.alloc(partSize + 1);
+  data.write("PK");
+  splitSource(data);
+  incoming(sliceResponse(data, 0));
+  data[partSize] = 1;
+  incoming(mode === "cdn" ? new Response(null, { status: 403 }) : sliceResponse(data, 1));
+  const f = fixture();
+  const record = vi.spyOn(dl, "recordDelivery");
+  if (mode === "ack") f.sendMedia.mockResolvedValueOnce(undefined);
+  await run(createMediaFireCommand(dl), f.ctx, mf);
+  expect(f.sendMedia).toHaveBeenCalledOnce();
+  expect(fetcher).toHaveBeenCalledTimes(mode === "ack" ? 4 : 5);
+  expect(f.reply.mock.calls.at(-1)?.[0]).toContain(mode === "ack" ? "0/2" : "1/2");
+  expect(record).toHaveBeenCalledWith("alice", "mediafire", mode === "ack" ? 0 : 1, 2, true);
+  expect(db.getUserDownloadStats("alice")).toHaveLength(0);
+  expect(dl.tempBudget.snapshot().reserved).toBe(0);
+});
+
+it("keeps the multipart slot through ACK, releases it on failure and lets small files through", async () => {
+  const cmd = createMediaFireCommand(dl);
+  const data = Buffer.alloc(partSize + 10);
+  data.write("PK");
+  const a = fixture(), b = fixture(), c = fixture();
+  let release!: () => void;
+  a.sendMedia.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(undefined); }));
+  splitSource(data);
+  incoming(sliceResponse(data, 0));
+  const pending = run(cmd, a.ctx, mf);
+  try {
+    await vi.waitFor(() => expect(a.sendMedia).toHaveBeenCalledOnce());
+    splitSource(data);
+    await run(cmd, { ...b.ctx, chatId: "b@g.us" }, mf);
+    expect(b.reply.mock.calls[0]?.[0]).toContain("masih berjalan");
+    expect(b.sendMedia).not.toHaveBeenCalled();
+    incoming(new Response(button), new Response("small"));
+    await run(cmd, { ...c.ctx, chatId: "c@g.us" }, mf);
+    expect(c.sent[0]?.toString()).toBe("small");
+  } finally {
+    release?.();
+    await pending;
+  }
+  splitSource(data);
+  incoming(sliceResponse(data, 0), sliceResponse(data, 1));
+  await run(cmd, b.ctx, mf);
+  expect(b.sent).toHaveLength(2);
+  expect(dl.tempBudget.snapshot().files).toBe(0);
 });

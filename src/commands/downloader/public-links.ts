@@ -1,4 +1,4 @@
-import { onAccessRevoked, requireAccess } from "../../services/group-access.js";
+import { accessRevoked, onAccessRevoked, requireAccess } from "../../services/group-access.js";
 import { workspace, TempLimitError } from "../../services/downloader/temp-budget.js";
 import { randomUUID } from "node:crypto";
 import { rm, stat, writeFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import type { BotContext, Command, OutboundMediaPayload } from "../../core/types
 import { tempPath } from "../../services/active-temp.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
-import { mediaFire, sharedFile, teraBox } from "../../services/downloader/shared-files.js";
+import { mediaFirePart, prepareMediaFire, sharedFile, teraBox } from "../../services/downloader/shared-files.js";
 import { fetchSticker, renderSticker, stickerType, telegramPack, tikTokPack,
   type Pack, type StickerSource } from "../../services/downloader/sticker-packs.js";
 import { FileTooLargeError } from "../../services/downloader/url-guard.js";
@@ -48,25 +48,60 @@ async function send(ctx: BotContext, payload: OutboundMediaPayload) {
 }
 
 export function fileCommand(name: FileCmd, dl: PublicDownloads, prefix: string): Command {
+  let splitting = false;
   const usage = name + (name === "terabox" ? " [api]" : "") + " <URL>";
   return {
     name, category: "downloader", permission: "whitelist", cooldownMs: 4000, usage,
-    description: name === "mediafire" ? "Unduh file publik MediaFire. Jika Cloudflare meminta verifikasi, ID file diteruskan ke Prexzy." :
+    description: name === "mediafire" ? "Unduh file publik MediaFire. File besar dibagi otomatis. Jika Cloudflare meminta verifikasi, ID file diteruskan ke Prexzy." :
       "Unduh satu file publik TeraBox. Opsi api mengizinkan cadangan JereXD.",
     async run(ctx, args) {
       const api = name === "terabox" && args[0] === "api";
       const link = args[api ? 1 : 0];
       if (args.length !== (api ? 2 : 1) || !link) { await ctx.reply("Gunakan " + prefix + usage); return; }
       const max = dl.maxWhatsappMb * 1024 * 1024;
+      let confirmed = 0;
+      let total = 1;
+      let ownsSlot = false;
+      const pathFor = (root: string) => tempPath(root, "public_" + randomUUID() + ".bin");
+      const deliver = async (payload: OutboundMediaPayload) => {
+        requireAccess();
+        await send(ctx, payload);
+        confirmed++;
+      };
       try {
-        await dl.queuePublic(async root => {
-          const source = name === "mediafire" ? await mediaFire(link, max) :
-            await teraBox(link, max, api ? dl.publicBackup.bind(dl) : undefined, prefix);
-          const file = tempPath(root, "public_" + randomUUID() + ".bin");
-          return sharedFile(source, file, max);
-        }, wait(ctx), payload => send(ctx, payload));
-        dl.recordDelivery(ctx.senderId, name, 1, 1, false);
-      } catch (err) { await failure(ctx, err, dl.maxWhatsappMb); }
+        const result = await dl.queuePublic(async root => {
+          if (name === "mediafire") return prepareMediaFire(link, pathFor(root), max);
+          const source = await teraBox(link, max, api ? dl.publicBackup.bind(dl) : undefined, prefix);
+          return sharedFile(source, pathFor(root), max);
+        }, wait(ctx), async payload => {
+          if (payload.kind === "document") await deliver(payload);
+        });
+        if (result.kind === "parts") {
+          if (splitting) throw new LocalMediaError("Ada transfer MediaFire besar yang masih berjalan. Coba lagi nanti.");
+          splitting = ownsSlot = true;
+          total = result.total;
+          const notice = await ctx.reply(
+            `MediaFire • ${(result.info.bytes / 1048576).toFixed(1)} MiB dibagi menjadi ${total} bagian. ` +
+            "Tunggu semua bagian sebelum menggabungkan. Jangan ubah nama file.",
+            { linkPreview: false },
+          );
+          if (!notice) throw new LocalMediaError("Pemberitahuan gagal dikirim. Transfer dibatalkan.");
+          // Each part takes a fresh turn. queuePublic cleans it up after the ACK
+          // before we request the next range, even when another group is waiting.
+          for (let i = 0; i < total; i++) {
+            requireAccess();
+            await dl.queuePublic(root => mediaFirePart(result, i, pathFor(root)), () => {}, deliver);
+          }
+        }
+        dl.recordDelivery(ctx.senderId, name, confirmed, total, false);
+      } catch (err) {
+        if (ownsSlot) dl.recordDelivery(ctx.senderId, name, confirmed, total, true);
+        if (accessRevoked()) return;
+        const progress = ownsSlot ? `${confirmed}/${total} bagian terkonfirmasi. Transfer terhenti. Jangan gabungkan bagian yang belum lengkap.\n` : "";
+        await failure(ctx, err, dl.maxWhatsappMb, progress);
+      } finally {
+        if (ownsSlot) splitting = false;
+      }
     },
   };
 }

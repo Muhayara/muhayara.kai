@@ -1,7 +1,10 @@
-import { open, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { open, stat, statfs } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
 import { z } from "zod";
 import { LocalMediaError } from "../media/local-media.js";
-import { FileTooLargeError, hostnameMatches, readProviderJson, safeFetchFollowingRedirects, streamHttpDownload } from "./url-guard.js";
+import { type DownloadRange, FileTooLargeError, InvalidRangeError, hostnameMatches, readProviderJson, safeFetchFollowingRedirects, streamHttpDownload } from "./url-guard.js";
 
 export type Backup = (route: "stickertele" | "terabox", url: string) => Promise<unknown>;
 const mf = ["mediafire.com"];
@@ -28,6 +31,11 @@ export async function jsonUrl(url: string, hosts: readonly string[]) {
 }
 
 type Source = { url: string; domains: string[]; name: string; bytes?: number; sha256?: string };
+type MediaFireSource = Source & { key: string };
+
+const MiB = 1024 * 1024;
+const maxParts = 32;
+const mediaFirePartBytes = (limit: number) => Math.min(limit, 128 * MiB);
 
 function mediaFireCdn(raw: string | undefined) {
   if (!raw || !raw.startsWith("https://") || !hostnameMatches(raw, mf) ||
@@ -56,29 +64,33 @@ const prexzyFile = z.object({
   download_url: z.string().max(4096),
 });
 
-async function mediaFireBackup(key: string, maxBytes: number): Promise<Source> {
+async function verifiedInfo(key: string, partBytes: number) {
   // Verify public access and size first. Never forward a user's query string or session.
   const infoUrl = "https://www.mediafire.com/api/1.5/file/get_info.php?quick_key=" + key + "&response_format=json";
   const meta = mediaFireInfo.safeParse(await jsonUrl(infoUrl, mf).catch(() => null));
   if (!meta.success || meta.data.response.file_info.quickkey !== key)
-    throw new LocalMediaError("Cloudflare meminta verifikasi. MediaFire belum mengonfirmasi file publik tanpa sandi.");
+    throw new LocalMediaError("MediaFire belum mengonfirmasi ukuran dan integritas file publik tanpa sandi.");
   const info = meta.data.response.file_info;
-  if (info.size > maxBytes) {
-    const mib = 1024 * 1024;
-    throw new LocalMediaError(`Ukuran file MediaFire ${(info.size / mib).toFixed(1)} MiB melebihi batas bot ${maxBytes / mib} MiB. Gunakan tautan asli untuk mengunduh lewat browser.`);
+  if (info.size > maxParts * partBytes) {
+    throw new LocalMediaError(`Ukuran file MediaFire ${(info.size / MiB).toFixed(1)} MiB melebihi batas ${maxParts} bagian × ${partBytes / MiB} MiB.`);
   }
+  return { key, name: info.filename, bytes: info.size, sha256: info.hash.toLowerCase() };
+}
+
+async function mediaFireBackup(key: string, partBytes: number): Promise<MediaFireSource> {
+  const info = await verifiedInfo(key, partBytes);
   const page = "https://www.mediafire.com/file/" + key + "/";
   const api = "https://prexzyapis.com/download/mediafire?url=" + encodeURIComponent(page);
   const result = prexzyFile.safeParse(await jsonUrl(api, ["prexzyapis.com"]).catch(() => null));
   if (!result.success || result.data.file_key !== key)
-    throw new LocalMediaError("Cloudflare meminta verifikasi dan cadangan MediaFire belum berhasil. Coba lagi nanti.");
+    throw new LocalMediaError(`File MediaFire ditemukan (${(info.bytes / MiB).toFixed(1)} MiB), tetapi Cloudflare meminta verifikasi dan cadangan gagal. Coba lagi nanti.`);
   const url = mediaFireCdn(result.data.download_url);
   if (!new URL(url).pathname.split("/").includes(key))
     throw new LocalMediaError("Tautan cadangan tidak cocok dengan file MediaFire.");
-  return { url, domains: mf, name: info.filename, bytes: info.size, sha256: info.hash.toLowerCase() };
+  return { url, domains: mf, ...info };
 }
 
-export async function mediaFire(raw: string, maxBytes: number): Promise<Source> {
+async function mediaFire(raw: string, partBytes: number): Promise<MediaFireSource> {
   const link = publicUrl(raw, mf);
   const repair = link.pathname === "/download_repair.php";
   const key = repair ? link.searchParams.get("qkey") : link.pathname.match(/^\/(?:file|view)\/([a-z0-9]{8,32})(?:\/|$)/i)?.[1];
@@ -93,7 +105,7 @@ export async function mediaFire(raw: string, maxBytes: number): Promise<Source> 
   const { response } = await safeFetchFollowingRedirects(link.href, { allowedRedirectDomains: mf, timeoutMs: 15000 });
   if (response.status !== 429 && response.headers.get("cf-mitigated") === "challenge") {
     await response.body?.cancel().catch(() => {});
-    return mediaFireBackup(key, maxBytes);
+    return mediaFireBackup(key, partBytes);
   }
   if (!response.ok || !response.body) {
     await response.body?.cancel();
@@ -112,7 +124,7 @@ export async function mediaFire(raw: string, maxBytes: number): Promise<Source> 
     }
   } finally { await reader.cancel().catch(() => {}); }
   const url = mediaFireButton(html);
-  return { url, domains: mf, name: decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "") };
+  return { key, url, domains: mf, name: decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "") };
 }
 
 const listing = z.object({
@@ -154,18 +166,30 @@ const mime: Record<string, string> = {
   jpeg: "image/jpeg", webp: "image/webp", txt: "text/plain", zip: "application/zip",
 };
 
-export async function sharedFile(source: Source, filePath: string, maxBytes: number) {
+function safeFileName(source: Source) {
   const name = source.name.normalize("NFKC").replace(/[\p{C}\\/:*?"<>|]/gu, "_").trim().slice(-160);
   if (!name || /\.(exe|com|bat|cmd|msi|apk|jar|js|scr|ps1|sh|svg|html?|lnk|vbs|desktop|hta|php)(?:\.|$)/i.test(name))
     throw new LocalMediaError("Jenis file ini tidak didukung.");
+  return name;
+}
+
+export async function sharedFile(source: Source, filePath: string, maxBytes: number, range?: DownloadRange) {
+  const name = safeFileName(source);
   const ext = name.split(".").pop()!.toLowerCase();
   const ok = await streamHttpDownload({
-    url: source.url, destPath: filePath, maxBytes, expectedSha256: source.sha256,
+    url: source.url, destPath: filePath, maxBytes, range, expectedSha256: range ? undefined : source.sha256,
     allowPlainText: ext === "txt", allowedRedirectDomains: source.domains, signal: AbortSignal.timeout(90000),
   });
   if (!ok) throw new LocalMediaError("Berkas unduhan kosong.");
   const size = (await stat(filePath)).size;
-  if (!size || (source.bytes !== undefined && source.bytes !== size)) throw new LocalMediaError("File kosong atau tidak lengkap.");
+  if (!size || (!range && source.bytes !== undefined && source.bytes !== size)) throw new LocalMediaError("File kosong atau tidak lengkap.");
+  // A continuation has no file signature. Only validate magic bytes at offset zero.
+  if (!range?.start) await checkHeader(filePath, ext);
+  const mimetype = Object.hasOwn(mime, ext) ? mime[ext]! : "application/octet-stream";
+  return { kind: "document" as const, fileName: name, filePath, mimetype };
+}
+
+async function checkHeader(filePath: string, ext: string) {
   const handle = await open(filePath, "r");
   try {
     const header = Buffer.alloc(1024);
@@ -177,6 +201,59 @@ export async function sharedFile(source: Source, filePath: string, maxBytes: num
     if (/^\s*(?:<|\{\s*"|\[\s*\{|MZ|#!|\x7fELF)/i.test(header.toString("utf8")))
       throw new LocalMediaError("Respons bukan file unduhan yang didukung.");
   } finally { await handle.close(); }
-  const mimetype = Object.hasOwn(mime, ext) ? mime[ext]! : "application/octet-stream";
-  return { kind: "document" as const, fileName: name, filePath, mimetype };
+}
+
+// Keep the ordinary single-file path cheap. A large direct response is cancelled
+// by the byte guard before querying metadata and starting bounded range requests.
+export async function prepareMediaFire(raw: string, filePath: string, maxBytes: number) {
+  const partBytes = mediaFirePartBytes(maxBytes);
+  const source = await mediaFire(raw, partBytes);
+  if (!source.bytes || source.bytes <= partBytes) {
+    try {
+      return await sharedFile(source, filePath, partBytes);
+    } catch (err) {
+      if (!(err instanceof FileTooLargeError) || source.bytes ||
+          !new URL(source.url).pathname.split("/").includes(source.key)) throw err;
+    }
+  }
+  const info = source.bytes && source.sha256
+    ? { ...source, bytes: source.bytes, sha256: source.sha256 }
+    : { ...source, ...await verifiedInfo(source.key, partBytes) };
+  if (info.bytes <= partBytes || !new URL(info.url).pathname.split("/").includes(info.key))
+    throw new LocalMediaError("Ukuran atau ID file MediaFire tidak cocok.");
+  safeFileName(info);
+  return { kind: "parts" as const, info, partBytes, total: Math.ceil(info.bytes / partBytes), digest: createHash("sha256") };
+}
+
+export type MediaFireParts = Extract<Awaited<ReturnType<typeof prepareMediaFire>>, { kind: "parts" }>;
+
+export async function mediaFirePart(plan: MediaFireParts, index: number, filePath: string) {
+  const { info, partBytes, total, digest } = plan;
+  const start = index * partBytes;
+  const end = Math.min(start + partBytes, info.bytes) - 1;
+  // Baileys writes a second, encrypted copy in the OS temp directory.
+  // Leave headroom for other jobs, even if the two locations share a device.
+  const dir = dirname(filePath);
+  const temp = tmpdir();
+  const [a, b, disk, scratch] = await Promise.all([stat(dir), stat(temp), statfs(dir), statfs(temp)]);
+  const bytes = end - start + 1;
+  const reserve = bytes + 64 * MiB;
+  if (disk.bavail * disk.bsize < reserve + (a.dev === b.dev ? bytes : 0) ||
+      scratch.bavail * scratch.bsize < reserve)
+    throw new LocalMediaError("Ruang sementara tidak cukup untuk memproses bagian berikutnya.");
+  const range = { start, end, total: info.bytes, digest };
+  const document = await sharedFile(info, filePath, bytes, range).catch(err => {
+    if (err instanceof InvalidRangeError)
+      throw new LocalMediaError("Server tidak memberikan rentang byte yang diminta. Unduhan dihentikan.");
+    throw err;
+  });
+  if (index === total - 1 && digest.digest("hex") !== info.sha256)
+    throw new LocalMediaError("SHA-256 file tidak cocok. Hapus bagian yang sudah diterima.");
+  return {
+    ...document, mimetype: "application/octet-stream",
+    fileName: document.fileName + "." + String(index + 1).padStart(3, "0"),
+    caption: `Bagian ${index + 1}/${total}` + (index === total - 1
+      ? "\nSimpan semua bagian dalam satu folder. Di 7-Zip File Manager, pilih file .001 lalu File → Combine files (Gabungkan berkas)."
+      : ""),
+  };
 }
