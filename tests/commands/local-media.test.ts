@@ -146,6 +146,37 @@ it.each([false, true])("left aligns every wrapped Brat line and frame, animated=
   }
 });
 
+it.each([false, true])("only draws hyphens typed by the user in every Brat frame, animated=%s", async animated => {
+  const f = fixture();
+  const cmd = (animated ? createBratVidCommand : createBratCommand)(f.service);
+  for (const text of ["BULLSHIT", "BULL-SHIT"]) {
+    await cmd.run(f.ctx, [], text);
+    const frames = animated ? extractAnimatedWebpFrames(f.bytes()).frames.map(frame => frame.webpBytes) : [f.bytes()];
+    expect(frames).toHaveLength(animated ? 2 : 1);
+    for (const frame of frames) {
+      const pixels = await sharp(frame).removeAlpha().greyscale().raw().toBuffer();
+      // These capitals each occupy one run of columns per line. A dash adds a run.
+      const columns = new Uint8Array(512);
+      let glyphs = 0;
+      for (let y = 0; y <= 512; y++) {
+        let blank = true;
+        for (let x = 0; x < 512; x++) {
+          if (y < 512 && pixels[y * 512 + x]! < 128) {
+            columns[x] = 1;
+            blank = false;
+          }
+        }
+        if (!blank) continue;
+        for (let x = 0; x < 512; x++) {
+          if (columns[x] && !columns[x - 1]) glyphs++;
+        }
+        columns.fill(0);
+      }
+      expect(glyphs).toBe(text.length);
+    }
+  }
+});
+
 it("replaces every Brat frame with opaque pixels and ends exactly like the static sticker", async () => {
   const f = fixture();
   const text = "aku admin. kamu member";

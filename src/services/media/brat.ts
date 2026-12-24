@@ -12,7 +12,9 @@ const margin = 32;
 const area = canvas.width - 2 * margin;
 
 function lettering(phrase: string, size: number) {
-  const text = phrase.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const escaped = phrase.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  // Let Pango wrap long words without adding a hyphen at the line break.
+  const text = `<span insert_hyphens="false">${escaped}</span>`;
   return sharp({ text: {
     text, width: area, font: `sans ${size}`, wrap: "word-char", align: "left", rgba: true,
   } });

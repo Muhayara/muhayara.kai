@@ -4,6 +4,11 @@
 
 ---
 
+## Tanda hubung otomatis pada .bratvid dan .brat
+
+- Pango menambahkan tanda hubung ketika kata panjang berganti baris. Nonaktifkan penyisipan otomatis di renderer bersama untuk pengukuran ukuran huruf dan seluruh frame. Pertahankan rata kiri, latar putih, pemenggalan baris, dan tanda yang diketik pengguna.
+- Tes piksel sebelum perbaikan menemukan sembilan bentuk pada delapan huruf BULLSHIT. Setelah perbaikan, tes stiker statis dan setiap frame animasi lulus untuk BULLSHIT dan BULL-SHIT. Kedua frame contoh tambahan memerdekakan dan hkchoxtusutdyclfocyo juga diperiksa secara visual dari hasil build lokal.
+
 ## Perbaikan statistik dan audit .rvo · dasar ece518b
 
 - Hanya pengiriman yang dikonfirmasi menambah statistik. Input tanpa kutipan ditandai `missing_input` dan dihitung sebagai permintaan gagal meskipun balasan petunjuk terkirim. Media tidak tersedia, modul belum siap, tujuan DM invalid, berkas kosong, kegagalan unduh, penolakan dan hasil belum terkonfirmasi dibedakan.
