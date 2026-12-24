@@ -52,7 +52,7 @@ export function fileCommand(name: FileCmd, dl: PublicDownloads, prefix: string):
   const usage = name + (name === "terabox" ? " [api]" : "") + " <URL>";
   return {
     name, category: "downloader", permission: "whitelist", cooldownMs: 4000, usage,
-    description: name === "mediafire" ? "Unduh file publik MediaFire. File besar dibagi otomatis. Jika Cloudflare meminta verifikasi, ID file diteruskan ke Prexzy." :
+    description: name === "mediafire" ? "Unduh file publik MediaFire. File besar dibagi otomatis. Saat verifikasi Cloudflare, ID file dapat diteruskan ke Prexzy, DavidCyrilTech, BTCH, lalu JereXD." :
       "Unduh satu file publik TeraBox. Opsi api mengizinkan cadangan JereXD.",
     async run(ctx, args) {
       const api = name === "terabox" && args[0] === "api";
@@ -70,7 +70,7 @@ export function fileCommand(name: FileCmd, dl: PublicDownloads, prefix: string):
       };
       try {
         const result = await dl.queuePublic(async root => {
-          if (name === "mediafire") return prepareMediaFire(link, pathFor(root), max);
+          if (name === "mediafire") return prepareMediaFire(link, pathFor(root), max, dl.publicBackup.bind(dl));
           const source = await teraBox(link, max, api ? dl.publicBackup.bind(dl) : undefined, prefix);
           return sharedFile(source, pathFor(root), max);
         }, wait(ctx), async payload => {

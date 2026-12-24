@@ -106,7 +106,7 @@ it("falls back on a Cloudflare challenge using only the verified public key", as
   expect(db.getUserDownloadStats("alice")[0]?.platform).toBe("mediafire");
 });
 
-it.each([{ size: true }, { privacy: "private" }, { password_protected: "yes" },
+it.each([{ size: true }, { privacy: "private" }, { password_protected: "yes" }, { filename: "bad.exe" },
   { quickkey: "another" }, { hash: "" }])("does not share unverified files %o", async change => {
   const f = fixture();
   incoming(challenge(), info(change));
@@ -131,7 +131,7 @@ it.each([403, 404, 429])("does not treat ordinary HTTP %i as a challenge", async
 });
 
 it.each([{ file_key: "other" }, { download_url: "https://download1.mediafire.com/other/file" },
-  { download_url: "https://example.org/" + key + "/demo.txt" }, { status: false }])(
+  { download_url: "https://example.org/" + key + "/demo.txt" }])(
   "rejects unrelated backup responses %o", async change => {
     const f = fixture();
     incoming(challenge(), info(), backup(change));
@@ -139,6 +139,91 @@ it.each([{ file_key: "other" }, { download_url: "https://download1.mediafire.com
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(f.sent).toHaveLength(0);
   });
+
+const cdnUrl = "https://download2389.mediafire.com/token/" + key + "/demo.txt";
+it.each(["http", "timeout", "empty", "declined"])("uses DavidCyrilTech after Prexzy %s with only a public file ID", async mode => {
+  const f = fixture();
+  const jere = vi.spyOn(dl, "publicBackup");
+  incoming(challenge(), info());
+  if (mode === "timeout") fetcher.mockRejectedValueOnce(new DOMException("timeout", "TimeoutError"));
+  else incoming(mode === "http" ? new Response(null, { status: 500 }) :
+    mode === "empty" ? new Response("{}") : backup({ status: false }));
+  incoming(Response.json({ downloadLink: cdnUrl, filename: "unsafe.exe", owner: "ignored" }), new Response("test"));
+  await run(createMediaFireCommand(dl), f.ctx, mf + "?secret=private");
+  const requests = fetcher.mock.calls.map(([url]) => String(url));
+  const next = new URL(requests[3]!);
+  expect(next.origin + next.pathname).toBe("https://apis.davidcyriltech.my.id/mediafire");
+  expect([...next.searchParams]).toEqual([["url", "https://www.mediafire.com/file/" + key + "/"]]);
+  expect(requests.join(" ")).not.toMatch(/private|jerexd/i);
+  expect(requests[4]).toBe(cdnUrl);
+  expect(jere).not.toHaveBeenCalled();
+  expect(f.sendMedia.mock.calls[0]?.[0]).toMatchObject({ fileName: "demo.txt" });
+  expect(db.getUserDownloadStats("alice")).toHaveLength(1);
+});
+
+const missingDavid = () => new Response(null, { status: 404 });
+
+it("uses BTCH after DavidCyrilTech returns no link", async () => {
+  const f = fixture();
+  const jere = vi.spyOn(dl, "publicBackup");
+  incoming(challenge(), info(), new Response(null, { status: 500 }), missingDavid(),
+    Response.json({ status: true, url: cdnUrl }), new Response("test"));
+  await run(createMediaFireCommand(dl), f.ctx, mf + "?secret=private");
+  const url = new URL(String(fetcher.mock.calls[4]?.[0]));
+  expect(url.origin + url.pathname).toBe("https://backend1.tioo.eu.org/api/downloader/mediafire");
+  expect([...url.searchParams]).toEqual([["url", "https://www.mediafire.com/file/" + key + "/"]]);
+  expect(jere).not.toHaveBeenCalled();
+  expect(f.sent[0]?.toString()).toBe("test");
+});
+
+it("uses JereXD last when BTCH returns success without a URL", async () => {
+  const f = fixture();
+  const jere = vi.spyOn(dl, "publicBackup").mockResolvedValue({
+    statusCode: 200, status: true, data: { link: cdnUrl },
+  });
+  incoming(challenge(), info(), new Response(null, { status: 500 }), missingDavid(), Response.json({ status: true }), new Response("test"));
+  await run(createMediaFireCommand(dl), f.ctx, mf + "?dkey=private");
+  expect(jere).toHaveBeenCalledExactlyOnceWith("mediafire", "https://www.mediafire.com/file/" + key + "/");
+  expect(fetcher.mock.calls[5]?.[0]).toBe(cdnUrl);
+  expect(f.sent[0]?.toString()).toBe("test");
+  expect(db.getUserDownloadStats("alice")).toHaveLength(1);
+});
+
+it.each(["wrong-key", "other-host", "failed"])("rejects JereXD %s without leaking upstream errors", async mode => {
+  const f = fixture();
+  const jere = vi.spyOn(dl, "publicBackup");
+  if (mode === "failed") jere.mockRejectedValue(new Error("secret"));
+  else jere.mockResolvedValue({ statusCode: 200, status: true, data: {
+    link: mode === "wrong-key" ? cdnUrl.replace(key, "other") : cdnUrl.replace("mediafire.com", "other.test"),
+  } });
+  incoming(challenge(), info(), new Response(null, { status: 500 }), missingDavid(), Response.json({ status: true }));
+  await run(createMediaFireCommand(dl), f.ctx, mf);
+  expect(fetcher).toHaveBeenCalledTimes(5);
+  expect(f.reply.mock.calls[0]?.[0]).not.toContain("secret");
+  expect(f.sent).toHaveLength(0);
+  expect(db.getUserDownloadStats("alice")).toHaveLength(0);
+});
+
+it.each([{}, { url: cdnUrl.replace(key, "wrong") }, { url: cdnUrl.replace("https:", "http:") },
+  { url: cdnUrl.replace("mediafire.com", "mediafire.com.example") }, { url: cdnUrl, status: false }])(
+  "rejects an incomplete or untrusted BTCH response %o", async payload => {
+    const f = fixture();
+    incoming(challenge(), info(), new Response(null, { status: 500 }), missingDavid(), Response.json({ status: true, ...payload }));
+    await run(createMediaFireCommand(dl), f.ctx, mf);
+    expect(fetcher).toHaveBeenCalledTimes(5);
+    expect(f.sent).toHaveLength(0);
+    expect(db.getUserDownloadStats("alice")).toHaveLength(0);
+  });
+
+it("keeps the official checksum on BTCH and never follows a provider redirect", async () => {
+  const f = fixture();
+  incoming(challenge(), info(), new Response(null, { status: 302, headers: { location: "https://prexzyapis.com/other" } }),
+    missingDavid(), Response.json({ status: true, url: cdnUrl }), new Response("fake"));
+  await run(createMediaFireCommand(dl), f.ctx, mf);
+  expect(fetcher).toHaveBeenCalledTimes(6);
+  expect(fetcher.mock.calls[5]?.[0]).toBe(cdnUrl);
+  expect(f.sent).toHaveLength(0);
+});
 
 it("rejects substituted content of the same size without counting it", async () => {
   const f = fixture();
@@ -362,10 +447,14 @@ function sliceResponse(data: Buffer, i: number, overrides: Record<string, string
   } });
 }
 
-it.each([true, false])("sends ordered MediaFire parts one at a time and counts once, direct=%s", async direct => {
+it.each(["direct", "prexzy", "btch"])("sends ordered MediaFire parts one at a time and counts once via %s", async method => {
   const data = Buffer.alloc(2 * partSize + 111, 1);
   data.write("PK"); data.write("<not a header>", partSize);
-  splitSource(data, direct);
+  if (method === "btch") {
+    incoming(challenge(), info({ size: String(data.length), filename: "demo.zip",
+      hash: createHash("sha256").update(data).digest("hex") }), new Response(null, { status: 500 }),
+      missingDavid(), Response.json({ status: true, url: cdnUrl }));
+  } else splitSource(data, method === "direct");
   incoming(...[0, 1, 2].map(i => sliceResponse(data, i)));
   const f = fixture();
   const paths: string[] = [];
@@ -378,7 +467,7 @@ it.each([true, false])("sends ordered MediaFire parts one at a time and counts o
     expect(activeTempPaths().has(payload.filePath)).toBe(true);
     expect(dl.getQueueStats().running).toBe(0);
     expect(dl.tempBudget.snapshot().files).toBe(1);
-    expect(fetcher).toHaveBeenCalledTimes(4 + i);
+    expect(fetcher).toHaveBeenCalledTimes((method === "btch" ? 6 : 4) + i);
     const h = new Headers(fetcher.mock.calls.at(-1)![1]?.headers);
     expect(h.get("range")).toBe(`bytes=${i * partSize}-${Math.min((i + 1) * partSize, data.length) - 1}`);
     expect(h.get("accept-encoding")).toBe("identity");

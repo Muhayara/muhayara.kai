@@ -119,7 +119,7 @@ export class DownloaderService {
     }
   }
 
-  public async publicBackup(route: "stickertele" | "terabox", url: string) {
+  public async publicBackup(route: "stickertele" | "terabox" | "mediafire", url: string) {
     if (!this.jerexdPool.hasKeys) throw new LocalMediaError("JereXD belum dikonfigurasi oleh Owner.");
     await assertSafePublicUrl("https://api.jerexd.my.id");
     const { json } = await this.jerexdPool.requestJson({ path: "/api/downloader/" + route, query: { url } });

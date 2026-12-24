@@ -3,10 +3,12 @@ import { open, stat, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { requireAccess } from "../group-access.js";
 import { LocalMediaError } from "../media/local-media.js";
 import { type DownloadRange, FileTooLargeError, InvalidRangeError, hostnameMatches, readProviderJson, safeFetchFollowingRedirects, streamHttpDownload } from "./url-guard.js";
 
 export type Backup = (route: "stickertele" | "terabox", url: string) => Promise<unknown>;
+type MediaFireBackup = (route: "mediafire", url: string) => Promise<unknown>;
 const mf = ["mediafire.com"];
 const box = ["terabox.com", "terabox.app", "1024terabox.com", "teraboxlink.com", "teraboxapp.com",
   "teraboxshare.com", "teraboxurl.com", "terabox.fun", "teraboxcdn.com", "1024tera.com"];
@@ -63,6 +65,13 @@ const prexzyFile = z.object({
   status: z.literal(true), type: z.literal("file"), file_key: z.string(),
   download_url: z.string().max(4096),
 });
+const cdnLink = z.string().min(1).max(4096);
+const davidFile = z.object({ downloadLink: cdnLink, error: z.never().optional() });
+const btchFile = z.object({ status: z.literal(true), url: cdnLink });
+const jereFile = z.object({
+  statusCode: z.literal(200), status: z.literal(true),
+  data: z.object({ link: cdnLink }),
+});
 
 async function verifiedInfo(key: string, partBytes: number) {
   // Verify public access and size first. Never forward a user's query string or session.
@@ -77,20 +86,56 @@ async function verifiedInfo(key: string, partBytes: number) {
   return { key, name: info.filename, bytes: info.size, sha256: info.hash.toLowerCase() };
 }
 
-async function mediaFireBackup(key: string, partBytes: number): Promise<MediaFireSource> {
-  const info = await verifiedInfo(key, partBytes);
+async function resolvePublicLink(endpoint: string, page: string) {
+  requireAccess();
+  const api = new URL(endpoint);
+  api.searchParams.set("url", page);
+  try {
+    const { response } = await safeFetchFollowingRedirects(api.href, {
+      allowedRedirectDomains: [api.hostname], maxRedirects: 0, timeoutMs: 5000,
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    return await readProviderJson(response, 128 * 1024);
+  } catch {
+    requireAccess();
+    return null;
+  }
+}
+
+async function resolveMediaFireCdn(key: string, backup?: MediaFireBackup) {
   const page = "https://www.mediafire.com/file/" + key + "/";
-  const api = "https://prexzyapis.com/download/mediafire?url=" + encodeURIComponent(page);
-  const result = prexzyFile.safeParse(await jsonUrl(api, ["prexzyapis.com"]).catch(() => null));
-  if (!result.success || result.data.file_key !== key)
-    throw new LocalMediaError(`File MediaFire ditemukan (${(info.bytes / MiB).toFixed(1)} MiB), tetapi Cloudflare meminta verifikasi dan cadangan gagal. Coba lagi nanti.`);
-  const url = mediaFireCdn(result.data.download_url);
+  const first = prexzyFile.safeParse(await resolvePublicLink("https://prexzyapis.com/download/mediafire", page));
+  if (first.success) {
+    if (first.data.file_key !== key) throw new LocalMediaError("ID cadangan tidak cocok dengan file MediaFire.");
+    return mediaFireCdn(first.data.download_url);
+  }
+  const david = davidFile.safeParse(await resolvePublicLink("https://apis.davidcyriltech.my.id/mediafire", page));
+  if (david.success) return mediaFireCdn(david.data.downloadLink);
+  // BTCH can return HTTP 200 and { status: true } without a download URL.
+  const next = btchFile.safeParse(await resolvePublicLink("https://backend1.tioo.eu.org/api/downloader/mediafire", page));
+  if (next.success) return mediaFireCdn(next.data.url);
+  if (!backup) return;
+  requireAccess();
+  const last = jereFile.safeParse(await backup("mediafire", page).catch(() => null));
+  requireAccess();
+  if (last.success) return mediaFireCdn(last.data.data.link);
+}
+
+async function mediaFireBackup(key: string, partBytes: number, backup?: MediaFireBackup): Promise<MediaFireSource> {
+  const info = await verifiedInfo(key, partBytes);
+  safeFileName(info);
+  const url = await resolveMediaFireCdn(key, backup);
+  if (!url)
+    throw new LocalMediaError(`File MediaFire ditemukan (${(info.bytes / MiB).toFixed(1)} MiB). Cloudflare meminta verifikasi dan belum ada tautan unduh dari cadangan. Coba lagi nanti.`);
   if (!new URL(url).pathname.split("/").includes(key))
     throw new LocalMediaError("Tautan cadangan tidak cocok dengan file MediaFire.");
   return { url, domains: mf, ...info };
 }
 
-async function mediaFire(raw: string, partBytes: number): Promise<MediaFireSource> {
+async function mediaFire(raw: string, partBytes: number, backup?: MediaFireBackup): Promise<MediaFireSource> {
   const link = publicUrl(raw, mf);
   const repair = link.pathname === "/download_repair.php";
   const key = repair ? link.searchParams.get("qkey") : link.pathname.match(/^\/(?:file|view)\/([a-z0-9]{8,32})(?:\/|$)/i)?.[1];
@@ -105,7 +150,7 @@ async function mediaFire(raw: string, partBytes: number): Promise<MediaFireSourc
   const { response } = await safeFetchFollowingRedirects(link.href, { allowedRedirectDomains: mf, timeoutMs: 15000 });
   if (response.status !== 429 && response.headers.get("cf-mitigated") === "challenge") {
     await response.body?.cancel().catch(() => {});
-    return mediaFireBackup(key, partBytes);
+    return mediaFireBackup(key, partBytes, backup);
   }
   if (!response.ok || !response.body) {
     await response.body?.cancel();
@@ -166,7 +211,7 @@ const mime: Record<string, string> = {
   jpeg: "image/jpeg", webp: "image/webp", txt: "text/plain", zip: "application/zip",
 };
 
-function safeFileName(source: Source) {
+function safeFileName(source: Pick<Source, "name">) {
   const name = source.name.normalize("NFKC").replace(/[\p{C}\\/:*?"<>|]/gu, "_").trim().slice(-160);
   if (!name || /\.(exe|com|bat|cmd|msi|apk|jar|js|scr|ps1|sh|svg|html?|lnk|vbs|desktop|hta|php)(?:\.|$)/i.test(name))
     throw new LocalMediaError("Jenis file ini tidak didukung.");
@@ -205,9 +250,9 @@ async function checkHeader(filePath: string, ext: string) {
 
 // Keep the ordinary single-file path cheap. A large direct response is cancelled
 // by the byte guard before querying metadata and starting bounded range requests.
-export async function prepareMediaFire(raw: string, filePath: string, maxBytes: number) {
+export async function prepareMediaFire(raw: string, filePath: string, maxBytes: number, backup?: MediaFireBackup) {
   const partBytes = mediaFirePartBytes(maxBytes);
-  const source = await mediaFire(raw, partBytes);
+  const source = await mediaFire(raw, partBytes, backup);
   if (!source.bytes || source.bytes <= partBytes) {
     try {
       return await sharedFile(source, filePath, partBytes);

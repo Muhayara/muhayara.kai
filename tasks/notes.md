@@ -4,6 +4,13 @@
 
 ---
 
+## Cadangan tambahan MediaFire setelah Prexzy
+
+- Tujuan — cari tautan CDN resmi untuk ZIP 4.161.479.760 byte dan batasi uji jaringan ke 64 KiB awal. Urutan saat Cloudflare meminta verifikasi adalah metadata resmi, Prexzy, DavidCyrilTech, BTCH dan terakhir JereXD melalui pool yang sudah ada. Tiap resolver gratis dibatasi 5 detik. Hanya tautan berbasis ID publik diberikan ke provider. Bot menolak CDN atau ID yang salah, memeriksa ukuran dan hash resmi, serta tidak memakai PaxSenix.
+- Hasil ZIP asli di PC — metadata HTTP 200, halaman HTTP 403 challenge. Prexzy HTTP 500, DavidCyrilTech HTTP 404, NexusBot HTTP 500, BTCH HTTP 200 tanpa URL atau timeout. Dua endpoint JereXD mengembalikan HTTP 500 dengan keterangan HTTP 403 dari sumber. Uji akhir command hasil build Bot 2 berhenti setelah 17,1 detik. Tidak ada tautan CDN, byte ZIP, kenaikan statistik atau berkas tersisa. Belum ada bukti ZIP ini bisa diunduh. Uji berikutnya memerlukan URL CDN resmi yang masih berlaku, tetap dibatasi 64 KiB.
+- Pembanding — URL dari DavidCyrilTech dan BTCH untuk contoh publik MediaFire Getting Started memberi HTTP 206 dan 65.536 byte dengan header PDF valid. BTCH beberapa kali timeout sehingga ditempatkan setelah DavidCyrilTech. Pada command hasil build Bot 2 dengan challenge dan kegagalan Prexzy disimulasikan, metadata, DavidCyrilTech dan CDN asli mencapai batas sampel dalam 3,57 detik lalu skrip sengaja menghentikan transfer. SQLite sementara, tanpa pesan WhatsApp atau akses VPS.
+- Typecheck, build dan 480 tes pada 41 berkas lulus. Termasuk penolakan respons kosong, ID atau domain salah, checksum rusak, redirect resolver, penghematan kuota JereXD dan pengiriman multipart.
+
 ## Pembagian otomatis file MediaFire besar
 
 - Tujuan dan implementasi — batasi penyimpanan tanpa memuat seluruh file ke RAM. Gunakan HTTP Range berurutan, satu transfer besar per proses, maksimum 32 bagian sebesar nilai terkecil antara 128 MiB dan `MAX_MEDIA_MB`. Periksa ruang unduhan dan enkripsi, ID, ukuran, rentang serta SHA-256 sebelum bagian terakhir. Tunggu konfirmasi tiap bagian lalu bersihkan direktori. Statistik bertambah sekali setelah semua bagian terkonfirmasi. Transfer terhenti harus diulang dari awal.
