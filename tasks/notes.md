@@ -4,6 +4,13 @@
 
 ---
 
+## Perbaikan statistik dan audit .rvo · dasar ece518b
+
+- Hanya pengiriman yang dikonfirmasi menambah statistik. Input tanpa kutipan ditandai `missing_input` dan dihitung sebagai permintaan gagal meskipun balasan petunjuk terkirim. Media tidak tersedia, modul belum siap, tujuan DM invalid, berkas kosong, kegagalan unduh, penolakan dan hasil belum terkonfirmasi dibedakan.
+- Handler mencatat satu audit VIEW_ONCE per eksekusi dengan tahap, hasil dan status pembersihan. Ringkasan COMMAND yang selesai normal merujuk ID baris audit itu. Pembatalan, antrean penuh dan pencabutan akses mengikuti penanganan khusus router. Pesan kesalahan dan detail audit memakai kategori tetap tanpa teks pengecualian penyedia.
+- Pengujian profil lokal Bot 2 memakai hasil build, sesi diperiksa hanya baca, SQLite di memori, serta respons WhatsApp tiruan. Enam permintaan di tiga grup menghasilkan enam pasangan audit cocok, lima gagal, satu terkonfirmasi dan tanpa file tersisa. Tes tambahan memeriksa pencabutan akses saat transfer dan kegagalan pembersihan. Typecheck, 433 tes di 41 berkas dan build lulus.
+- Tidak ada pengujian akses media sekali lihat nyata atau perubahan pada mekanisme akses. VPS dan Bot 3 tidak disentuh. Tidak ada perubahan dependensi atau konfigurasi.
+
 ## Pemeriksaan suara putaran kedua .sac
 
 - Laporan dari video bersuara langsung pada HP dan Desktop. Tangkapan layar tidak memuat berkas sumber atau trek audio. Uji sintetis 9:16 dua detik menunjukkan WebP mengulang tanpa batas (ANIM 0) dengan satu putaran sekitar dua detik. Audio Opus dikirim terpisah melalui field 26. Pemutaran ulang oleh aplikasi belum terverifikasi.

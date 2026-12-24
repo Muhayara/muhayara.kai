@@ -25,7 +25,7 @@ import {
   USERNAME_PRIORITY,
   type BotDatabase,
 } from "../services/db/store.js";
-import type { ViewOnceCache, ViewOnceMediaDescriptor } from "../services/media/view-once.js";
+import { extractViewOnceMedia, type ViewOnceCache, type ViewOnceMediaDescriptor } from "../services/media/view-once.js";
 import {
   isGroupJid,
   isIgnoredChatJid,
@@ -689,6 +689,15 @@ export class ConnectionManager {
     }
   }
 
+  private isGroupEligibleForViewOnceCache(chatId: string): boolean {
+    if (!isGroupJid(chatId)) return true;
+    if (this.deps.env.accessMode === "self") {
+      const envBlacklisted = this.deps.env.blacklistedGroups?.includes(chatId) ?? false;
+      return !envBlacklisted && !this.deps.store.isGroupBlacklisted(chatId);
+    }
+    return this.deps.store.isGroupWhitelisted(chatId);
+  }
+
   private captureInboundViewOnce(rawMsg: RawInboundMessage): void {
     const cache = this.deps.viewOnceCache;
     if (!cache) return;
@@ -698,12 +707,7 @@ export class ConnectionManager {
     const msgId = key?.id ?? null;
     if (!chatId || !msgId || isIgnoredChatJid(chatId)) return;
 
-    if (isGroupJid(chatId) && !this.deps.store.isGroupWhitelisted(chatId)) {
-      return;
-    }
-
-    if (rawMsg.message) {
-      cache.remember(chatId, msgId, rawMsg.message);
+    if (!this.isGroupEligibleForViewOnceCache(chatId)) {
       return;
     }
 
@@ -711,11 +715,51 @@ export class ConnectionManager {
     const msgRecord = rawMsg as unknown as {
       messageStubParameters?: readonly string[];
     };
+
+    if (rawMsg.message) {
+      const remembered = cache.remember(chatId, msgId, rawMsg.message);
+      if (remembered) {
+        this.deps.logger.debug(
+          {
+            isGroup: isGroupJid(chatId),
+            hasDownloadKeys: true,
+            browserProfile: this.deps.env.waBrowserProfile,
+          },
+          "View-Once mediaKey berhasil disimpan ke cache RAM",
+        );
+        return;
+      }
+
+      // Bila wrapper/flag View-Once hadir namun kunci unduhan kosong, tandai sebagai stub terbatas
+      const extracted = extractViewOnceMedia(rawMsg.message);
+      if (extracted && !extracted.hasDownloadKeys) {
+        cache.markWebRestrictedStub(chatId, msgId);
+        this.deps.logger.debug(
+          {
+            isGroup: isGroupJid(chatId),
+            kind: extracted.kind,
+            hasDownloadKeys: false,
+            browserProfile: this.deps.env.waBrowserProfile,
+          },
+          "Pesan View-Once diterima tanpa mediaKey/directPath",
+        );
+      }
+      return;
+    }
+
     const isAbsentStub =
       Boolean(keyWithVo?.isViewOnce) ||
       Boolean(msgRecord.messageStubParameters?.includes("Message absent from node"));
     if (isAbsentStub) {
       cache.markWebRestrictedStub(chatId, msgId);
+      this.deps.logger.debug(
+        {
+          isGroup: isGroupJid(chatId),
+          isViewOnceFlag: Boolean(keyWithVo?.isViewOnce),
+          browserProfile: this.deps.env.waBrowserProfile,
+        },
+        "Stub View-Once diterima tanpa payload (kemungkinan view_once_unavailable_fanout)",
+      );
     }
   }
 
@@ -747,11 +791,20 @@ export class ConnectionManager {
     const mePn = normalizeUserJid(sock.user?.id);
     const meLid = normalizeUserJid((sock.user as { lid?: string } | undefined)?.lid);
     const cleanParticipant = normalizeUserJid(params.participant) ?? params.participant ?? undefined;
+    const mappedParticipantPn =
+      cleanParticipant && isLidJid(cleanParticipant)
+        ? this.deps.store.getPnForLid(cleanParticipant)
+        : null;
     const fromMe = Boolean(
-      cleanParticipant && (cleanParticipant === mePn || cleanParticipant === meLid),
+      cleanParticipant &&
+        (cleanParticipant === mePn ||
+          cleanParticipant === meLid ||
+          (mappedParticipantPn && mappedParticipantPn === mePn)),
     );
 
-    const waitPromise = cache.waitFor(params.chatId, params.stanzaId, 5_500);
+    // Baileys messages-recv.js menunggu delay(2000) sebelum mengirim PDO, lalu menunggu respons hingga 8000 ms.
+    const abortController = new AbortController();
+    const waitPromise = cache.waitFor(params.chatId, params.stanzaId, 10_500, abortController.signal);
     try {
       requireAccess();
       await sock.requestPlaceholderResend({
@@ -761,6 +814,7 @@ export class ConnectionManager {
         ...(isGroupJid(params.chatId) && cleanParticipant ? { participant: cleanParticipant } : {}),
       });
     } catch (err) {
+      abortController.abort();
       this.deps.logger.debug(
         { err: String(err), stanzaId: params.stanzaId },
         "Gagal meminta placeholder resend PDO untuk View-Once",
@@ -1279,9 +1333,11 @@ export class ConnectionManager {
           ? "web"
           : this.deps.env.waBrowserProfile;
 
+      // Gunakan Browsers.android("Chrome") sesuai format Baileys PR #2201 agar DeviceProps.os = "Chrome"
+      // (bukan "14"), platformType = ANDROID_PHONE (16), UserAgent.platform = ANDROID (0), tanpa webInfo.
       const browserTuple =
         effectiveBrowserProfile === "android"
-          ? Browsers.android("14")
+          ? Browsers.android("Chrome")
           : effectiveBrowserProfile === "desktop"
             ? Browsers.macOS("Desktop")
             : Browsers.ubuntu("Chrome");
@@ -1512,6 +1568,7 @@ export class ConnectionManager {
                 botUser,
                 authMethod: this.deps.env.waAuthMethod,
                 browserProfile: effectiveBrowserProfile,
+                browserTuple,
                 dmOnly: this.deps.env.dmOnly,
                 accessMode: this.deps.env.accessMode,
               },

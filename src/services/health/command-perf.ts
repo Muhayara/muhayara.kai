@@ -10,7 +10,7 @@ const labels = {
 };
 type Phase = keyof typeof labels;
 type Result = { confirmed?: number };
-type Sample = { received: number; notice?: number; first?: number; result?: Result; total: number; failed: boolean; stages: Partial<Record<Phase, number>> };
+type Sample = { auditId?: number; received: number; notice?: number; first?: number; result?: Result; total: number; failed: boolean; stages: Partial<Record<Phase, number>> };
 const current = new AsyncLocalStorage<Sample>();
 const LIMIT = 100;
 const preparing = new AsyncLocalStorage<boolean>();
@@ -48,6 +48,16 @@ export function markFirstResponse(): void {
 
 export function outsideCommandPerf<T>(task: () => T): T {
   return current.exit(task);
+}
+
+// Link the command summary to a domain audit row without copying the payload.
+export function linkCommandAudit(id: number): void {
+  const sample = current.getStore();
+  if (sample) sample.auditId = id;
+}
+
+export function commandAuditId() {
+  return current.getStore()?.auditId;
 }
 
 export function commandFailed() {

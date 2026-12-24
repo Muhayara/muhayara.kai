@@ -1276,7 +1276,7 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
     }
   });
 
-  it("unwraps group-wrapped View-Once messages, resolves ViewOnceCache.waitFor on PDO resend, and explains Web Companion re-pair clearly when withheld", async () => {
+  it("unwraps group-wrapped View-Once messages, resolves ViewOnceCache.waitFor on PDO resend, and reports unavailable media without internal identifiers", async () => {
     // Group wrapper (`groupMentionedMessage` -> `ephemeralMessage` -> `viewOnceMessageV2`)
     const groupVo = extractViewOnceMedia({
       groupMentionedMessage: {
@@ -1376,7 +1376,8 @@ describe("1:1 Center Crop Sticker Filter & View-Once (Baileys v7) Architecture",
 
       await rvoCmd.run(ctx!, [], "");
       expect(replies).toHaveLength(1);
-      expect(replies[0]).toContain("view_once_unavailable_fanout");
+      expect(replies[0]).toContain("tidak tersedia");
+      expect(replies[0]).not.toMatch(/view_once_unavailable_fanout|mediaKey|PDO/);
     } finally {
       db.close();
     }

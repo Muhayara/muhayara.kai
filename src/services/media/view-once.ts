@@ -225,27 +225,23 @@ export class ViewOnceCache {
   public waitFor(
     chatId: string,
     id: string,
-    timeoutMs: number = 5_500,
+    timeoutMs: number = 10_500,
+    signal?: AbortSignal,
   ): Promise<ViewOnceMediaDescriptor | null> {
     const msgId = this.key(chatId, id);
     const existing = this.store.get(msgId);
     if (existing) {
       return Promise.resolve({ ...existing, recoveredFromCache: true });
     }
+    if (signal?.aborted) {
+      return Promise.resolve(null);
+    }
 
     return new Promise<ViewOnceMediaDescriptor | null>((resolve) => {
-      let set = this.waiters.get(msgId);
-      if (!set) {
-        set = new Set();
-        this.waiters.set(msgId, set);
-      }
-
-      const onResolved = (vo: ViewOnceMediaDescriptor) => {
+      let settled = false;
+      const cleanup = () => {
         clearTimeout(timer);
-        resolve({ ...vo, recoveredFromCache: true });
-      };
-
-      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
         const currentSet = this.waiters.get(msgId);
         if (currentSet) {
           currentSet.delete(onResolved);
@@ -253,10 +249,35 @@ export class ViewOnceCache {
             this.waiters.delete(msgId);
           }
         }
-        resolve(null);
+      };
+
+      const finish = (value: ViewOnceMediaDescriptor | null) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+
+      const onResolved = (vo: ViewOnceMediaDescriptor) => {
+        finish({ ...vo, recoveredFromCache: true });
+      };
+
+      const onAbort = () => {
+        finish(null);
+      };
+
+      let set = this.waiters.get(msgId);
+      if (!set) {
+        set = new Set();
+        this.waiters.set(msgId, set);
+      }
+
+      const timer = setTimeout(() => {
+        finish(null);
       }, timeoutMs);
       timer.unref?.();
 
+      signal?.addEventListener("abort", onAbort, { once: true });
       set.add(onResolved);
     });
   }

@@ -1,6 +1,6 @@
 import { accessRevoked, groupAccess, requireAccess } from "../services/group-access.js";
 import { ApiQuota } from "../services/health/quota.js";
-import { CommandPerf, commandFailed, markCommandFailure } from "../services/health/command-perf.js";
+import { CommandPerf, commandAuditId, commandFailed, markCommandFailure } from "../services/health/command-perf.js";
 import { withTempFiles } from "../services/active-temp.js";
 import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
@@ -226,6 +226,7 @@ export class CommandRouter {
     const trigger = parts[0]!.toLowerCase();
     const startedAt = Date.now();
     const owner = draftKey(ctx);
+    let auditId: number | undefined;
 
     try {
       const failed = await this.perf.track(command.name, () =>
@@ -256,6 +257,7 @@ export class CommandRouter {
             if (this.mediaCapacity && !groupHint && producesMedia(command, args)) await this.mediaCapacity.run(ctx, run);
             else await run();
             requireAccess();
+            auditId = commandAuditId();
             return commandFailed();
           })),
         ),
@@ -270,7 +272,7 @@ export class CommandRouter {
         target: cmdLabel,
         status: failed ? "failed" : "ok",
         severity: failed ? "warning" : "info",
-        detail: { durationMs, category: command.category },
+        detail: { durationMs, category: command.category, ...(auditId ? { auditId } : {}) },
       });
       this.logger?.info(
         { cmd: command.name, durationMs },
