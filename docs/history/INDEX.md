@@ -1,0 +1,28 @@
+# Indeks Riwayat Pengembangan (`docs/history/`)
+
+> **Aturan hemat konteks untuk AI:** Baca file ini **terlebih dahulu**. Jangan membaca seluruh file bulanan sekaligus — buka `YYYY-MM.md` hanya pada topik yang relevan dengan tugas saat ini.
+
+Format penambahan entri baru (urut terbaru di atas):  
+`| YYYY-MM-DD | Ringkasan singkat perubahan & hasil | YYYY-MM.md |`
+
+---
+
+## Desember 2026 (`2026-12.md`)
+
+| Tanggal | Ringkasan | File |
+| --- | --- | --- |
+| 2026-12-25 | MediaFire: fallback terverifikasi Prexzy → DavidCyrilTech → BTCH → JereXD (masih lokal `0d079df`) | [2026-12.md](2026-12.md) |
+| 2026-12-24 | MediaFire: split streaming berurutan hingga 32 × 128 MiB + cek ruang/SHA-256 & fallback Cloudflare awal | [2026-12.md](2026-12.md) |
+| 2026-12-24 | `.brat` / `.bratvid`: nonaktifkan tanda hubung otomatis Pango | [2026-12.md](2026-12.md) |
+| 2026-12-24 | `.rvo` & Bot #3: profil `Browsers.android('Chrome')`, cache `self`-mode, PDO 10,5s; `.env.self.example` tetap di `web` tanpa `rvo` | [2026-12.md](2026-12.md) |
+| 2026-12-23 | Sound Sticker (`.sac`): perbaiki durasi audio & hindari keheningan berlebih di akhir klip | [2026-12.md](2026-12.md) |
+| 2026-12-22 | Audit & hardening prioritas 27–52 (isolasi reminder/dedup per chat, batas respons Gemini 8 MiB, budget temp downloader, privasi whitelist, serialisasi backup) | [2026-12.md](2026-12.md) |
+| 2026-12-21 | Fitur produktivitas & media: `.compress` (CloudConvert), `.pdf`/`.mergepdf`/`.compresspdf` (lokal + iLoveAPI), `.transcribe`/`.ytsummary` (Groq Whisper), `.qr`/`.scanqr`, `.brat`/`.bratvid`, `.ttsticker`/`.telesticker`, `.mediafire`, `.terabox` | [2026-12.md](2026-12.md) |
+| 2026-12-16 | Observabilitas & antrean: `.health perf`, `.health provider`, `.antrean`/`.batal`, `.mediainfo`, downloader adaptif & konfirmasi kualitas YouTube, preflight Gold | [2026-12.md](2026-12.md) |
+| 2026-12-14 | Integrasi pemantau Gold (Threads/Bluesky via Unix socket) + optimasi prioritas balasan teks & antrean media bergiliran | [2026-12.md](2026-12.md) |
+| 2026-12-12 | Resolusi stiker statis via `sharp` (`lossless`/Sharp-YUV), percepatan `.ig`, dan blacklist grup Bot #3 (`.bl`) | [2026-12.md](2026-12.md) |
+| 2026-12-10 | Operasional Azure VM: cegah loop 401, backup SQLite atomik + verifikasi + unggah Drive (`rclone`), heartbeat Healthchecks, batas `journald` 200 MB, `.backup`, `.tomp3`, `.tovn`, batas stiker 950 KB (30s/180s), `.wm`, `.smeme`, `.ttp`, `.qc` | [2026-12.md](2026-12.md) |
+| 2026-12-09 | Perbaikan Sound Sticker (audio inline MP4/WebM, transparansi, animasi 24 FPS, trim border GIF) & alias izin grup | [2026-12.md](2026-12.md) |
+| 2026-12-08 | Perluasan 11 platform downloader + `.hd`/`.removebg` (dual-key JereXD), normalizer codec universal, Slice 4 (`.remind`/`.calc`/`.tr`), Slice 5 (`SqliteAuthProvider`), sync A/V Sound Sticker | [2026-12.md](2026-12.md) |
+| 2026-12-07 | Whitelist grup selektif (Slice 2), moderasi grup 15 command (Slice 3), `.add`, `.rvo` awal, EXIF Sound Sticker `0x5741`, filter HD dual-upload | [2026-12.md](2026-12.md) |
+| 2026-12-06 | Inisiasi Slice 1 (Baileys v7 DM-only), `!info` 18 poin, downloader awal, audit log AAA (`.logs`/`.logexport`), `.health`, AI Gemini Interactions API + IPv4 keep-alive | [2026-12.md](2026-12.md) |
