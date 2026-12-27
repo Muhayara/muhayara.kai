@@ -23,7 +23,7 @@
 ## Sedang Dikerjakan
 - [x] Merapikan struktur `tasks/` dan `docs/history/` (memecah `tasks/notes.md` ke arsip bulanan + `INDEX.md`).
 - [x] Menyelaraskan `AGENTS.md` & `GEMINI.md` (sumber tunggal di `AGENTS.md`, target Azure VM, hapus referensi mati `docs/ARM64-DEPLOY.md`).
-- [ ] Memutuskan apakah `docs/` dan `tasks/` tetap dilacak Git atau dibuat lokal saja (`.gitignore` + `git rm -r --cached`).
+- [x] Memutuskan `docs/` dan `tasks/` tetap dilacak di Git (Opsi A — setelah dipastikan bebas rahasia/data sensitif).
 - [ ] Tahap dokumentasi vibecoder berikutnya *(belum dikerjakan)*: `ARCHITECTURE.md`, `PRD.md`, `DEPLOY.md`.
 
 ## Rencana Aktif Berikutnya (Menunggu Pilihan Prioritas)
