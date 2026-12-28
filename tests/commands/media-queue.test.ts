@@ -1,3 +1,4 @@
+import { ResourceMonitor } from "../../src/services/health/resources.js";
 import { AdaptiveResourceGuard } from "../../src/services/health/resource-guard.js";
 import { createMediaInfoCommand } from "../../src/commands/media/mediainfo.js";
 import { createImgPromptCommand } from "../../src/commands/ai/imgprompt.js";
@@ -602,6 +603,37 @@ describe("Media queue admission", () => {
       expect(full.reply).toHaveBeenCalledWith(expect.stringContaining("Antrean penuh"));
       expect(full.downloadMedia).not.toHaveBeenCalled();
     }
+  });
+
+  it("Bot 2 cancels quoted sound drafts in three groups under pressure with missing encoders", async () => {
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),"bot2-sound-controls-"));
+    const store=groupStore(), registry=new CommandRegistry(), drafts=createSoundStickerDraftStore();
+    const guard=new AdaptiveResourceGuard(), probe=vi.fn(async () => "");
+    const monitor=new ResourceMonitor(parseEnv({ OWNER_NUMBERS:"10000001", DB_PATH:path.join(root,"bot.db") }),probe);
+    guard.observe({host:90,service:0,cpu:0,lag:0});
+    const router=new CommandRouter({prefixes:["."],accessMode:"whitelist",store,registry,
+      mediaCapacity:new MediaCapacity(undefined,6,undefined,guard),
+      preflight:(name,args,ctx)=>monitor.check(name,args,ctx.quoted?.media ?? undefined)});
+    registry.register(createSoundStickerCropCommand({} as StickerService,true,".",drafts));
+    registry.register(createSoundStickerCommand({} as StickerService,true,".",drafts));
+    store.addWhitelistedGroup({jid:"3@g.us",name:"test",addedBy:"test"});
+    try {
+      const inputs=[".sa batal",".sac RESET",".ssound cancel"].map((text,i)=>{
+        const ctx={...makeCtx("audio"),text,isGroup:true,chatId:(i+1)+"@g.us"};
+        const filePath=path.join(root,String(i));
+        fs.writeFileSync(filePath,"sample");
+        drafts.set(draftKey(ctx),{storedKind:"visual",visualKind:"sticker",filePath});
+        return ctx;
+      });
+      await Promise.all(inputs.map(ctx=>router.dispatch(ctx)));
+      expect(probe).not.toHaveBeenCalled();
+      expect(drafts.size).toBe(0);
+      expect(fs.readdirSync(root)).toEqual([]);
+      for (const ctx of inputs) {
+        expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("berhasil dibatalkan"));
+        expect(ctx.downloadMedia).not.toHaveBeenCalled();
+      }
+    } finally { drafts.clear(); store.close(); fs.rmSync(root,{recursive:true,force:true}); }
   });
 
   it("does not pair queued audio with a replacement sound sticker draft", async () => {

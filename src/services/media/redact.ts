@@ -1,3 +1,4 @@
+import { activeServiceBytes } from "../../utils/memory.js";
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
@@ -49,7 +50,7 @@ export async function fileDigest(path: string) {
 // Called from the shared heavy queue. Only private temp paths and numeric coordinates enter the worker.
 export async function redactFile(mode: "check" | "metadata" | "mask", kind: Kind, source: string, dest = "-", areas: Box[] = []) {
   const memory = smallHost ? serviceMemory() : undefined;
-  if (memory?.limit && memory.limit - memory.current + memory.inactive < 288 * 1024 * 1024)
+  if (memory?.limit && memory.limit - activeServiceBytes(memory) < 288 * 1024 * 1024)
     throw new LocalMediaError("Memori sedang terbatas. Coba lagi setelah antrean media selesai.");
   const { stdout } = await exec(pdfPython(), ["-I", worker, mode, kind, source, dest, JSON.stringify(areas)], {
     signal: groupAccess.getStore()?.signal, timeout: 50_000, killSignal: "SIGKILL", maxBuffer: 32 * 1024,

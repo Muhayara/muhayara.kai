@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, 
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { dashboard, dashboardPort } from "../src/dashboard/server.js";
-import { snapshot, dashboardSnapshot, readIssues } from "../src/dashboard/data.js";
+import { BotDatabase } from "../src/services/db/store.js";
+import { snapshot, dashboardSnapshot, readIssues, issueScope, auditSql } from "../src/dashboard/data.js";
 import { CommandTrace } from "../src/services/health/command-trace.js";
 import { IncidentJournal } from "../src/services/health/incidents.js";
 import { ProviderMetrics, beginProvider, providerFormat, providerDelivered, retainProviderSample } from "../src/services/downloader/provider-metrics.js";
@@ -91,6 +92,9 @@ it("reads aggregate audit fields without altering SQLite or reflecting errors an
     expect(result).toMatchObject({source:"audit",alerts:1,p95:19,mean:11,top:[["ping",20]]});
     expect(JSON.stringify(result)).not.toContain("private");
     expect(result.issues).toBeNull();
+    expect(result.quota).toBeNull();
+    expect(issueScope(root,1,"general",now)).toEqual(dashboardSnapshot(root,false,1,"general",now).scope);
+    expect(issueScope(root,1,"general",now).filter).toBe('["ping"]');
     expect(readFileSync(path).equals(bytes)).toBe(true);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
@@ -439,4 +443,27 @@ it("Bot 2 preserves the last upload across partial, skipped and local failures, 
     writeFileSync(file,JSON.stringify(bad));
     expect(read()).toBeNull();
   } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+it("indexes command time ranges on upgrade and keeps the audit read bounded and ordered", () => {
+  const root=temp(), file=join(root,"bot.db");
+  try {
+    new BotDatabase(file).close();
+    const before=new DatabaseSync(file);
+    try {
+      before.exec(`DROP INDEX idx_audit_logs_action_ts;
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<20003)
+        INSERT INTO audit_logs(ts_ms,actor_id,action,target,status,detail_json)
+        SELECT ${now}-i,'test','COMMAND','.ping','ok',json_object('durationMs',i,'category','general') FROM seq`);
+    } finally { before.close(); }
+    new BotDatabase(file).close();
+    const db=new DatabaseSync(file,{readOnly:true});
+    try {
+      const plan=db.prepare("EXPLAIN QUERY PLAN "+auditSql).all(now-1000,now).map(r=>r.detail).join(" ");
+      expect(plan).toContain("idx_audit_logs_action_ts");
+      expect(plan).not.toContain("TEMP B-TREE");
+    } finally { db.close(); }
+    const result=snapshot(root,false,1,"general",now);
+    expect(result).toMatchObject({source:"audit",sampled:true,top:[["ping",20000]],p95:19000});
+  } finally { rmSync(root,{recursive:true,force:true}); }
 });

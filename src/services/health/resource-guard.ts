@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { cpus, freemem, totalmem } from "node:os";
+import { activeServiceBytes, hostMemory, parseHostMemory } from "../../utils/memory.js";
+import { cpus } from "node:os";
 import { recentRuntime } from "../../utils/system-info.js";
 import { serviceMemory } from "../media/resources.js";
 
@@ -15,13 +15,11 @@ function pressure(total: number, available: number) {
   return 100 * Math.max(0, budget - available) / budget;
 }
 
-export function memoryPressure(meminfo: string, service: { current: number; inactive: number; limit?: number } | undefined) {
-  const total = Number(meminfo.match(/^MemTotal:\s+(\d+)/m)?.[1]);
-  const available = Number(meminfo.match(/^MemAvailable:\s+(\d+)/m)?.[1]);
+export function memoryPressure(meminfo: string | undefined, service: { current: number; inactive: number; limit?: number } | undefined) {
+  const host = meminfo === undefined ? hostMemory() : parseHostMemory(meminfo);
   return {
-    host: total > 0 && Number.isFinite(available) ? pressure(total * 1024, available * 1024)
-      : pressure(totalmem(), freemem()),
-    service: service?.limit ? pressure(service.limit, service.limit - service.current + service.inactive) : 0,
+    host: pressure(host.total, host.available),
+    service: service?.limit ? pressure(service.limit, service.limit - activeServiceBytes(service)) : 0,
   };
 }
 
@@ -29,8 +27,6 @@ export function memoryPressure(meminfo: string, service: { current: number; inac
 function sampler() {
   let previous: { idle: number; total: number } | undefined;
   return (): Pressure => {
-    let meminfo = "";
-    try { meminfo = readFileSync("/proc/meminfo", "utf8"); } catch { /* portable fallback */ }
     const runtime = recentRuntime();
     let idle = 0, total = 0;
     for (const { times } of cpus()) {
@@ -40,7 +36,7 @@ function sampler() {
     const hostCpu = previous && total > previous.total
       ? 100 * (1 - (idle - previous.idle) / (total - previous.total)) : 0;
     previous = { idle, total };
-    return { ...memoryPressure(meminfo, serviceMemory()), cpu: Math.max(hostCpu, runtime?.cpuPercent ?? 0),
+    return { ...memoryPressure(undefined, serviceMemory()), cpu: Math.max(hostCpu, runtime?.cpuPercent ?? 0),
       lag: runtime?.lagMs ?? 0 };
   };
 }

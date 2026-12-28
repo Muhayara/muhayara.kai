@@ -1,7 +1,7 @@
 import { queueSample, hasActivity } from "../services/health/queue-monitor.js";
 import { execFileSync } from "node:child_process";
 import { lstatSync, opendirSync, readFileSync, statfsSync } from "node:fs";
-import { freemem, totalmem } from "node:os";
+import { hostMemory } from "../utils/memory.js";
 import { join } from "node:path";
 import * as z from "zod/mini";
 import { safeProvider } from "../services/health/command-trace.js";
@@ -110,32 +110,41 @@ function temp(root: string) {
   } finally { dir.closeSync(); }
 }
 
+// Filter changes share the same service state for one dashboard cache interval.
+let systemdSample: { at: number; tunnel: string | null; restarts: number | null } | undefined;
+function systemdStatus() {
+  const at = performance.now();
+  if (systemdSample && at >= systemdSample.at && at - systemdSample.at < 5000) return systemdSample;
+  const tunnel = attempt(() => {
+    const state = execFileSync("/usr/bin/systemctl", ["show", "cloudflared.service", "-p", "ActiveState", "--value"],
+      { timeout: 750, maxBuffer: 256, encoding: "utf8", stdio: ["ignore","pipe","ignore"], env: { LANG: "C" } }).trim();
+    return state === "active" ? "active" : state ? "inactive" : null;
+  });
+  const restarts = attempt(() => {
+    const n = execFileSync("/usr/bin/systemctl", ["show", "wa-bot.service", "-p", "NRestarts", "--value"],
+      { timeout: 750, maxBuffer: 256, encoding: "utf8", stdio: ["ignore","pipe","ignore"], env: { LANG: "C" } }).trim();
+    return /^\d+$/.test(n) ? Number(n) : null;
+  });
+  systemdSample = { at, tunnel, restarts };
+  return systemdSample;
+}
+
+export function readCategories(root: string) {
+  return sidecar(root, "wa-health.json", heartbeat)?.monitoring?.categories ?? {};
+}
+
 export function readStatus(root: string, production: boolean, now: number) {
   const beat = sidecar(root, "wa-health.json", heartbeat);
   const age = beat && now - beat.updatedAtMs;
   const fresh = age !== null && age >= 0 && age <= 180000;
   const info = beat?.monitoring;
-  const ram = { total: totalmem(), used: totalmem() - freemem() };
-  const swap = attempt(() => {
-    const mem = readFileSync("/proc/meminfo", "utf8");
-    const total = Number(/^SwapTotal:\s+(\d+)/m.exec(mem)?.[1]) * 1024;
-    const free = Number(/^SwapFree:\s+(\d+)/m.exec(mem)?.[1]) * 1024;
-    return Number.isFinite(total + free) ? { total, used: total - free } : null;
-  });
+  const { total, used, swap } = hostMemory();
+  const ram = { total, used };
   const disk = attempt(() => {
     const fs = statfsSync(root);
     return { total: fs.blocks * fs.bsize, used: (fs.blocks - fs.bfree) * fs.bsize };
   });
-  const tunnel = production ? attempt(() => {
-    const state = execFileSync("/usr/bin/systemctl", ["show", "cloudflared.service", "-p", "ActiveState", "--value"],
-      { timeout: 750, maxBuffer: 256, encoding: "utf8", stdio: ["ignore","pipe","ignore"], env: { LANG: "C" } }).trim();
-    return state === "active" ? "active" : state ? "inactive" : null;
-  }) : null;
-  const restarts = production ? attempt(() => {
-    const n = execFileSync("/usr/bin/systemctl", ["show", "wa-bot.service", "-p", "NRestarts", "--value"],
-      { timeout: 750, maxBuffer: 256, encoding: "utf8", stdio: ["ignore","pipe","ignore"], env: { LANG: "C" } }).trim();
-    return /^\d+$/.test(n) ? Number(n) : null;
-  }) : null;
+  const { tunnel, restarts } = production ? systemdStatus() : { tunnel:null, restarts:null };
   const diagnostics = join(root, "diagnostics");
   const hasDiagnostics = attempt(() => lstatSync(diagnostics).isDirectory());
   const record = sidecar(root, "bot.db.backup-status.json", backup);

@@ -7,7 +7,7 @@ export const command = (name: unknown) => typeof name === "string" && /^[a-z][a-
 export const num = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 const build = (value: unknown) => typeof value === "string" && /^(dev|[a-f0-9]{7,10})$/.test(value) ? value : "unknown";
 const pageSize = 20;
-export type IssueScope = { since: number; until: number; filter: string | null };
+export type IssueScope = { cutoff: number; since: number; until: number; filter: string | null };
 export type IssueFilter = {
   status: "all" | "open" | "done"; sort: "impact" | "latest"; page: number;
   id?: string; cmd?: string; provider?: string; code?: string;
@@ -82,7 +82,7 @@ export function issuePage(db: DatabaseSync, { since, until, filter }: IssueScope
   };
 }
 
-export function issueDetail(db: DatabaseSync, { since, until, filter }: IssueScope, id: string) {
+export function issueDetail(db: DatabaseSync, { since, until, filter, cutoff }: IssueScope, id: string) {
   const gid = parseInt(id.slice(1), 36);
   const raw = db.prepare(`${grouped} AND g.id=? GROUP BY g.id`).get(since, until, filter, filter, gid);
   if (!raw) return null;
@@ -109,13 +109,14 @@ export function issueDetail(db: DatabaseSync, { since, until, filter }: IssueSco
     return { incomplete: num(r.actual) !== num(r.expected), n: num(r.n), total: num(r.total), cancelled: num(r.cancelled), denied: num(r.denied) };
   };
   const previous = since - (until - since);
-  const oldest = db.prepare("SELECT min(at) at FROM counts").get();
+  const minuteCutoff = Math.floor(cutoff / 60000) * 60000;
+  const oldest = db.prepare("SELECT min(at) at FROM counts WHERE at>=?").get(minuteCutoff);
   // Build comparison covers retained history, including a new version with zero incidents.
   const versions = db.prepare(`SELECT build,sum(n) total,max(at) last,
-      ${bad} AS expected, (${traced} AND e.build=c.build) AS actual,
-      (SELECT count(*) FROM events WHERE gid=? AND build=c.build) n
-    FROM counts c WHERE cmd=? GROUP BY build ORDER BY last DESC,build DESC LIMIT 2`)
-    .all(gid, item.cmd).map(r => ({ build: build(r.build), incomplete: num(r.actual) !== num(r.expected), n: num(r.n), total: num(r.total), last: num(r.last) }));
+      ${bad} AS expected, (${traced} AND e.build=c.build AND e.at>=?) AS actual,
+      (SELECT count(*) FROM events WHERE gid=? AND build=c.build AND at>=?) n
+    FROM counts c WHERE cmd=? AND at>=? GROUP BY build ORDER BY last DESC,build DESC LIMIT 2`)
+    .all(cutoff, gid, cutoff, item.cmd, minuteCutoff).map(r => ({ build: build(r.build), incomplete: num(r.actual) !== num(r.expected), n: num(r.n), total: num(r.total), last: num(r.last) }));
   return { ...item, guidance: guidance[item.code], events, current: compare(since, until),
     previous: compare(previous, since), historyStart: num(oldest?.at), since, until, versions };
 }

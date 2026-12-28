@@ -152,6 +152,8 @@ sudo systemctl enable --now wa-bot.service
 
 Adaptive Resource Guard aktif otomatis untuk Bot 1 dan Bot 2 dalam mode whitelist. Tidak ada variabel, paket atau unit baru. Semua opsi `.health` hanya berjalan di DM Owner. Sesudah update, periksa `.health resources` di DM Owner atau **Layanan → Antrean saat ini** di dashboard. Jika pembatasan bertahan, lihat alasan RAM host, RAM layanan, CPU atau event loop. Bandingkan dengan swap, OOM dan beban layanan lain. Pemulihan perlu tiga sampel lebih sehat per tingkat, sekitar 15 detik. [Ambang dan cara kerja](ARCHITECTURE.md#adaptive-resource-guard) menjelaskan perbedaannya dengan indikator `.info`. Pemantauan berkala masih dapat melewatkan lonjakan singkat.
 
+Di `.health resources`, bandingkan RAM server dengan `.info` pada waktu yang sama. RSS Node hanya mencakup proses bot. RAM layanan aktif mengurangi cache berkas tidak aktif dari total cgroup. Guard memakai RAM aktif, sedangkan puncak cgroup mencakup cache.
+
 Template mengatur produksi, zona waktu Asia/Jakarta, heap lama V8 256 MiB, batas unit 768 MiB dan waktu stop 15 detik. Heap hanya sebagian dari total memori. Lanjutkan ke pemeriksaan sesudah rilis di bagian berikut.
 
 ## 4. Memperbarui Bot 1
@@ -354,7 +356,9 @@ Jika perlu mengembalikan keyring lama, gunakan `sudo cp -a /usr/share/keyrings/m
 
 Tidak ada dependensi, kunci atau migrasi `bot.db` tambahan. Bila memakai daftar `ENABLED_COMMANDS`, sertakan `errors` untuk mengakses laporan. Di luar mode self, proses membuat `diagnostics/incidents.db` di direktori induk `DB_PATH` (umumnya `data/` atau `data/dev/`). Pastikan akun layanan dapat menulis direktori ini. Sediakan sekitar 32 MiB termasuk WAL, ditambah ruang kerja ekspor. Jurnal terpisah dari snapshot `bot.db` dan tidak dipulihkan oleh prosedur backup biasa.
 
-Setelah rilis, periksa `.health` dan `.errors` lewat DM Owner. Jurnal baru dapat kosong. Jika catatan terlewat bertambah, periksa izin direktori, ruang disk dan proses yang menahan SQLite. Jangan hapus berkas WAL atau SHM saat aktif. Jumlah terlewat dimulai ulang saat restart. Tidak ada notifikasi otomatis per insiden.
+Saat startup, bot membuat indeks audit `idx_audit_logs_action_ts` di `bot.db` bila belum ada. Tidak perlu menjalankan SQL manual. Pembuatan pertama bisa memakan waktu dan ruang tambahan sesuai jumlah baris audit. Dashboard tetap hanya membaca.
+
+Setelah rilis, periksa `.health` dan `.errors` lewat DM Owner. Pembersihan jurnal dilakukan bertahap sehingga berkas dapat tetap besar meski insiden lama sudah hilang dari laporan. SQLite memakai kembali halaman kosong. Jurnal baru dapat kosong. Jika catatan terlewat bertambah, periksa izin direktori, ruang disk dan proses yang menahan SQLite. Jangan hapus berkas WAL atau SHM saat aktif. Jumlah terlewat dimulai ulang saat restart. Tidak ada notifikasi otomatis per insiden.
 
 ### Wrapped dan Analitik
 

@@ -6,10 +6,10 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as z from "zod/mini";
 import { categories, readQueues } from "./status.js";
-import { dashboardSnapshot, readIssues } from "./data.js";
+import { dashboardSnapshot, issueScope, readIssues } from "./data.js";
 import type { IssueScope } from "./issues.js";
 import { safeProvider } from "../services/health/command-trace.js";
-import { safeCode } from "../services/health/incidents.js";
+import { retentionStart, safeCode } from "../services/health/incidents.js";
 
 const base = { days: z.enum(["1","7"]), category: z.enum(categories) };
 const params = z.strictObject({ ...base, analytics:z.optional(z.enum(["7","30"])), history:z.optional(z.enum(["1","7","30"])), route: z.literal("/api/snapshot") });
@@ -49,7 +49,8 @@ export function dashboard(options: DashboardOptions) {
   if (options.production && !!options.access === !!options.sshOnly)
     throw Error("Pilih Cloudflare Access atau mode khusus SSH.");
   const auth = options.token ? digest("Bearer " + options.token) : null;
-  const cache = new Map<string, { until: number; body: string; scope: IssueScope }>();
+  const cache = new Map<string, { until: number; body: string }>();
+  const scopes = new Map<string, { until: number; scope: IssueScope }>();
   let reset = 0, requests = 0;
   const server = createServer({ maxHeaderSize: 16384, requestTimeout: 8000, headersTimeout: 5000 }, (req, res) => {
     const reply = (status: number, type = "text/plain", body: string | Buffer = "") => {
@@ -96,20 +97,26 @@ export function dashboard(options: DashboardOptions) {
         : path === "/api/issue" ? detailParams.safeParse(input) : params.safeParse(input);
       if (!args.success) return reply(400);
       const { days, category } = args.data;
-      const history = args.data.route === "/api/snapshot" ? args.data.history ?? days : days;
-      const analytics = args.data.route === "/api/snapshot" ? args.data.analytics : undefined;
-      const key = days + category + history + "/" + (analytics ?? "");
+      const scopeKey = days + category;
+      if (args.data.route !== "/api/snapshot") {
+        const saved = scopes.get(scopeKey);
+        const cached = saved && saved.until > now && saved.scope.until > now;
+        const scope = cached ? { ...saved.scope, cutoff: retentionStart(now) }
+          : issueScope(options.root, Number(days), category, now);
+        if (!cached) scopes.set(scopeKey, { until: now + 5000, scope });
+        const target = args.data.route === "/api/issues" ? { ...args.data, page: Number(args.data.page) } : args.data.id;
+        return reply(200, "application/json", JSON.stringify(readIssues(options.root, scope, target)));
+      }
+      const history = args.data.history ?? days;
+      const analytics = args.data.analytics;
+      const key = scopeKey + history + "/" + (analytics ?? "");
       let entry = cache.get(key);
       if (!entry || entry.until <= now) {
         const { data, scope } = dashboardSnapshot(options.root, !!options.production, Number(days), category, now, Number(history), analytics === "7" ? 7 : analytics === "30" ? 30 : undefined);
-        entry = { until: now + 5000, body: JSON.stringify(data), scope };
-        if (cache.size >= 3) cache.delete(cache.keys().next().value!);
+        scopes.set(scopeKey, { until: now + 5000, scope });
+        entry = { until: now + 5000, body: JSON.stringify(data) };
+        if (cache.size >= 3 && !cache.has(key)) cache.delete(cache.keys().next().value!);
         cache.set(key,entry);
-      }
-      if (args.data.route !== "/api/snapshot") {
-        const target = args.data.route === "/api/issues" ? { ...args.data, page: Number(args.data.page) } : args.data.id;
-        const result = readIssues(options.root, entry.scope, target);
-        return reply(200, "application/json", JSON.stringify(result));
       }
       reply(200, "application/json", entry.body);
     } catch { reply(503); }

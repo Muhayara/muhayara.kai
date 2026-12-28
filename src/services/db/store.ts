@@ -295,6 +295,7 @@ export class BotDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(ts_ms DESC, id DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_logs_action_status ON audit_logs(action, status, ts_ms DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_action_ts ON audit_logs(action, ts_ms DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_ts ON audit_logs(actor_id, ts_ms DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_logs_severity_ts ON audit_logs(severity, ts_ms DESC);
 

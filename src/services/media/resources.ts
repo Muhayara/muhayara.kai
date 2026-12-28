@@ -1,3 +1,4 @@
+import { activeServiceBytes } from "../../utils/memory.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { totalmem } from "node:os";
@@ -46,7 +47,7 @@ class ComputeQueue extends MediaJobQueue {
     return super.add(async () => {
       if (smallHost) {
         const usage = serviceMemory(undefined, group);
-        if (usage?.limit && usage.limit - usage.current + usage.inactive < 160 * MiB)
+        if (usage?.limit && usage.limit - activeServiceBytes(usage) < 160 * MiB)
           throw new LocalMediaError("Memori server sedang penuh. Coba lagi setelah pekerjaan lain selesai.");
       }
       const held = { active: true };

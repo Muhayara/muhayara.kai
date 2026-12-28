@@ -1,5 +1,5 @@
-import { lstatSync, mkdirSync, readFileSync } from "node:fs";
-import { freemem, totalmem } from "node:os";
+import { lstatSync, mkdirSync } from "node:fs";
+import { hostMemory } from "../../utils/memory.js";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Category } from "../../core/types.js";
@@ -21,13 +21,8 @@ export function counters(blob?: unknown) {
 }
 
 function memory() {
-  let swap: number | null = null;
-  try {
-    const mem = readFileSync("/proc/meminfo","utf8");
-    const used = Number(/^SwapTotal:\s+(\d+)/m.exec(mem)?.[1]) - Number(/^SwapFree:\s+(\d+)/m.exec(mem)?.[1]);
-    if (used >= 0) swap = used * 1024;
-  } catch { /* Swap is optional. */ }
-  return { rss: process.memoryUsage.rss(), ram: totalmem()-freemem(), swap };
+  const { used, swap } = hostMemory();
+  return { rss: process.memoryUsage.rss(), ram: used, swap: swap?.used ?? null };
 }
 export type Measurement = ReturnType<typeof memory> & { cpu: number | null };
 

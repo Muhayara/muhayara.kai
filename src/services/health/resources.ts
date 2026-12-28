@@ -1,3 +1,5 @@
+import { pdfWork, soundCancellation } from "../media/input-kind.js";
+import { activeServiceBytes, hostMemory } from "../../utils/memory.js";
 import type { GuardSnapshot } from "./resource-guard.js";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -18,7 +20,7 @@ async function probe(bin: string, args: string[]) {
     return stdout;
   } catch { return ""; }
 }
-const mb = (value?: number) => value === undefined ? "n/a" : Math.ceil(value / 1048576) + " MiB";
+const mb = (value?: number) => value === undefined ? "n/a" : (value / 1048576).toFixed(1) + " MiB";
 const download = new Set(["dl","ulang","ig","tt","yt","yta","play","x","reddit","fb","threads","pin","capcut","spotify","soundcloud"]);
 
 export class ResourceMonitor {
@@ -56,8 +58,8 @@ export class ResourceMonitor {
 
   async check(name: string, args: string[], media?: InboundMediaDescriptor) {
     const option = args[0]?.toLowerCase();
-    if (option === "batal" || option === "status" || option === "mulai" || (name === "yt" && option === "0")) return;
-    if (["pdf", "mergepdf", "compresspdf"].includes(name) && (media || option === "selesai")) {
+    if (soundCancellation(name, option) || (name === "yt" && args.length === 1 && option === "0")) return;
+    if (pdfWork(name, option, !!media) || (name === "compresspdf" && media)) {
       if (!Object.values(await this.pdf()).every(Boolean)) return "Alat PDF belum siap. Owner perlu memeriksa Python, pikepdf, Pillow dan worker PDF.";
       return;
     }
@@ -99,13 +101,17 @@ export class ResourceMonitor {
       "yt-dlp " + flag(await this.get("yt-dlp", "--version"))];
     const lag = await measureEventLoopLagMs();
     const mem = serviceMemory();
+    const host = hostMemory();
     const guard = this.guard?.();
     return [
       "*Sumber daya layanan*",
       version,
-      mem ? "RAM cgroup " + mb(mem.current) + " / " + mb(mem.limit) + " • puncak " + mb(mem.peak)
-        : "RSS Node " + mb(process.memoryUsage().rss) + " • cgroup tidak tersedia",
-      "Swap " + mb(mem?.swap) + " • OOM kill " + (mem?.oom ?? "n/a") + " • event loop " + lag.toFixed(1) + " ms",
+      "RAM server " + mb(host.used) + " / " + mb(host.total) + " • RSS Node " + mb(process.memoryUsage.rss()),
+      ...(mem ? [
+        "RAM layanan aktif " + mb(activeServiceBytes(mem)) + " / " + mb(mem.limit),
+        "RAM cgroup total " + mb(mem.current) + " • puncak " + mb(mem.peak),
+      ] : ["cgroup tidak tersedia"]),
+      "Swap layanan " + mb(mem?.swap) + " • OOM kill " + (mem?.oom ?? "n/a") + " • event loop " + lag.toFixed(1) + " ms",
       ...(guard ? [
         "Resource Guard • " + guard.level + " (" + guard.reason + ")",
         "Pekerjaan berat " + guard.running + " aktif • batas " + guard.slots + " • " + guard.limited + " ditolak/kedaluwarsa sejak mulai",

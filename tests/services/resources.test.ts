@@ -1,3 +1,4 @@
+import { parseHostMemory, activeServiceBytes, hostMemory } from "../../src/utils/memory.js";
 import { AdaptiveResourceGuard, memoryPressure } from "../../src/services/health/resource-guard.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -166,4 +167,34 @@ it("samples immediately, keeps one timer and stops on shutdown", () => {
     vi.advanceTimersByTime(5000);
     expect(observe).toHaveBeenCalledTimes(3);
   } finally { guard.stop(); vi.useRealTimers(); }
+});
+
+it("probes attachments for PDF starts and scopes draft controls to their command", async () => {
+  const probe = vi.fn(async () => "");
+  const monitor = new ResourceMonitor({} as AppEnv, probe);
+  const image = {kind:"image", mimetype:"image/jpeg"} as InboundMediaDescriptor;
+  for (const name of ["pdf","mergepdf"]) {
+    expect(await monitor.check(name,["mulai"])).toBeUndefined();
+    for (const option of ["status","batal"]) expect(await monitor.check(name,[option],image)).toBeUndefined();
+  }
+  expect(await monitor.check("yt",["0"],image)).toBeUndefined();
+  expect(probe).not.toHaveBeenCalled();
+  for (const name of ["pdf","mergepdf"]) {
+    for (const option of ["mulai","tambah","selesai"])
+      expect(await monitor.check(name,[option],image)).toContain("pikepdf");
+  }
+  expect(probe).toHaveBeenCalledOnce();
+  for (const option of ["mulai","batal","status"]) {
+    expect(await monitor.check("tomp3",[option],image)).toContain("FFmpeg");
+    expect(await monitor.check("transcribe",[option],image)).toContain("Groq");
+  }
+});
+
+it("uses available RAM and matching swap units, clamping inconsistent service samples", () => {
+  const input="MemTotal: 1000 kB\nMemFree: 10 kB\nMemAvailable: 400 kB\nSwapTotal: 100 kB\nSwapFree: 70 kB";
+  expect(parseHostMemory(input)).toEqual({total:1024000,available:409600,used:614400,swap:{total:102400,used:30720}});
+  expect(parseHostMemory(input.replace("70 kB","130 kB")).swap).toBeNull();
+  expect(parseHostMemory("MemTotal: 1 kB\nMemAvailable: 2 kB").total).toBe(os.totalmem());
+  expect(activeServiceBytes({current:5,inactive:8})).toBe(0);
+  expect(hostMemory()).toBe(hostMemory());
 });

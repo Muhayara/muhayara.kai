@@ -1,3 +1,4 @@
+import { soundCancellation } from "../../services/media/input-kind.js";
 import { accessRevoked, onAccessRevoked } from "../../services/group-access.js";
 import { sendConfirmedSound } from "../../core/delivery.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
@@ -159,22 +160,9 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         return;
       }
 
-      if (!ctx.downloadMedia || !ctx.sendSoundSticker) {
-        markCommandFailure("belum dikonfigurasi");
-        await ctx.reply("⚠️ Modul pengiriman Sound Sticker belum siap.");
-        return;
-      }
-
       const key = draftKey(ctx);
-      const save = async (draft: PendingSoundDraft) => {
-        if (drafts.set(key, draft, { chat: ctx.chatId })) return true;
-        fs.rmSync(draft.filePath, { force: true });
-        markCommandFailure();
-        if (!accessRevoked()) await ctx.reply("Draf tidak tersimpan. Batas 60 MiB per chat dan 120 MiB bersama. Selesaikan atau batalkan draf lain.");
-        return false;
-      };
       const firstArg = (args[0] ?? "").toLowerCase();
-      if (firstArg === "batal" || firstArg === "cancel" || firstArg === "reset") {
+      if (soundCancellation(name, firstArg)) {
         const prev = drafts.get(key);
         if (prev) {
           drafts.delete(key);
@@ -186,6 +174,19 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         return;
       }
 
+      if (!ctx.downloadMedia || !ctx.sendSoundSticker) {
+        markCommandFailure("belum dikonfigurasi");
+        await ctx.reply("⚠️ Modul pengiriman Sound Sticker belum siap.");
+        return;
+      }
+
+      const save = async (draft: PendingSoundDraft) => {
+        if (drafts.set(key, draft, { chat: ctx.chatId })) return true;
+        fs.rmSync(draft.filePath, { force: true });
+        markCommandFailure();
+        if (!accessRevoked()) await ctx.reply("Draf tidak tersimpan. Batas 60 MiB per chat dan 120 MiB bersama. Selesaikan atau batalkan draf lain.");
+        return false;
+      };
       const onQueued = (jobsAhead: number, id?: string) => ctx.reply(formatQueueWait(jobsAhead, id));
 
       const direct = ctx.media ?? null;

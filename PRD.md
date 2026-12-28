@@ -56,7 +56,7 @@ Ada **82 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 | `.receipt bagi 3`, `.receipt simpan` | Bagi rata untuk 2–100 orang atau kirim ringkasan teks ke DM. Hanya bila semua item dan nominal lengkap serta jumlah cocok. |
 | `.pdf`, `.mergepdf`, `.compresspdf` | Ubah foto menjadi PDF, gabungkan PDF atau kompres PDF. Pemrosesan lokal menjadi pilihan awal. Opsi `api` mengizinkan pengiriman ke iLoveAPI. |
 
-**Contoh dokumen.** Balas satu foto dengan `.pdf`. Untuk beberapa halaman, mulai dengan `.pdf mulai`, balas setiap foto dengan `.pdf tambah`, cek `.pdf status`, lalu `.pdf selesai` atau `.pdf selesai api`. Alur `.mergepdf` memakai berkas PDF sebagai masukan. Gunakan `batal` pada perintah yang sama untuk menghapus draf. Draf bersifat sementara dan terpisah per pengirim serta chat. Jika isi draf berubah, dibatalkan atau kedaluwarsa saat menunggu, permintaan selesai yang lama gugur. Periksa status lalu kirim ulang perintah selesai untuk draf baru. Opsi API hanya berlaku untuk versi yang dipilih.
+**Contoh dokumen.** Balas satu foto dengan `.pdf`. Untuk beberapa halaman, mulai dengan `.pdf mulai`, balas setiap foto dengan `.pdf tambah`, cek `.pdf status`, lalu `.pdf selesai` atau `.pdf selesai api`. Alur `.mergepdf` memakai berkas PDF sebagai masukan. Gunakan `batal` pada perintah yang sama untuk menghapus draf. Draf bersifat sementara dan terpisah per pengirim serta chat. Jika isi draf berubah, dibatalkan atau kedaluwarsa saat menunggu, permintaan selesai yang lama gugur. Periksa status lalu kirim ulang perintah selesai untuk draf baru. Opsi API hanya berlaku untuk versi yang dipilih. Membuka draf kosong, melihat status dan membatalkan draf tetap bisa dilakukan saat alat PDF tidak tersedia. Jika `mulai` disertai berkas, bot memeriksa alat PDF sebelum mengunduh.
 
 ### Menu WhatsApp
 
@@ -82,7 +82,7 @@ Indikator **Performa** mengambil tingkat tertinggi dari sinyal yang tersedia. Ji
 
 P95 memerlukan minimal 20 sampel sukses dari `.ping`, `.help` termasuk `.menu`, `.info`, `.mystats`, `.antrean` dan `.calc`. Waktu dihitung sejak pesan diterima bot hingga balasan pertama dikirim ke WhatsApp. Waktu tampil di HP tidak diukur. Indikator ini hanya memberi informasi dan tidak membatasi eksekusi perintah.
 
-Bar RAM Bot dan RAM server memakai 10 segmen ▰▱. Keduanya memakai total RAM server sebagai pembagi. RAM Bot mengukur RSS proses. Bar heap memakai 20 segmen █░ dan membandingkan heap terpakai dengan heap yang dialokasikan. Jika kapasitas tidak tersedia, persentase tidak ditampilkan.
+Bar RAM Bot dan RAM server memakai 10 segmen ▰▱. Keduanya memakai total RAM server sebagai pembagi. RAM Bot mengukur RSS proses. RAM server di Linux dihitung dari total dikurangi memori yang tersedia. Nilai RAM dan heap ditampilkan dalam MiB. Bar heap memakai 20 segmen █░ dan membandingkan heap terpakai dengan heap yang dialokasikan. Jika kapasitas tidak tersedia, persentase tidak ditampilkan.
 
 ### Statistik unduhan pribadi
 
@@ -137,7 +137,7 @@ Tutupi nomor kartu, rekening, identitas transaksi dan informasi pribadi di foto 
 | Perintah | Hasil atau batasan |
 |---|---|
 | `.s` | Stiker foto atau animasi. Bawaan `full`, opsi `crop`, `atas` dan `bawah` mengatur bidang gambar. |
-| `.ssound` (alias `.sa`), `.ssoundc` (alias `.sac`) | Stiker bersuara, varian kedua memotong bidang gambar. Terima video bersuara atau alur visual ditambah audio. Bergantung pada aktivasi fitur dan dukungan pemutar WhatsApp. |
+| `.ssound` (alias `.sa`), `.ssoundc` (alias `.sac`) | Stiker bersuara, varian kedua memotong bidang gambar. Terima video bersuara atau alur visual ditambah audio. Bergantung pada aktivasi fitur dan dukungan pemutar WhatsApp. Opsi `batal`, `cancel` dan `reset` dapat menghapus draf meski FFmpeg tidak tersedia, termasuk saat membalas media. |
 | `.wm`, `.smeme`, `.ttp` | Ganti metadata paket, beri teks meme atau buat stiker teks. |
 | `.brat`, `.bratvid` | Stiker teks statis atau animasi, latar putih dan rata kiri. Bot mengutamakan kata utuh pada ukuran font 32–152 px. Kata yang masih terlalu lebar pada 32 px dibagi ke beberapa baris seimbang tanpa tambahan tanda hubung. Jika susunan masih terlalu besar, seluruh teks diperkecil agar muat pada kanvas 512 × 512. Maksimal 200 karakter, dengan batas tambahan 24 kata untuk animasi. |
 | `.qc`, `.qct` | Stiker kutipan dan varian dengan teks pengganti. Hasil merupakan gambar buatan pengguna. Bot memakai inisial bila foto profil tidak dapat diproses atau melebihi 5 MiB atau 12 megapiksel. |
@@ -218,7 +218,7 @@ Tidak ada log mentah, isi chat atau kontrol operasional di web. Operator bisa me
 
 - **Layanan pihak ketiga.** Teks, konteks terkait atau gambar dapat diproses Gemini untuk fitur AI, terjemahan dan pemindaian struk dengan persetujuan `.receipt api`. Groq memproses audio pada transkripsi dan jalur audio YouTube. CloudConvert menerima media `.compress`. iLoveAPI menerima dokumen atau foto saat opsi PDF `api` dipilih. Provider unduhan dapat menerima tautan atau identitas sumber. Hindari input pribadi tanpa izin.
 - **Batas penggunaan.** Kunci yang tidak tersedia, batas harian lokal, kuota penyedia atau waktu tunggu habis dapat membuat suatu fitur gagal. `.health quota` mencatat penggunaan yang diukur bot. Saldo resmi mengikuti dashboard penyedia. `.health provider` hanya mencakup jalur dengan pengukuran. Peringkat di antara jalur setara mengikuti hasil nyata setelah minimal lima sampel per jalur. Pilihan kualitas, urutan biaya dan batas akses tetap berlaku.
-- **Insiden.** Jurnal lokal menyimpan penghitung dan jejak teknis tersaring hingga 30 hari, lebih singkat saat ruang jurnal menipis. Tanpa isi chat, identitas, URL, nama file atau respons mentah. Ekspor hanya berisi statistik kelompok.
+- **Insiden.** Jurnal lokal menyimpan penghitung dan jejak teknis tersaring hingga 30 hari, lebih singkat saat ruang jurnal menipis. Jejak kedaluwarsa tidak ditampilkan selama pembersihan bertahap. Tanpa isi chat, identitas, URL, nama file atau respons mentah. Ekspor hanya berisi statistik kelompok.
 - **Penyimpanan.** Whitelist, pengaturan, audit dan pengingat dapat bertahan setelah restart serta masuk arsip. Draf dan tiket antrean dapat hilang. Jangan memasukkan kredensial atau isi percakapan asli ke laporan pengujian. Lihat [siklus hidup data](ARCHITECTURE.md#4-data-dan-siklus-hidup).
 
 ## 5. Kriteria penerimaan rilis

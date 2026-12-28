@@ -1,3 +1,4 @@
+import { activeServiceBytes } from "../../utils/memory.js";
 import { usageBar } from "../../utils/usage-bar.js";
 import type { AccessMode } from "../../config/env.js";
 import type { CommandRegistry } from "../../core/registry.js";
@@ -54,7 +55,7 @@ function mb(bytes: number): string {
 function describePerformance(sys: SystemSnapshot, load?: ServiceLoad) {
   const mem = load?.memory;
   // Ignore reclaimable file cache. Keep the existing RAM bars relative to the host.
-  const ram = mem?.limit ? (mem.current - mem.inactive) / mem.limit
+  const ram = mem?.limit ? activeServiceBytes(mem) / mem.limit
     : sys.totalMemBytes > 0 ? sys.botRssBytes / sys.totalMemBytes : 0;
   const cpu = sys.processCpuPercent ?? 0;
   const wait = (load?.queues ?? []).reduce((max, q) => q.queued > 0 ? Math.max(max, q.oldestMs ?? 0) : max, 0);
@@ -113,9 +114,9 @@ export function createInfoCommand(options: InfoCommandOptions): Command {
         "Reconnect: `" + conn.reconnectCount + "x`",
         "",
         "```Performance```",
-        "RAM Bot: `" + mb(sys.botRssBytes) + " MB`",
+        "RAM Bot (RSS): `" + mb(sys.botRssBytes) + " MiB`",
         usageBar(sys.botRssBytes, sys.totalMemBytes, "compact") + " RAM server",
-        "Heap: `" + mb(sys.botHeapUsedBytes) + " / " + mb(sys.botHeapTotalBytes) + " MB`",
+        "Heap: `" + mb(sys.botHeapUsedBytes) + " / " + mb(sys.botHeapTotalBytes) + " MiB`",
         usageBar(sys.botHeapUsedBytes, sys.botHeapTotalBytes, "wide"),
         "Event Loop: `" + sys.eventLoopLagMs + " ms`",
         "Runtime: `Node.js " + sys.nodeVersion + "`",
@@ -124,7 +125,7 @@ export function createInfoCommand(options: InfoCommandOptions): Command {
         "OS: `" + sys.osPretty + "`",
         "CPU: `" + cpu + "`",
         "Core: `" + sys.cpuCores + " vCPU`",
-        "RAM: `" + mb(sys.usedMemBytes) + " / " + mb(sys.totalMemBytes) + " MB`",
+        "RAM server: `" + mb(sys.usedMemBytes) + " / " + mb(sys.totalMemBytes) + " MiB`",
         usageBar(sys.usedMemBytes, sys.totalMemBytes, "compact"),
         "Load: `" + sys.loadAvg.map(n => n.toFixed(2)).join("  ") + "`",
         "Uptime: `" + formatDuration(sys.deviceUptimeMs) + "`",

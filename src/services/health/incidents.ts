@@ -4,6 +4,8 @@ import { dirname } from "node:path";
 import { safeProvider, type CommandTrace, type Outcome, type Attempt, type Stage, outcomes, phases } from "./command-trace.js";
 
 const day = 86400000;
+export const retentionStart = (now: number) => now - 30 * day;
+const batch = 128;
 const MiB = 1024 * 1024;
 const issues: Outcome[] = ["failed", "full", "partial", "unconfirmed"];
 const codes = new Set(["unknown", "timeout", "queue_full", "unconfirmed", "rejected", "connection", "verification",
@@ -41,7 +43,10 @@ export const guidance: Record<string, string> = {
 // This database has one writer per bot and never joins or exports the application DB.
 export class IncidentJournal {
   private db?: DatabaseSync;
-  private nextSweep = 0;
+  private timer?: NodeJS.Timeout;
+  private trimming = false;
+  private groupCursor = 0;
+  private sweeping = false;
   private writes = 0;
   private degraded = false;
   private nextOpen = 0;
@@ -72,8 +77,8 @@ export class IncidentJournal {
         CREATE TABLE IF NOT EXISTS counts (
           at INTEGER, cmd TEXT, build TEXT, outcome TEXT, n INTEGER,
           PRIMARY KEY(at,cmd,build,outcome)) WITHOUT ROWID;`);
-      this.sweep(db);
       this.db = db;
+      this.schedule(25);
     } catch {
       db?.close();
       this.nextOpen = this.now() + 60000;
@@ -82,6 +87,8 @@ export class IncidentJournal {
   }
 
   close() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
     this.db?.close();
     this.db = undefined;
   }
@@ -90,32 +97,64 @@ export class IncidentJournal {
     return "Jurnal insiden " + (!this.db ? "tidak tersedia" : this.degraded ? "gagal menulis" : "aktif") + " • catatan terlewat sejak mulai " + this.missed;
   }
 
+  private schedule(delay: number) {
+    this.sweeping = delay < 60_000;
+    this.timer = setTimeout(() => {
+      const db = this.db;
+      if (!db) return;
+      let more = false;
+      try { more = this.sweep(db); }
+      catch { this.degraded = true; }
+      this.schedule(more ? 25 : 60_000);
+    }, delay);
+    this.timer.unref();
+  }
+
+  private checkWal(db: DatabaseSync) {
+    if (this.file === ":memory:") return;
+    const busy = () => (statSync(this.file + "-wal", { throwIfNoEntry: false })?.size ?? 0) >= 5 * MiB;
+    if (!busy()) return;
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    if (busy()) throw new Error("wal busy");
+  }
+
+  // At high write rates timers may not run between bursts. Reuse pages before
+  // the hard 24 MiB ceiling, with at most one bounded eviction per call.
+  private trim(db: DatabaseSync) {
+    const used = Number(db.prepare("SELECT (page_count-freelist_count)*page_size bytes FROM pragma_page_count,pragma_freelist_count,pragma_page_size").get()!.bytes);
+    this.trimming = used >= (this.trimming ? 20 : 22) * MiB;
+    if (!this.trimming) return false;
+    const { a, b } = db.prepare("SELECT min(at) a,(SELECT min(at) FROM counts) b FROM events").get()!;
+    if (a == null && b == null) return false;
+    if (b == null || (a != null && Number(a) < Number(b) + 60000)) {
+      db.prepare("DELETE FROM events WHERE rowid IN (SELECT rowid FROM events ORDER BY at LIMIT ?)").run(batch);
+    } else {
+      // Keep the minute containing the oldest retained trace, even for sparse counters.
+      db.prepare(`DELETE FROM counts WHERE (at,cmd,build,outcome) IN
+        (SELECT at,cmd,build,outcome FROM counts WHERE at<=? ORDER BY at LIMIT ?)`)
+        .run(a == null ? Number.MAX_SAFE_INTEGER : Number(a) - 60000, batch * 4);
+    }
+    return true;
+  }
+
   private sweep(db: DatabaseSync) {
-    const cutoff = this.now() - 30 * day;
-    // Bound each purge transaction so an expired journal cannot create a huge WAL.
-    for (const sql of [
-      "DELETE FROM events WHERE rowid IN (SELECT rowid FROM events WHERE at < ? LIMIT 128)",
-      "DELETE FROM counts WHERE (at,cmd,build,outcome) IN (SELECT at,cmd,build,outcome FROM counts WHERE at < ? LIMIT 512)",
-    ]) {
-      const del = db.prepare(sql);
-      while (del.run(cutoff).changes) { /* expire in batches */ }
+    this.checkWal(db);
+    const cutoff = retentionStart(this.now());
+    const events = db.prepare("DELETE FROM events WHERE rowid IN (SELECT rowid FROM events WHERE at < ? LIMIT ?)")
+      .run(cutoff, batch).changes;
+    const counts = db.prepare(`DELETE FROM counts WHERE (at,cmd,build,outcome) IN
+      (SELECT at,cmd,build,outcome FROM counts WHERE at < ? LIMIT ?)`)
+      .run(Math.floor(cutoff / 60000) * 60000, batch * 4).changes;
+    // Bound rows examined as well as rows deleted when most groups are live.
+    const last = db.prepare("SELECT max(id) last FROM (SELECT id FROM groups_ WHERE id>? ORDER BY id LIMIT ?)")
+      .get(this.groupCursor, batch)!.last;
+    if (last != null) {
+      db.prepare("DELETE FROM groups_ WHERE id>? AND id<=? AND NOT EXISTS (SELECT 1 FROM events WHERE gid=groups_.id)")
+        .run(this.groupCursor, last);
     }
-    const used = () => Number(db.prepare("SELECT (page_count-freelist_count)*page_size bytes FROM pragma_page_count,pragma_freelist_count,pragma_page_size").get()!.bytes);
-    if (used() >= 22 * MiB) {
-      // Free old pages for reuse. Never erase a whole busy hour at once.
-      const oldest = db.prepare("SELECT min(at) a,(SELECT min(at) FROM counts) b FROM events");
-      const dropEvents = db.prepare("DELETE FROM events WHERE rowid IN (SELECT rowid FROM events ORDER BY at LIMIT 128)");
-      const dropCounts = db.prepare("DELETE FROM counts WHERE (at,cmd,build,outcome) IN (SELECT at,cmd,build,outcome FROM counts ORDER BY at LIMIT 512)");
-      while (used() >= 20 * MiB) {
-        const { a, b } = oldest.get()!;
-        if (a == null && b == null) break;
-        if (b == null || (a != null && Number(a) < Number(b) + 60000)) dropEvents.run();
-        else dropCounts.run();
-      }
-    }
-    this.writes = 0;
-    db.exec("DELETE FROM groups_ WHERE NOT EXISTS (SELECT 1 FROM events WHERE gid=groups_.id)");
-    this.nextSweep = this.now() + 60000;
+    this.groupCursor = Number(last ?? 0);
+    // Avoid a second eviction in a turn that already deleted expired data.
+    return events > 0 || counts > 0 || last != null || this.trim(db);
   }
 
   record(trace: CommandTrace) {
@@ -125,19 +164,27 @@ export class IncidentJournal {
       const now = this.now();
       const { outcome, stage, provider, code } = trace.result();
       const cmd = safeName(trace.command);
-      if (now >= this.nextSweep || ++this.writes >= 128) this.sweep(db);
-      if (this.file !== ":memory:" && (statSync(this.file + "-wal", { throwIfNoEntry: false })?.size ?? 0) >= 5 * MiB) {
-        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        if ((statSync(this.file + "-wal", { throwIfNoEntry: false })?.size ?? 0) >= 5 * MiB) throw new Error("wal busy");
+      this.checkWal(db);
+      if (++this.writes >= batch / 2) {
+        this.writes = 0;
+        if (this.trim(db) && !this.sweeping) {
+          clearTimeout(this.timer);
+          this.schedule(25);
+        }
       }
       db.exec("BEGIN IMMEDIATE");
       db.prepare(`INSERT INTO counts VALUES(?,?,?,?,1)
         ON CONFLICT(at,cmd,build,outcome) DO UPDATE SET n=n+1`)
         .run(Math.floor(now / 60000) * 60000, cmd, this.build, outcome);
       if (issues.includes(outcome)) {
+        // Do not let a new occurrence revive an expired ID before the next sweep.
+        const identity = [cmd, stage, provider, safeCode(code)];
+        db.prepare(`DELETE FROM groups_ WHERE cmd=? AND stage=? AND provider=? AND code=?
+          AND NOT EXISTS (SELECT 1 FROM events WHERE gid=groups_.id AND at>=?)`)
+          .run(...identity, retentionStart(now));
         const group = db.prepare(`INSERT INTO groups_(cmd,stage,provider,code) VALUES(?,?,?,?)
           ON CONFLICT(cmd,stage,provider,code) DO UPDATE SET resolved=0 RETURNING id`)
-          .get(cmd, stage, provider, safeCode(code))!;
+          .get(...identity)!;
         const detail: Detail = {
           stages: trace.stages, attempts: trace.attempts.map(a => ({ ...a, provider: safeProvider(a.provider), code: safeCode(a.code) })),
           confirmed: trace.confirmed, expected: trace.expected, omitted: trace.omitted,
@@ -157,16 +204,15 @@ export class IncidentJournal {
   private read() {
     const db = this.open();
     if (!db) throw new Error("Jurnal tidak tersedia");
-    if (this.now() >= this.nextSweep) this.sweep(db);
     return db;
   }
 
   private groups(since: number, cmd: string | null, limit: number) {
     return this.read().prepare(`SELECT g.*,count(*) n,min(e.at) first,max(e.at) last,
-      EXISTS(SELECT 1 FROM events old WHERE old.gid=g.id AND old.at<?) previous
+      EXISTS(SELECT 1 FROM events old WHERE old.gid=g.id AND old.at>=? AND old.at<?) previous
       FROM events e JOIN groups_ g ON e.gid=g.id WHERE e.at>=? AND (? IS NULL OR g.cmd=?)
       GROUP BY g.id ORDER BY resolved ASC,n DESC,last DESC LIMIT ?`)
-      .all(since, since, cmd, cmd, limit) as unknown as Group[];
+      .all(retentionStart(this.now()), since, since, cmd, cmd, limit) as unknown as Group[];
   }
 
   report(week: boolean, cmd: string | null = null) {
@@ -198,18 +244,20 @@ export class IncidentJournal {
 
   detail(id: number, resolve = false) {
     const db = this.read();
-    const g = db.prepare("SELECT * FROM groups_ WHERE id=?").get(id) as unknown as Group | undefined;
+    const cutoff = retentionStart(this.now());
+    const g = db.prepare("SELECT * FROM groups_ WHERE id=? AND EXISTS(SELECT 1 FROM events WHERE gid=? AND at>=?)")
+      .get(id, id, cutoff) as unknown as Group | undefined;
     if (!g) return "ID insiden tidak ditemukan atau sudah kedaluwarsa.";
     if (resolve) {
       db.prepare("UPDATE groups_ SET resolved=1 WHERE id=?").run(id);
       return issueId(id) + " ditandai selesai. Kejadian baru akan membukanya kembali.";
     }
-    const events = db.prepare("SELECT * FROM events WHERE gid=? ORDER BY at DESC,rowid DESC LIMIT 3").all(id) as unknown as Event[];
+    const events = db.prepare("SELECT * FROM events WHERE gid=? AND at>=? ORDER BY at DESC,rowid DESC LIMIT 3").all(id, cutoff) as unknown as Event[];
     const builds = db.prepare(`SELECT recent.build, recent.total,
-      (SELECT count(*) FROM events e WHERE e.gid=? AND e.build=recent.build) n
-      FROM (SELECT build,sum(n) total FROM counts WHERE cmd=? GROUP BY build ORDER BY max(at) DESC LIMIT 2) recent`)
-      .all(id, g.cmd);
-    const range = db.prepare("SELECT min(at) first,max(at) last,count(*) n FROM events WHERE gid=?").get(id)!;
+      (SELECT count(*) FROM events e WHERE e.gid=? AND e.build=recent.build AND e.at>=?) n
+      FROM (SELECT build,sum(n) total FROM counts WHERE cmd=? AND at>=? GROUP BY build ORDER BY max(at) DESC LIMIT 2) recent`)
+      .all(id, cutoff, g.cmd, Math.floor(cutoff / 60000) * 60000);
+    const range = db.prepare("SELECT min(at) first,max(at) last,count(*) n FROM events WHERE gid=? AND at>=?").get(id, cutoff)!;
     const lines = [
       `*${issueId(id)} .${g.cmd}* • ${g.resolved ? "selesai" : "terbuka"} • ${range.n}×`,
       `${wib(Number(range.first))} – ${wib(Number(range.last))} WIB`,

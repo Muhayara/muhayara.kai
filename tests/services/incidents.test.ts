@@ -242,3 +242,52 @@ it("isolates journal failures and rolls back counters when SQLite refuses an ins
     unavailable.close();
   } finally { control.close(); journal.close(); rmSync(root, { recursive: true, force: true }); }
 });
+
+it("expires reports immediately, purges bounded batches between requests and stops on close", () => {
+  const root = mkdtempSync(join(tmpdir(),"bot2-purge-"));
+  const file = join(root,"diagnostics","incidents.db");
+  let now = Date.UTC(2026,9,1);
+  vi.useFakeTimers();
+  const journal = new IncidentJournal(file, "abcdef1", () => now);
+  const db = new DatabaseSync(file);
+  try {
+    const fail = new CommandTrace("dl");
+    fail.fail();
+    journal.record(fail);
+    const old = id(journal.report(false));
+    const oldId = parseInt(old.slice(1),36);
+    db.exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<299)
+      INSERT INTO events SELECT n,'old','failed','test','{}',1 FROM seq;
+      WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1199)
+      INSERT INTO counts SELECT n,'dl','old','failed',1 FROM seq;`);
+    now += 31*day;
+    const sizes = () => db.prepare("SELECT count(*) events,(SELECT count(*) FROM counts) buckets FROM events").get();
+    expect(journal.detail(oldId,true)).toContain("kedaluwarsa");
+    expect(journal.report(false)).toContain("0 permintaan");
+    expect(sizes()).toMatchObject({events:300,buckets:1200});
+    journal.record(fail);
+    const current = id(journal.report(false));
+    expect(current).not.toBe(old);
+    expect(journal.detail(oldId)).toContain("kedaluwarsa");
+    expect(journal.detail(parseInt(current.slice(1),36))).toContain("abcdef1 (1/1)");
+    const {scope} = dashboardSnapshot(root,false,1,"all",now);
+    expect(readIssues(root,scope,current)).toMatchObject({versions:[{build:"abcdef1",n:1,total:1}]});
+    expect(sizes()).toMatchObject({events:301,buckets:1201});
+    vi.advanceTimersByTime(25);
+    expect(sizes()).toMatchObject({events:173,buckets:689});
+    journal.record(new CommandTrace("ping"));
+    expect(journal.report(false)).toContain("2 permintaan");
+    vi.advanceTimersByTime(100);
+    expect(sizes()).toMatchObject({events:1,buckets:2});
+    expect(journal.missed).toBe(0);
+    now += 31*day;
+    journal.close();
+    vi.advanceTimersByTime(120000);
+    expect(sizes()).toMatchObject({events:1,buckets:2});
+  } finally {
+    db.close();
+    journal.close();
+    vi.useRealTimers();
+    rmSync(root,{recursive:true,force:true});
+  }
+});

@@ -1,3 +1,4 @@
+import { hostMemory } from "./memory.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -181,9 +182,7 @@ export async function collectSystemSnapshot(): Promise<SystemSnapshot> {
     rawLoad[2] ?? 0,
   ];
 
-  const totalMemBytes = os.totalmem();
-  const freeMemBytes = os.freemem();
-  const usedMemBytes = Math.max(0, totalMemBytes - freeMemBytes);
+  const { total: totalMemBytes, available: freeMemBytes, used: usedMemBytes } = hostMemory();
   const usedMemPercent =
     totalMemBytes > 0 ? Math.round((usedMemBytes / totalMemBytes) * 100) : 0;
 

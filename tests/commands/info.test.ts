@@ -94,12 +94,12 @@ describe("createInfoCommand", () => {
     expect(out).toContain("> Status: Online\n> Performa: Normal\n> Uptime: 2 menit");
     expect(out).toContain("```Bot Information```\nNama: `Muhayara.Kai`\nPrefix: `.` `!` `/`");
     expect(out).toContain("Mode: `Whitelist`\nChat: `Personal`\nCommand: `2`\nReconnect: `2x`");
-    expect(out).toContain("```Performance```\nRAM Bot: `200.0 MB`\n▰▰▱▱▱▱▱▱▱▱ 20% RAM server");
-    expect(out).toContain("Heap: `40.0 / 100.0 MB`\n████████░░░░░░░░░░░░ 40%");
+    expect(out).toContain("```Performance```\nRAM Bot (RSS): `200.0 MiB`\n▰▰▱▱▱▱▱▱▱▱ 20% RAM server");
+    expect(out).toContain("Heap: `40.0 / 100.0 MiB`\n████████░░░░░░░░░░░░ 40%");
     expect(out).toContain("Event Loop: `2.8 ms`\nRuntime: `Node.js v");
     expect(out).toContain("```Server```\nOS: `");
     expect(out).toContain("CPU: `AMD EPYC 7763`\nCore: `2 vCPU`");
-    expect(out).toContain("RAM: `400.0 / 1000.0 MB`\n▰▰▰▰▱▱▱▱▱▱ 40%");
+    expect(out).toContain("RAM server: `400.0 / 1000.0 MiB`\n▰▰▰▰▱▱▱▱▱▱ 40%");
     expect(out).toContain("Load: `0.12  0.13  0.10`\nUptime: `18 hari 2 jam`");
     expect(out).toContain("```Statistics```\nOwner: `1`\nWhitelist: `1`\nGroup: `0`\nJID Mapping: `1`");
     expect(out).toContain("```Top Commands```\n1. `.ping` — 2x\n2. `.help` — 1x");

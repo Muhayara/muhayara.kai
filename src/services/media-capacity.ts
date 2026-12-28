@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import type { BotContext, Command } from "../core/types.js";
-import { inspectable, mediaKind } from "./media/input-kind.js";
+import { inspectable, mediaKind, pdfWork, soundCancellation } from "./media/input-kind.js";
 import { CommandJobs } from "./command-jobs.js";
 import { markCommandLimited } from "./health/command-perf.js";
 import type { AdaptiveResourceGuard } from "./health/resource-guard.js";
@@ -16,7 +16,7 @@ export function producesMedia(command: Command, args: string[]): boolean {
   if (command.name === "pdf" || command.name === "mergepdf")
     return first === "selesai" || (command.name === "pdf" && (!first || first === "api"));
   if (["ttsticker", "telesticker"].includes(command.name)) return !!first && /^\d+$/.test(first);
-  if (["ssound", "ssoundc"].includes(command.name) && ["batal", "reset", "cancel"].includes(first ?? "")) return false;
+  if (soundCancellation(command.name, first)) return false;
   return (command.category === "media" && command.name !== "mediainfo") ||
     (command.category === "downloader" && command.name !== "mystats") ||
     ["qr", "compresspdf", "logexport"].includes(command.name);
@@ -28,7 +28,7 @@ function heavyMedia(command: Command, args: string[], ctx: BotContext, producer:
   const media = ctx.media ?? ctx.quoted?.media;
   switch (command.name) {
     case "pdf": case "mergepdf":
-      return producer || (!!media && (first === "mulai" || first === "tambah" || !first));
+      return pdfWork(command.name, first, !!media);
     case "redact": return !ctx.isGroup && (first === "konfirmasi" ||
       (!!media && ["cek", "pilih", "metadata"].includes(first ?? "")));
     case "mediainfo": return !!ctx.quoted?.media && inspectable(ctx.quoted.media);
