@@ -213,7 +213,7 @@ Backup memakai `flock` (util-linux) dan `timeout` (GNU coreutils). Satu proses m
 
 Jalankan `pnpm build` setelah memperbarui kode. Di mode produksi, `.health resources` membandingkan HEAD Git dengan identitas build di disk dan build yang dimuat proses. Jika HEAD berbeda, build ulang. Jika proses masih memakai build lama, restart layanan setelah build berhasil. Identitas commit tidak mendeteksi perubahan lokal yang belum di-commit.
 
-Jika `.backup` melaporkan konfigurasi rclone tidak terbaca, periksa pemilik file dan akses direktori untuk akun yang menjalankan bot. Pertahankan izin file `600`. Periksa `rclone listremotes` sebagai akun layanan dengan konfigurasi yang sama, lalu uji `.backup` dari DM Owner dan periksa `.health backup`.
+Jalankan backup dan rclone sebagai pengguna layanan. Akun ini harus dapat memperbarui `rclone.conf` (600) di direktori rclone (700). Jika memakai cron root, ikuti [migrasi maintenance Bot 1](DEPLOY.md#migrasi-cron-root-bot-1). Skrip maintenance beralih ke pengguna unit untuk backup, sedangkan `backup-db.sh` menolak eksekusi langsung oleh root. Uji `.backup` dan `.health backup` dari DM Owner, lalu cocokkan arsip di Drive.
 
 ### Memeriksa arsip backup
 

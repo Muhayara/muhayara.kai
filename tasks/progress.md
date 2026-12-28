@@ -17,7 +17,7 @@
 
 ## Posisi Kode & Git
 - **Pemeriksaan 28 Desember 2026.** Sebelum penggantian nama rencana, `main` lokal dan remote `origin/main` sama-sama menunjuk ke `5365c0b`, termasuk perubahan MediaFire `0d079df` dan tiga dokumen utama. Untuk posisi terkini gunakan `git status --short --branch` dan `git ls-remote origin refs/heads/main`.
-- **VPS.** Versi yang berjalan belum diperiksa ulang. Ikuti [pemeriksaan sesudah rilis](../DEPLOY.md#pemeriksaan-sesudah-rilis) untuk membandingkan HEAD, build di disk dan proses aktif.
+- **VPS.** Dashboard Bot 1 sudah dipasang oleh operator. Perubahan akun backup mingguan masih lokal. Ikuti [pemeriksaan sesudah rilis](../DEPLOY.md#pemeriksaan-sesudah-rilis) untuk membandingkan HEAD, build di disk dan proses aktif.
 - **Tindak lanjut MediaFire.** [Uji ZIP 4,16 GB](../docs/history/2026-12.md#cadangan-tambahan-mediafire-setelah-prexzy) masih gagal memperoleh URL unduhan. Beberapa provider berhasil pada file pembanding.
 
 ## Pekerjaan dokumentasi yang selesai
@@ -37,6 +37,10 @@
 
 ## Dashboard web
 
-[Dashboard hanya baca](../DEPLOY.md#dashboard-web-opsional) sudah tersedia lokal untuk Bot 2. Menu `pnpm dev` menyediakan dashboard lokal Bot 2 di 3848 (pilihan 3) dan tunnel SSH Bot 1 di 3847 (pilihan 4) dalam dua terminal. Mode demo dihapus. Belum di-deploy. [Hasil uji](../docs/history/2026-12.md#dua-dashboard-bersamaan). Pencarian indeks nyata dan status cermin Telegram menunggu penghasil data.
+[Dashboard hanya baca](../DEPLOY.md#dashboard-web-opsional) tersedia di Bot 1 dan Bot 2. Menu `pnpm dev` menyediakan dashboard lokal Bot 2 di 3848 (pilihan 3) dan tunnel SSH Bot 1 di 3847 (pilihan 4) dalam dua terminal. Mode demo dihapus. [Hasil uji](../docs/history/2026-12.md#dua-dashboard-bersamaan). Pencarian indeks nyata dan status cermin Telegram menunggu penghasil data.
+
+## Backup Google Drive
+
+[Uji lokal Bot 2](../docs/history/2026-12.md#izin-backup-rclone) lulus untuk backup terjadwal dan manual dengan penyegaran OAuth simulasi. Operator masih perlu [memperbarui cron dan memeriksa kedua unggahan nyata](../DEPLOY.md#migrasi-cron-root-bot-1).
 
 Fitur berikutnya belum disetujui. Lihat [ketergantungan fitur](PLAN.md#9-ketergantungan) dan [keputusan terbuka](PLAN.md#10-yang-belum-diputuskan). Untuk pekerjaan yang menggunakan Google Drive, [verifikasi backup jarak jauh](PLAN.md#1-prasyarat-sebelum-menyentuh-google-drive) masih perlu dikonfirmasi.

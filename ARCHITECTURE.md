@@ -121,6 +121,12 @@ Jika hasil kirim tidak pasti, pengingat tetap `unconfirmed` untuk mencegah kirim
 
 **Retensi dan kegagalan.** Pembersihan saat dibuka dan digunakan membuang data di atas 30 hari atau yang tertua saat ruang menipis. Anggaran 32 MiB mencakup WAL, dengan batas basis data 24 MiB dan upaya checkpoint saat WAL mencapai 5 MiB. Ini target operasional, bukan kuota sistem berkas. Gagal tulis membatalkan transaksi jurnal dan menaikkan penghitung terlewat di `.health`. Jika gagal dibuka, percobaan berikutnya paling cepat 60 detik kemudian. Riwayat dimulai saat fitur aktif, tanpa impor audit lama.
 
+### Identitas proses backup
+
+[DM Owner](src/commands/owner/backup.ts) dan [maintenance](scripts/maintain-server.sh) memanggil [skrip yang sama](scripts/backup-db.sh) dengan kunci eksklusif per database hingga tahap Drive selesai. Dari cron root, maintenance mengambil pengguna dan direktori kerja unit systemd, membersihkan lingkungan dan memakai `runuser` sebelum membuka SQLite. Jika identitas tidak valid, backup dihentikan. Skrip backup menolak UID 0 dan memakai `umask 077`. Dengan demikian pembaruan token OAuth, arsip dan status tetap milik akun layanan.
+
+Setelah verifikasi lokal, skrip memeriksa akses baca/tulis konfigurasi rclone dan akses tulis serta penelusuran direktori saat path diketahui. Kegagalan izin menghasilkan kode 2 (parsial). Maintenance rutin tetap bisa melanjutkan pembaruan paket. Mode `--backup-only` mengembalikan kode backup tanpa menjalankan tahap berikutnya. Lihat [migrasi cron](DEPLOY.md#migrasi-cron-root-bot-1).
+
 ### Dashboard pemantauan
 
 [Proses HTTP](src/dashboard/server.ts) terpisah dari klien WhatsApp. Ia menyajikan [aset statis](dashboard/) dan `GET /api/snapshot` di loopback. Permintaan hanya menerima periode dan kategori terdaftar. Batasnya 16 koneksi, 60 permintaan per 10 detik secara global dan tiga hasil tersimpan selama lima detik di RAM. Akses browser dibatasi dengan pemeriksaan Host dan origin, CSP, larangan iframe, no-store dan token Bearer opsional. Token hanya ada di memori halaman. Batas akses utama adalah akun lokal dan tunnel SSH.

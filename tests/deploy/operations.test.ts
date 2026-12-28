@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 it("reports missing heartbeat after startup and resolves state alongside the configured database", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wa-heartbeat-"));
@@ -265,6 +265,117 @@ esac
     expect(fs.readdirSync(env.BACKUP_DIR)).toHaveLength(1);
   } finally {
     if (child?.pid && child.exitCode === null && !child.signalCode) process.kill(-child.pid, "SIGKILL");
+    fs.rmSync(root, { recursive:true, force:true });
+  }
+}, 15000);
+
+it("Bot 2: weekly OAuth refresh and manual .backup share account, config and destination", async () => {
+  const { createBackupCommand } = await import("../../src/commands/owner/backup.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wa-backup-account-"));
+  const home = path.join(root, "service home");
+  const folder = path.join(home, ".config/rclone");
+  const config = path.join(folder, "rclone.conf");
+  const dbPath = path.join(root, "bot.db");
+  const backupDir = path.join(root, "archives");
+  const executable = (name: string, body: string) =>
+    fs.writeFileSync(path.join(root, name), "#!/bin/bash\nset -eu\n" + body, { mode: 0o700 });
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(config, "initial", { mode: 0o600 });
+    fs.mkdirSync(path.join(root, "scripts"));
+    for (const name of ["backup-db.sh","backup-status.mjs","verify-backup.mjs"]) {
+      fs.copyFileSync("scripts/" + name, path.join(root, "scripts", name));
+    }
+    new BotDatabase(dbPath).close();
+
+    // Simulate cron and systemd without needing real root privileges, PAM or a running unit.
+    executable("id", 'if [[ "$#" == 1 ]]; then echo 0; elif [[ "$2" == bot_test ]]; then echo 1001; else echo 0; fi');
+    executable("systemctl", `
+[[ "$5" == wa-bot.service ]]
+case "$3" in
+  User) echo "$SERVICE_ACCOUNT" ;;
+  WorkingDirectory) echo "$TEST_ROOT" ;;
+  *) exit 1 ;;
+esac`);
+    executable("runuser", `
+[[ "$1" == -u && "$2" == bot_test && "$3" == -- && "$4" == /bin/bash ]]
+[[ ! -v HOME && ! -v XDG_CONFIG_HOME && ! -v ROOT_ONLY && "$5" == "$PWD/scripts/backup-db.sh" ]]
+export PATH="$PWD:$PATH" HOME="$PWD/service home"
+shift 3
+exec "$@"`);
+    executable("sudo", 'echo maintenance-ran');
+    executable("rclone", `
+[[ "$1" == --config && "$2" == "$HOME/.config/rclone/rclone.conf" ]]
+case "$3" in
+  listremotes) echo gdrive: ;;
+  copy)
+    [[ "$5" == gdrive:test ]]
+    cat "$2" > "$2.tmp"
+    echo refreshed >> "$2.tmp"
+    mv "$2.tmp" "$2"
+    cp "$4" "$HOME/upload.gz"
+    ;;
+  delete) [[ "$4" == gdrive:test ]] ;;
+  *) exit 1 ;;
+esac`);
+    const env = {
+      PATH: root + ":" + process.env.PATH, DB_PATH: dbPath, BACKUP_DIR: backupDir,
+      BACKUP_RCLONE_REMOTE: "gdrive:test", BACKUP_KEEP_COUNT: "1",
+    };
+    const weekly = (account: string) => spawnSync("bash", ["scripts/maintain-server.sh", "--backup-only"], {
+      encoding: "utf8", env: { ...env, ROOT_ONLY:"yes", TEST_ROOT:root, SERVICE_ACCOUNT:account,
+        HOME:root, XDG_CONFIG_HOME:root },
+    });
+    for (const account of ["", "root", "other_uid_zero"]) {
+      expect(weekly(account).status).toBe(1);
+      expect(fs.existsSync(backupDir)).toBe(false);
+    }
+    const scheduled = weekly("bot_test");
+    expect(scheduled.status, scheduled.stderr).toBe(0);
+    expect(scheduled.stdout).not.toContain("maintenance-ran");
+    expect(fs.readFileSync(config, "utf8")).toBe("initialrefreshed\n");
+    const checkUpload = () => {
+      const record = JSON.parse(fs.readFileSync(dbPath + ".backup-status.json", "utf8"));
+      expect(record.snapshot.drive).toBe("uploaded");
+      expect(fs.readFileSync(path.join(home, "upload.gz")).equals(
+        fs.readFileSync(path.join(backupDir, record.snapshot.name)))).toBe(true);
+      expect(fs.statSync(config).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(config).uid).toBe(fs.statSync(dbPath).uid);
+      fs.unlinkSync(path.join(backupDir, record.snapshot.name));
+      fs.unlinkSync(path.join(home, "upload.gz"));
+    };
+    checkUpload();
+
+    for (const [key, value] of Object.entries({ ...env, HOME: home })) vi.stubEnv(key, value);
+    vi.stubEnv("RCLONE_CONFIG", undefined);
+    vi.stubEnv("XDG_CONFIG_HOME", undefined);
+    const manual = createBackupCommand({ dbPath, scriptPath:path.join(root,"scripts/backup-db.sh") });
+    let reply = "";
+    const ctx = { react: async () => {}, reply: async (text: string) => { reply = text; } } as never;
+    await manual.run(ctx, [], "");
+    expect(reply).toContain("Berhasil diunggah");
+    expect(fs.readFileSync(config, "utf8")).toBe("initialrefreshed\nrefreshed\n");
+    checkUpload();
+    fs.chmodSync(config, 0o400);
+    const partial = weekly("bot_test");
+    expect(partial.status, partial.stderr).toBe(2);
+    expect(partial.stderr).toContain("tidak dapat diperbarui");
+    expect(partial.stdout).not.toContain("maintenance-ran");
+    expect(fs.existsSync(path.join(home, "upload.gz"))).toBe(false);
+    const failed = JSON.parse(fs.readFileSync(dbPath + ".backup-status.json", "utf8"));
+    expect(failed.snapshot.drive).toBe("failed");
+    fs.unlinkSync(path.join(backupDir, failed.snapshot.name));
+    fs.chmodSync(config, 0o600);
+    fs.chmodSync(folder, 0o500);
+    await manual.run(ctx, [], "");
+    expect(reply).toContain("Backup Parsial");
+    expect(reply).toContain("foldernya");
+    expect(reply).not.toContain(home);
+    expect(fs.existsSync(path.join(home, "upload.gz"))).toBe(false);
+    expect(await backupReport({ dbPath, backupDir })).toContain("unggahan gagal");
+  } finally {
+    vi.unstubAllEnvs();
+    if (fs.existsSync(folder)) fs.chmodSync(folder, 0o700);
     fs.rmSync(root, { recursive:true, force:true });
   }
 }, 15000);

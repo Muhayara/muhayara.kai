@@ -244,7 +244,7 @@ Setelah rilis, periksa `.health` dan `.errors` lewat DM Owner. Jurnal baru dapat
 **Cakupan backup hanya database aplikasi.** Sesi WhatsApp, kunci autentikasi, konfigurasi, cookie, file sementara dan kode tidak termasuk. Gzip hanya kompresi. Batasi pembaca arsip seperti pembaca database asli.
 
 1. Sebagai pengguna layanan, jalankan `rclone config` untuk menyiapkan remote bernama `gdrive`. Untuk Azure tanpa browser, ikuti [otorisasi rclone dari mesin lain](https://rclone.org/remote_setup/). Jaga token tetap privat. Cek lokasi dengan `rclone config file` dan batasi izin file ke pemilik.
-2. Bila path khusus diperlukan, isi `RCLONE_CONFIG` dengan path absolut. Tanpa override, skrip mencoba `/home/muhayara/.config/rclone/rclone.conf` jika ada, lalu konfigurasi default rclone bila file itu tidak ada. Pastikan pengguna layanan bisa melewati setiap direktori induk serta membaca dan memperbarui file miliknya.
+2. Jalankan `backup-db.sh` sebagai pengguna layanan. Skrip menolak root. Gunakan `RCLONE_CONFIG` absolut untuk path khusus. Tanpa override, skrip memeriksa `$XDG_CONFIG_HOME/rclone/rclone.conf` (bawaan `$HOME/.config/rclone/rclone.conf`), lalu menyerahkan pencarian ke rclone bila file tidak ada. [Pembaruan token oleh rclone](https://rclone.org/docs/#config-config-file) membutuhkan akses tulis. Pastikan akun layanan memiliki file (600) dan direktori rclone (700) serta bisa menelusuri induknya. Hindari `sudo rclone`.
 3. Tujuan bawaan adalah `gdrive:Backup-wabot/<hostname-pendek>`. Beberapa instans di satu host harus memakai subfolder berbeda lewat `BACKUP_RCLONE_REMOTE`. Contoh berikut memakai `gdrive:Backup-wabot/bot1`. Samakan konfigurasi DM, shell dan cron agar pemeriksaan mengarah ke folder yang sama.
 
 ```bash
@@ -277,6 +277,39 @@ Jika memakai cron, pastikan layanan cron aktif dan periksa dulu `crontab -l` ser
 - [Heartbeat](scripts/heartbeat.sh) memakai `HEALTHCHECK_PING_URL` dari lingkungan atau `.env`. Bila kosong, ping dilewati. Status berasal dari unit dan `wa-health.json` di samping database. Untuk lokasi khusus, atur `WA_HEALTH_FILE`. Toleransi awal dan rekoneksi bawaan `WA_RECONNECT_GRACE_MS=180000`. Status hilang sesudah masa awal, kedaluwarsa atau logout perlu diperiksa.
 - [Maintenance](scripts/maintain-server.sh) sudah memanggil backup. Jika dipilih, jadwalkan sebagai pengganti pekerjaan backup mingguan tersebut. Skrip dapat menjalankan pembaruan paket dengan sudo, mencoba memperbarui yt-dlp dan me-restart layanan bila versi Node berubah. Kode backup `2` masih memungkinkan maintenance berjalan. Tinjau hak akses dan dampak ke seluruh host sebelum mengaktifkannya.
 - [Batas journald](deploy/journald/wa-bot-journal.conf) berlaku pada jurnal **seluruh host** bila dipasang. Tinjau retensi layanan lain lebih dahulu. Batasi akses ke keluaran cron dan jurnal.
+
+### Migrasi cron root Bot 1
+
+Untuk host yang sudah memakai maintenance mingguan dari cron root, pertahankan satu jadwal saja. Setelah memperbarui kode dan build sesuai bagian 4, cek dari akun layanan. Contoh memakai tujuan bawaan dan instalasi di `/opt/wa-bot`.
+
+```bash
+systemctl show wa-bot.service -p User -p WorkingDirectory && command -v runuser
+stat -c '%U:%G %a %n' "$HOME/.config/rclone" "$HOME/.config/rclone/rclone.conf"
+chmod 700 "$HOME/.config/rclone" && chmod 600 "$HOME/.config/rclone/rclone.conf"
+rclone --config "$HOME/.config/rclone/rclone.conf" listremotes | grep -Fx 'gdrive:'
+```
+
+Jika pemilik salah, konfirmasi kedua path dan identitas pengguna dahulu. Hanya bila perlu, sebagai pengguna layanan jalankan `sudo chown "$(id -un):$(id -gn)" "$HOME/.config/rclone" "$HOME/.config/rclone/rclone.conf"` lalu ulangi pemeriksaan dan pengaturan izin di atas.
+
+Tinjau skrip sebelum memasang salinan milik root. Pasang ulang setiap kali `maintain-server.sh` berubah. Skrip membaca `User` dan `WorkingDirectory` unit `wa-bot.service`, lalu menjalankan backup lewat `runuser`. Cron tidak membaca `.env`. Bila perlu, tetapkan `DB_PATH`, `BACKUP_DIR`, `BACKUP_KEEP_COUNT`, `BACKUP_RCLONE_REMOTE` dan `RCLONE_CONFIG` di lingkungan cron sesuai konfigurasi aplikasi. Gunakan path absolut.
+
+```bash
+less /opt/wa-bot/scripts/maintain-server.sh
+sudo install -o root -g root -m 0755 /opt/wa-bot/scripts/maintain-server.sh /usr/local/sbin/wa-bot-maintain
+sudo crontab -e
+```
+
+Ganti path skrip lama dengan `/usr/local/sbin/wa-bot-maintain` pada entri yang sama. Pertahankan jadwal (misalnya `30 3 * * 0`), variabel dan pengalihan log. Jangan tambahkan `--backup-only` pada maintenance rutin.
+
+Uji berikut tetap membuat, merotasi dan mengunggah backup nyata, termasuk retensi Drive. Uji melewati pembaruan paket, yt-dlp dan restart. Pastikan log menunjukkan **Berhasil diunggah**. Kode 0 saja juga bisa berarti Drive dilewati.
+
+```bash
+sudo /usr/local/sbin/wa-bot-maintain --backup-only
+stat -c '%U:%G %a %n' "$HOME/.config/rclone/rclone.conf" /opt/wa-bot/data/bot.db.backup-status.json
+rclone --config "$HOME/.config/rclone/rclone.conf" lsf "gdrive:Backup-wabot/$(hostname -s)" --files-only --include 'bot-*.db.gz'
+```
+
+Sesudah uji selesai, kirim `.backup` lalu `.health backup` di DM WhatsApp Owner. Ulangi pemeriksaan pemilik dan daftar Drive. Kedua file status dan konfigurasi harus tetap milik pengguna layanan. Cocokkan nama arsip baru untuk kedua jalur.
 
 ## 6. Pemulihan
 

@@ -29,7 +29,7 @@ Ikuti [aturan proyek](../AGENTS.md), termasuk izin untuk dependensi atau perubah
 
 Berlaku juga untuk backup yang sudah berjalan.
 
-1. **Izin konfigurasi.** [Riwayat pengujian](../docs/history/2026-12.md#hasil-implementasi-dan-pengujian-4143) mencatat bahwa akun layanan pernah gagal membaca `rclone.conf`. Periksa akun dan path yang benar sebelum menyimpulkan penyebab kegagalan baru.
+1. **Izin konfigurasi.** Backup manual dan mingguan memakai akun layanan yang sama dalam uji lokal. [Migrasi cron dan uji Drive di VPS](../DEPLOY.md#migrasi-cron-root-bot-1) masih menunggu operator.
 2. **Client ID rclone.** Untuk OAuth pengguna, periksa apakah remote masih memakai ID bersama. rclone [menyarankan Client ID sendiri](https://rclone.org/drive/#making-your-own-client-id). Jangan menyalin isi konfigurasi ke chat atau riwayat.
 3. **Uji oleh operator.** Ikuti [panduan backup](../DEPLOY.md#5-backup-dan-pemantauan). Pastikan arsip baru terlihat di Drive, lalu [verifikasi salinan yang diunduh](../DEPLOY.md#memeriksa-satu-arsip-tanpa-mengubah-produksi). Status lokal saja belum membuktikan bahwa salinan di Drive dapat dipulihkan.
 
@@ -89,7 +89,9 @@ Tidak ada DM otomatis per error atau ringkasan terjadwal secara default. Peringa
 
 ### 3.2 Dashboard web (opsional)
 
-**Versi dasar diterapkan lokal.** [Cara menjalankan](../DEPLOY.md#dashboard-web-opsional). Melengkapi `.errors` saat laptop terbuka. Indeks Drive/Vault dan cermin Telegram menunggu penghasil metadata. Dua tab terpisah untuk Bot 1 (3847 melalui SSH) dan Bot 2 (3848 lokal) tersedia lewat menu `pnpm dev`.
+**Versi dasar tersedia di Bot 1 dan lokal.** [Cara menjalankan](../DEPLOY.md#dashboard-web-opsional). Melengkapi `.errors` saat laptop terbuka. Indeks Drive/Vault dan cermin Telegram menunggu penghasil metadata. Dua tab terpisah untuk Bot 1 (3847 melalui SSH) dan Bot 2 (3848 lokal) tersedia lewat menu `pnpm dev`.
+
+Jika akses melalui domain diaktifkan kelak, gunakan satu alamat privat untuk dashboard Bot 1, `bot.muhayara.my.id`. Pilihan nama ini belum mengubah DNS, autentikasi atau akses lewat SSH.
 
 - Service terpisah `wa-bot-dashboard.service`, `node:http`, HTML dan CSS minimal tanpa framework. Target RAM 25–40 MiB, `MemoryMax=96M`.
 - Akses lewat SSH port-forward: `ssh -L 3847:127.0.0.1:3847 <host-vps>`. Tailscale dan Cloudflare Tunnel tidak diperlukan untuk kebutuhan sekarang.

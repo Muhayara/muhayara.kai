@@ -124,8 +124,8 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
               "• Lokal: ✅ Berhasil",
               "• Google Drive: ❌ Backup offsite gagal",
               "",
-              /konfigurasi rclone tidak dapat dibaca|permission denied/i.test(res.output)
-                ? "Akun layanan tidak dapat membaca konfigurasi rclone. Periksa kepemilikan dan izin rclone.conf."
+              /konfigurasi rclone tidak dapat (dibaca|diperbarui)|permission denied/i.test(res.output)
+                ? "Periksa kepemilikan dan izin rclone.conf serta foldernya. Akun bot perlu akses baca dan tulis untuk memperbarui token."
                 : res.output.includes("GAGAL membaca daftar remote")
                   ? "rclone gagal membaca daftar remote. Periksa konfigurasi akun layanan."
                   : "Periksa akses Google Drive dan koneksi rclone.",

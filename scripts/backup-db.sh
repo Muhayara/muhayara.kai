@@ -8,6 +8,13 @@ set -euo pipefail
 # Reserve exit 2 for offsite failures after the local snapshot is ready.
 trap 'exit 1' ERR
 
+# Refuse a privileged direct invocation before creating WAL, archive or OAuth files.
+if (( EUID == 0 )); then
+  echo "[backup] Jalankan sebagai akun bot. Untuk cron root gunakan maintain-server.sh --backup-only." >&2
+  exit 1
+fi
+umask 077
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DB_FILE="${DB_PATH:-${REPO_DIR}/data/bot.db}"
@@ -117,8 +124,11 @@ RCLONE_REMOTE_NAME="${RCLONE_DEST%%:*}"
 RCLONE_CFG_ARGS=()
 if [ -n "${RCLONE_CONFIG:-}" ]; then
   RCLONE_CFG_ARGS=(--config "${RCLONE_CONFIG}")
-elif [ -f "/home/muhayara/.config/rclone/rclone.conf" ]; then
-  RCLONE_CFG_ARGS=(--config "/home/muhayara/.config/rclone/rclone.conf")
+elif [[ -n "${XDG_CONFIG_HOME:-${HOME:-}}" ]]; then
+  default_config="${XDG_CONFIG_HOME:-${HOME}/.config}/rclone/rclone.conf"
+  if [[ -f "$default_config" ]]; then
+    RCLONE_CFG_ARGS=(--config "$default_config")
+  fi
 fi
 
 if ! command -v rclone >/dev/null 2>&1; then
@@ -130,6 +140,15 @@ fi
 if (( ${#RCLONE_CFG_ARGS[@]} )) && [[ ! -f "${RCLONE_CFG_ARGS[1]}" || ! -r "${RCLONE_CFG_ARGS[1]}" ]]; then
   echo "⚠️  [backup] Google Drive: Berkas konfigurasi rclone tidak dapat dibaca (backup lokal tetap aman)." >&2
   exit 2
+fi
+if (( ${#RCLONE_CFG_ARGS[@]} )); then
+  cfg="${RCLONE_CFG_ARGS[1]}"
+  cfg_dir="$(dirname -- "$cfg")"
+  # OAuth refresh replaces the file atomically in its parent directory.
+  if [[ ! -w "$cfg" || ! -w "$cfg_dir" || ! -x "$cfg_dir" ]]; then
+    echo "⚠️  [backup] Google Drive: konfigurasi rclone tidak dapat diperbarui. Periksa izin file dan direktori (backup lokal tetap aman)." >&2
+    exit 2
+  fi
 fi
 
 if ! RCLONE_REMOTES="$(timeout --foreground -k 2s 8s rclone "${RCLONE_CFG_ARGS[@]}" listremotes)"; then
