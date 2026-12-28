@@ -5,7 +5,9 @@ const icons = {
   insiden:"M10.3 4a2 2 0 0 1 3.4 0L22 18a2 2 0 0 1-1.7 3H3.7A2 2 0 0 1 2 18zM12 9v4m0 4h.01",
   layanan:"M5 3h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V5q0-2 2-2zm0 11h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2zM7 6.5h.01M7 17.5h.01",
   kuota:"M3 18a10 10 0 1 1 18 0M12 14l5-5M12 14h.1",
-  indeks:"M2.5 7a2 2 0 0 1 2-2H9l2 2h8.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z",
+  analitik:"M3 3v18h18M8 16v-5m5 5V5m5 11V8",
+  people:"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 1 0 0 8M17 3a4 4 0 0 1 0 8m1 4a4 4 0 0 1 4 4v2",
+  download:"M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
   sun:"M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1",
   moon:"M20.8 14a9 9 0 0 1-11-11 9.3 9.3 0 1 0 11 11Z",
   pause:"M9 5v14M15 5v14",play:"M6 4v16l13-8Z",
@@ -21,7 +23,7 @@ const icons = {
   activity:"M2 12h5l3-8 4 16 3-8h5",
 };
 const icon = (key,size=18) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[key]}"/></svg>`;
-const pages = { ringkasan:"Ringkasan", insiden:"Insiden", layanan:"Layanan", kuota:"Kuota & API", indeks:"Indeks" };
+const pages = { ringkasan:"Ringkasan", insiden:"Insiden", layanan:"Layanan", kuota:"Kuota & API", analitik:"Analitik" };
 const names = {cloudconvert:"CloudConvert",groq:"Groq",iloveapi:"iLoveAPI",gemini:"Gemini"};
 const reasons = {timeout:"Waktu habis",http_429:"Batas permintaan",unconfirmed:"Belum dikonfirmasi",connection:"Koneksi gagal",
   queue_full:"Antrean penuh",config:"Konfigurasi",empty:"Hasil kosong",rejected:"Ditolak",format:"Format salah",unknown:"Belum diketahui",
@@ -47,7 +49,7 @@ const more = (action,text) => `<button class="textLink" data-action="${action}">
 const table = (head,rows) => `<div class="table"><table><thead><tr>${head.map(h=>`<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
 const tr = cells => `<tr>${cells.map(c=>`<td>${c}</td>`).join("")}</tr>`;
 const route = () => Object.hasOwn(pages,location.hash.slice(1)) ? location.hash.slice(1) : "ringkasan";
-let data, token="", days=1, paused=false, loading, query="", chartObserver;
+let data, token="", days=1, paused=false, loading, chartObserver;
 const main = $("#view");
 const modal = $("dialog");
 
@@ -516,9 +518,55 @@ function quotaPage() {
     data.quota.map(r=>tr([names[r.key],fmt(r.calls),r.limit===0?"Tanpa batas":fmt(r.limit),fmt(r.limited),cooldown(r)])).join("")):empty("Data kuota belum tersedia."),'<small>Reset pukul 00.00 WIB</small>')+
     providerPanel()+'<p class="muted sub">Penggunaan dihitung oleh bot. Saldo resmi tersedia di akun masing-masing penyedia.</p>';
 }
-function indexRows() {
-  const matches=data.index.filter(r=>[r.source,r.name,...r.tags].join(" ").toLowerCase().includes(query.toLowerCase().trim()));
-  return matches.length?table(["Nama file","Sumber","Ukuran","Tag","Waktu"],matches.map(r=>tr([esc(r.name),esc(r.source),size(r.size),esc(r.tags.join(", ")),date(r.at)])).join("")):empty("Tidak ada file yang cocok.");
+let analysisDays=7;
+const usageDate=d=>date(d*86400000,{day:"numeric",month:"short"});
+const hourLabel=h=>String(h).padStart(2,"0")+".00";
+function usageChart(values,labels,color) {
+  const max=Math.max(1,...values);
+  return `<div class="usagePlot" aria-hidden="true">${values.map((v,i)=>{
+    const h=100*v/max;
+    return `<div><svg width="100%" height="100%"><rect y="${100-h}%" width="100%" height="${h}%" rx="3"
+      fill="var(--${color})" opacity="${v===max?1:0.62}"/></svg><span>${labels[i]??""}</span></div>`;
+  }).join("")}</div>`;
+}
+function usageRanks(rows,color,commands=false) {
+  rows=rows.filter(r=>r.n>0);
+  if (!rows.length) return empty("Belum ada data untuk periode ini.");
+  return rows.slice(0,6).map(r=>`<div class="top">${commands?"<code>."+esc(r.label)+"</code>":"<span>"+esc(r.label)+"</span>"}
+    ${meter(100*r.n/rows[0].n,color)}<b>${fmt(r.n)}</b></div>`).join("");
+}
+function analyticsPage() {
+  if (data.analysisDays!==analysisDays) return empty("Memuat analitik…");
+  const a=data.usage;
+  if (!a) return empty("Analitik belum tersedia. Periksa versi bot dan aktivasi .wrapped.");
+  const s=a.series,c=a.current;
+  const range=usageDate(s[0].day)+" – "+usageDate(s.at(-1).day);
+  const intro=`<p class="usageScope muted">${range} WIB · Semua kategori · Pencatatan sejak ${date(a.since,{day:"numeric",month:"long",year:"numeric"})}. Hari ini masih berjalan.</p>`;
+  if(!c.total) return intro+panel("Aktivitas pengguna",empty("Belum ada perintah tercatat. Rekap mulai terisi setelah pengguna menjalankan perintah selain .wrapped."));
+  const compare=k=>a.previous ? fmt(a.previous[k])+" sebelumnya" : "Periode lalu belum lengkap";
+  const cards=[
+    card("Pengguna aktif","people","sky",fmt(c.users),"",compare("users"),s.map(r=>r.users)),
+    card("Perintah","command","purple",fmt(c.total),"",compare("total"),s.map(r=>r.total)),
+    card("Tingkat sukses","ok","teal",fmt(100*c.ok/c.total,1)+"%","",fmt(c.ok)+" berhasil",s.map(r=>r.total?r.ok/r.total*100:null)),
+    card("Unduhan","download","amber",fmt(c.downloads),"","Terkonfirmasi",s.map(r=>r.downloads)),
+  ].join("");
+  const peak=s.reduce((p,d)=>d.total>p.total?d:p);
+  const hour=a.hours.indexOf(Math.max(...a.hours));
+  const dates=s.map((r,i)=>i===0||i===s.length-1||(s.length>5&&i===Math.floor(s.length/2))?usageDate(r.day):"");
+  const active=row("Hari ini",fmt(s.at(-1).users))+row("7 hari",fmt(a.active7))+row("30 hari",fmt(a.active30));
+  const monthly=row("Bulan ini",fmt(a.month.total))+row("Bulan lalu",a.lastMonth?fmt(a.lastMonth.total):"Belum tersedia");
+  return intro+`<div class="cards">${cards}</div><div class="grid usageGrid">
+    ${panel("Volume harian",'<div class="usagePeak">Puncak <b>'+fmt(peak.total)+' perintah</b> · '+usageDate(peak.day)+'</div>'+
+      usageChart(s.map(r=>r.total),dates,"purple"),more("daily","Lihat data"))}
+    ${panel("Pengguna unik",active+'<small>Setiap pengguna dihitung sekali dalam tiap rentang WIB.</small>')}
+    ${panel("Jam tersibuk",'<div class="usagePeak"><b>'+hourLabel(hour)+'–'+hourLabel(hour+1)+' WIB</b> · '+fmt(a.hours[hour])+' perintah</div>'+
+      usageChart(a.hours,a.hours.map((_,i)=>i%6===0?hourLabel(i):""),"sky"),more("hourly","Lihat data"))}
+    ${panel("Perintah per bulan",monthly+'<small>Bulan kalender WIB, sesuai cakupan data yang tersedia.</small>')}
+    </div><div class="split usageRanks">
+    ${panel("Perintah terpopuler",usageRanks(a.commands,"teal",true),more("commands","Semua perintah"))}
+    ${panel("Unduhan per platform",usageRanks(a.platforms,"amber"),a.platforms.length?more("downloads","Rincian"):"")}
+    </div>`+panel("Keberhasilan per kategori",a.groups.map(g=>row(esc(jobTypes[g.label]),ratio(g.ok,g.n))).join(""))+
+    '<p class="muted usageScope">Angka dapat berbeda dari Ringkasan. Perintah .wrapped, aktivitas saat pencatatan dijeda, input keliru, penolakan, pembatasan dan pembatalan tidak dihitung.</p>';
 }
 function show(title,body) {
   $("#detail-title").textContent=title;
@@ -605,6 +653,14 @@ main.onclick=e=>{
   if (action==="reset") { filters=initialFilters(); loadIssues(); }
   const step=e.target.closest("[data-step]")?.dataset.step;
   if (step) { filters.page+=Number(step); loadIssues(); $("#issues").scrollIntoView({block:"start"}); }
+  if (data.usage) {
+    const a=data.usage;
+    if (action==="daily") show("Aktivitas harian",table(["Tanggal","Pengguna","Perintah","Berhasil","Unduhan"],
+      a.series.map(r=>tr([usageDate(r.day),fmt(r.users),fmt(r.total),fmt(r.ok),fmt(r.downloads)])).join("")));
+    if (action==="hourly") show("Aktivitas per jam",table(["Jam WIB","Perintah"],a.hours.map((n,h)=>tr([hourLabel(h),fmt(n)])).join("")));
+    if (action==="commands") show("Semua perintah yang digunakan",table(["Perintah","Jumlah"],a.commands.map(r=>tr(["."+esc(r.label),fmt(r.n)])).join("")));
+    if (action==="downloads") show("Unduhan terkonfirmasi",table(["Platform","Periode ini","Sebelumnya"],a.platforms.map(r=>tr([esc(r.label),fmt(r.n),r.previous===null?"—":fmt(r.previous)])).join("")));
+  }
   if (action==="trend") trendTable();
   if (action==="deploy") show("Riwayat rilis",deploymentRows(data.service.releases));
   if (action==="events") show("Aktivitas proses",processRows(data.history.events));
@@ -616,9 +672,6 @@ main.onclick=e=>{
     table(["Mulai","Total","Berhasil","Gagal","Ditolak","P95"],data.series.map(p=>tr([date(p.at),fmt(p.total),fmt(p.ok),fmt(p.failed),fmt(p.denied),p.p95==null?"—":fmt(p.p95)+" ms"])).join("")));
 };
 $("#close").onclick=()=>modal.close();
-main.oninput=e=>{
-  if (e.target.id==="search") { query=e.target.value; $("#items").innerHTML=indexRows(); }
-};
 main.onsubmit=e=>{e.preventDefault(); applyFilters(e.target,"id");};
 main.onchange=e=>{
   if (e.target.id==="trendMetric") { metricKey=e.target.value; $(".trend").outerHTML=trendPanel(); $("#trendMetric").focus({preventScroll:true}); }
@@ -628,6 +681,7 @@ function navigate() {
   const page=route();
   $("h1").textContent=pages[page];
   document.title=pages[page]+" · Muhayara.Kai";
+  $("#analysisRange").hidden=page!=="analitik";
   $("#filters").hidden=!["ringkasan","insiden"].includes(page);
   for (const a of document.querySelectorAll("nav a")) {
     if (a.hash==="#"+page) a.setAttribute("aria-current","page");
@@ -650,8 +704,7 @@ function render() {
   const views={
     ringkasan:summary,layanan:servicePage,kuota:quotaPage,
     insiden:()=>`<div id="issues" aria-live="polite">${empty(data.issues?"Memuat insiden…":"Jurnal insiden belum tersedia.")}</div>`,
-    indeks:()=>panel("Indeks Drive & Vault",data.index?`<div id="items">${indexRows()}</div>`:empty("Indeks belum terhubung. Metadata akan muncul setelah sumber Drive atau Vault tersedia."),
-      data.index?'<input type="search" placeholder="Cari nama, sumber, atau tag" aria-label="Cari metadata" id="search">':""),
+    analitik:analyticsPage,
   };
   main.innerHTML=notes.map(n=>`<p class="note">${n}</p>`).join("")+views[page]();
   mountQueues();
@@ -661,7 +714,6 @@ function render() {
     if (pendingIssue) inspectIssue(pendingIssue);
   }
   pendingIssue=null;
-  if ($("#search")) $("#search").value=query;
   if ($(".chart")) {
     chartObserver=new ResizeObserver(entries=>drawChart(entries[0].target));
     chartObserver.observe($(".chart"));
@@ -674,7 +726,7 @@ async function update() {
   main.setAttribute("aria-busy","true");
   const timeout=setTimeout(()=>request.abort(),12000);
   try {
-    const r=await fetch(`/api/snapshot?days=${days}&history=${historyDays}&category=${$("#category").value}`,{
+    const r=await fetch(`/api/snapshot?days=${days}&history=${historyDays}&category=${$("#category").value}${route()==="analitik"?"&analytics="+analysisDays:""}`,{
       signal:request.signal,headers:token?{Authorization:"Bearer "+token}:{},cache:"no-store",redirect:"error",
     });
     if (request!==loading) return;
@@ -756,7 +808,14 @@ $("#live").onclick=()=>{
 $("#category").onchange=update;
 $("#refresh").onclick=update;
 $(".segment").onclick=e=>{if(e.target.dataset.days){setDays(Number(e.target.dataset.days));update()}};
-window.onhashchange=()=>{modal.close();navigate();if(data)render();window.scrollTo(0,0)};
+$("#analysisRange").onclick=e=>{
+  if (!e.target.dataset.period) return;
+  analysisDays=Number(e.target.dataset.period);
+  for (const b of document.querySelectorAll("[data-period]")) b.setAttribute("aria-pressed",String(Number(b.dataset.period)===analysisDays));
+  if(data) render();
+  update();
+};
+window.onhashchange=()=>{modal.close();navigate();if(data){render();if(route()==="analitik")update();}window.scrollTo(0,0)};
 function auto() {
   if (!paused && !document.hidden && !modal.open && $("#auth").hidden && !main.contains(document.activeElement)) update();
 }

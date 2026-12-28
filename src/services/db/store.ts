@@ -1,3 +1,4 @@
+import { Wrapped } from "../wrapped.js";
 import { groupAccess, GroupGrants } from "../group-access.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -180,6 +181,11 @@ export class BotDatabase {
     `);
 
     this.migrate();
+  }
+
+  private wrapped?: Wrapped;
+  public enableWrapped() {
+    return this.wrapped ??= new Wrapped(this.sqlite, lid => this.getPnForLid(lid));
   }
 
   private migrate(): void {
@@ -389,6 +395,8 @@ export class BotDatabase {
          ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn, updated_at = excluded.updated_at`,
       )
       .run(lid, pn, now);
+
+    this.wrapped?.link(lid, pn);
 
     // Sinkronkan juga kolom lid pada whitelisted_users bila nomor PN sudah terdaftar
     this.sqlite
@@ -614,6 +622,10 @@ export class BotDatabase {
     this.sqlite.exec("BEGIN IMMEDIATE");
     try {
       this.sqlite.prepare("DELETE FROM whitelisted_groups WHERE jid = ?").run(jid);
+      // A temporary ENABLED_COMMANDS filter must not revive a revoked group's history.
+      if (this.wrapped || this.sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='wrapped_meta'").get()) {
+        this.enableWrapped().detachGroup(jid);
+      }
       this.clearAiSession(jid);
       // A negative ACK arriving after re-add must not requeue an old reminder.
       this.sqlite.prepare("UPDATE reminders SET status = 'cancelled' WHERE chat_id = ? AND status IN ('pending', 'unconfirmed')").run(jid);

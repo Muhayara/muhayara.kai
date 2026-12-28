@@ -321,6 +321,14 @@ Tidak ada dependensi, kunci atau migrasi `bot.db` tambahan. Bila memakai daftar 
 
 Setelah rilis, periksa `.health` dan `.errors` lewat DM Owner. Jurnal baru dapat kosong. Jika catatan terlewat bertambah, periksa izin direktori, ruang disk dan proses yang menahan SQLite. Jangan hapus berkas WAL atau SHM saat aktif. Jumlah terlewat dimulai ulang saat restart. Tidak ada notifikasi otomatis per insiden.
 
+### Wrapped dan Analitik
+
+Gunakan [update Bot 1](#4-memperbarui-bot-1) biasa. Tidak ada paket, layanan atau kunci baru. Di luar mode self, Wrapped aktif secara bawaan. Jika `ENABLED_COMMANDS` berisi daftar terbatas, sertakan `wrapped` untuk mengaktifkan penghitungan. Saat aktivasi, bot menambahkan tiga tabel di `bot.db`. Dashboard lama perlu ikut diperbarui. Dashboard baru menampilkan status belum tersedia jika tabel belum terbentuk.
+
+1. Jalankan `.ping` lalu `.wrapped` di DM yang diizinkan. Periksa tanggal mulai dan jumlah perintah. Rekap tidak mengimpor statistik lama.
+2. Buka tab Analitik, cek 7 dan 30 hari. Angka baru dapat menunggu pembaruan halaman dan cache lima detik. Gunakan `.wrapped grup` sebagai admin atau Owner untuk menguji satu grup.
+3. Snapshot database menyertakan penghitung, kunci pseudonim dan pilihan jeda. Lindungi arsip seperti database utama. Pemulihan ke tanggal sebelum permintaan hapus atau jeda dapat mengembalikan data dan preferensi lama. Periksa kembali pilihan pengguna setelah pemulihan. Konfigurasi rclone dan jadwal backup tetap sama.
+
 ### Snapshot lokal dan Google Drive
 
 [backup-db.sh](scripts/backup-db.sh) mengambil snapshot SQLite dengan `VACUUM INTO` saat bot aktif, mengompres lalu [memverifikasi](scripts/verify-backup.mjs) hasil sebelum memublikasikan arsip, merotasi salinan lokal dan mengunggahnya. Bawaan menyimpan empat arsip lokal. Setelah upload berhasil, skrip mencoba membersihkan arsip `bot-*.db.gz` berusia lebih dari 35 hari di tujuan.

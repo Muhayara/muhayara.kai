@@ -1,3 +1,4 @@
+import { analytics } from "./analytics.js";
 import { trends, lifecycle } from "./trends.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
@@ -42,7 +43,7 @@ function p95(values: number[]) {
   return values.sort((a,b) => a-b)[Math.ceil(values.length * .95) - 1] ?? null;
 }
 
-export function dashboardSnapshot(root: string, production: boolean, days: number, category: Category, now = Date.now(), historyDays = days) {
+export function dashboardSnapshot(root: string, production: boolean, days: number, category: Category, now = Date.now(), historyDays = days, analysisDays?: 7 | 30) {
   const status = readStatus(root, production, now);
   const history = status.hasDiagnostics ? query(join(root,"diagnostics","performance.db"), db => ({
     events:attempt(()=>lifecycle(db,now)), trend:attempt(()=>trends(db,historyDays,category,now)),
@@ -51,6 +52,7 @@ export function dashboardSnapshot(root: string, production: boolean, days: numbe
   const known = new Map(Object.entries(status.categories));
   const main = join(root, "bot.db");
   const day = new Date(now + 7 * 3600000).toISOString().slice(0,10);
+  const usage = analysisDays ? query(main, db => analytics(db, now, analysisDays)) : undefined;
   const quota = query(main, db => services.map(key => {
     const row = db.prepare("SELECT attempts,limited,retry_at,day FROM api_usage WHERE service=?").get(key);
     return { key, limit: status.limits?.[key], calls: row?.day === day ? num(row.attempts) : 0,
@@ -97,7 +99,7 @@ export function dashboardSnapshot(root: string, production: boolean, days: numbe
   const points = journal ? series : audit?.fallback;
   if (audit) points?.forEach((p,i) => { p.p95 = p95(audit.durations[i]!); });
   const top = [...(journal ? journal.names : audit?.names ?? [])].sort((a,b) => b[1]-a[1]).slice(0,10);
-  return { scope, data: { now, days, category, historyDays, history, service: status.service, providers: status.providers, providerRequests: status.providerRequests, index: status.index,
+  return { scope, data: { now, days, usage, analysisDays, category, historyDays, history, service: status.service, providers: status.providers, providerRequests: status.providerRequests,
     quota, alerts, top, series: points, issues: journal ? journal.issues : null, source: journal ? "journal" : audit ? "audit" : null,
     mean: audit?.mean, p95: audit?.p95, sampled: audit?.bounded } };
 }

@@ -57,7 +57,7 @@ it("keeps journal outcomes, category, WIB day, last verification and provider co
   }
 });
 
-it("handles missing data, invalid or linked inputs, and projects only the safe metadata", () => {
+it("handles missing data, invalid or linked inputs, and ignores legacy index metadata", () => {
   const root = temp();
   try {
     expect(snapshot(root,false,1,"all").source).toBeNull();
@@ -70,9 +70,10 @@ it("handles missing data, invalid or linked inputs, and projects only the safe m
     symlinkSync(path,join(root,"bot.db"));
     const result = snapshot(root,false,1,"all");
     expect(result.service.status).toEqual("unknown");
-    expect(result.index).toEqual([item]);
+    expect(result).not.toHaveProperty("index");
+    expect(JSON.stringify(result)).not.toContain(item.name);
     writeFileSync(path,JSON.stringify({items:[{...item,name:"123456789@lid"}]}));
-    expect(snapshot(root,false,1,"all").index).toBeNull();
+    expect(JSON.stringify(snapshot(root,false,1,"all"))).not.toContain("@lid");
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
@@ -104,6 +105,9 @@ it("serves only allowlisted GET routes on loopback with optional bearer authenti
     if (!address || typeof address==="string") throw new Error();
     const url="http://127.0.0.1:"+address.port;
     const api=url+"/api/snapshot",headers={authorization:"Bearer "+token};
+    expect((await fetch(api+"?analytics=7")).status).toBe(401);
+    expect((await fetch(api+"?analytics=90",{headers})).status).toBe(400);
+    expect(await (await fetch(api+"?analytics=30",{headers})).json()).toMatchObject({analysisDays:30,usage:null});
     const home=await fetch(url);
     expect(home.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     expect(home.headers.get("cache-control")).toEqual("no-store");

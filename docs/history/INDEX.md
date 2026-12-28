@@ -11,6 +11,11 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Wrapped dan Analitik, pembatalan penyimpanan pribadi, 530 tes lulus | [2026-12.md](2026-12.md#wrapped-dan-analitik) |
+| 2026-12-28 | Audit backup Drive dan fondasi indeks pribadi, 532 tes lulus | [2026-12.md](2026-12.md#fondasi-drive) |
+| 2026-12-28 | Pembatalan rencana koleksi stiker | [2026-12.md](2026-12.md#pembatalan-koleksi-stiker) |
+| 2026-12-28 | Perapian rencana aktif dan uji ulang 110 tes | [2026-12.md](2026-12.md#perapian-rencana-aktif) |
+| 2026-12-28 | Muhayara Radar dipindahkan ke backlog | [2026-12.md](2026-12.md#penundaan-muhayara-radar) |
 | 2026-12-28 | Monitor antrean pada tab Layanan, sepuluh jalur dan permintaan unik. 524 tes lulus | [2026-12.md](2026-12.md#monitor-antrean-dashboard) |
 | 2026-12-28 | Riwayat rilis dan grafik performa 24 jam, 7 dan 30 hari. 520 tes lulus | [2026-12.md](2026-12.md#riwayat-rilis-dan-grafik-performa) |
 | 2026-12-28 | Provider Monitor dan Backup Monitor, bukti verifikasi Drive opsional. 515 tes lulus | [2026-12.md](2026-12.md#pemantauan-provider-dan-backup) |

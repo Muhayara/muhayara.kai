@@ -317,3 +317,21 @@ body:has(dialog[open]){overflow:hidden}
   .queueTotals strong {font-size:1.1rem}
   .queueRow>strong {grid-column:1/-1}
 }
+
+/* Analitik */
+.usageScope {margin:0 0 16px;font-size:.94rem}
+.panel+.usageScope {margin:16px 0 0}
+.usagePeak {color:var(--muted)}
+.usagePeak b {color:var(--ink)}
+.usagePlot {display:flex;gap:clamp(2px,.5vw,8px);height:142px;margin:18px 0 32px;
+  border-bottom:1px solid var(--grid);background:repeating-linear-gradient(to top,transparent,transparent calc(25% - 1px),var(--line) calc(25% - 1px),var(--line) 25%)}
+.usagePlot>div {flex:1;position:relative;min-width:0}
+.usagePlot svg {display:block;max-width:48px;margin:auto}
+.usagePlot span {position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);white-space:nowrap;font-size:.88rem;color:var(--muted)}
+.usagePlot>div:first-child span {left:0;transform:none}
+.usagePlot>div:last-child span {left:auto;right:0;transform:none}
+.usageRanks {margin-top:20px}
+.usageRanks .top {grid-template-columns:minmax(0,1fr) 1.6fr auto;overflow-wrap:anywhere}
+.usageGrid small {display:block;margin-top:12px}
+.usageGrid .textLink,.usageRanks .textLink,#analysisRange button {min-height:44px}
+@media(max-width:420px){.usageRanks .top {grid-template-columns:minmax(0,1fr) 1fr auto}}

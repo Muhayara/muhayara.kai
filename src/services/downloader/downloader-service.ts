@@ -211,7 +211,10 @@ export class DownloaderService {
       trace.expected += total;
     }
     const complete = total > 0 && confirmed === total && !partial;
-    if (complete) this.store.incrementDownloadStat(userId, platform);
+    if (complete) {
+      this.store.incrementDownloadStat(userId, platform);
+      if (trace) trace.downloadPlatform = platform;
+    }
     this.audit?.record({
       actorId: userId,
       action: "DOWNLOAD",

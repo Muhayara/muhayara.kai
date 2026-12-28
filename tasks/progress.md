@@ -33,20 +33,24 @@
 
 ## Prioritas 55
 
-[Downloader generasi kedua](PLAN.md#5-downloader-generasi-kedua) sudah diterapkan lokal setelah commit `dfca439`. Cakupannya meliputi peringkat jalur setara, transfer publik MediaFire terverifikasi, progres `.antrean` serta tiket lanjut per pengirim dan chat. [Uji Bot 2 dengan tiga grup](../docs/history/2026-12.md#prioritas-55-downloader-generasi-kedua) memakai provider dan WhatsApp simulasi. Belum di-deploy. Hasil sintetis tidak membuktikan ketersediaan tautan MediaFire lama.
+[Downloader generasi kedua](../docs/history/2026-12.md#prioritas-55-downloader-generasi-kedua) sudah diterapkan lokal setelah commit `dfca439`. Cakupannya meliputi peringkat jalur setara, transfer publik MediaFire terverifikasi, progres `.antrean` serta tiket lanjut per pengirim dan chat. [Uji Bot 2 dengan tiga grup](../docs/history/2026-12.md#prioritas-55-downloader-generasi-kedua) memakai provider dan WhatsApp simulasi. Belum di-deploy. Hasil sintetis tidak membuktikan ketersediaan tautan MediaFire lama.
 
 ## Dashboard web
 
-Owner mengonfirmasi [login tunggal Cloudflare Access](../DEPLOY.md#login-owner-melalui-cloudflare-access) di Bot 1. [Pusat insiden](PLAN.md#33-bagian-c-pengembangan-dashboard) sudah di-commit pada `695469d`. Provider Monitor dan Backup Monitor sudah di-commit pada `55ec7fa`. [Riwayat rilis dan grafik performa](../docs/history/2026-12.md#riwayat-rilis-dan-grafik-performa) sudah di-commit pada `9b2b115`. Pemasangan pertama bisa belum masuk riwayat karena updater lama yang berjalan. [Monitor antrean](../docs/history/2026-12.md#monitor-antrean-dashboard) selesai lokal di Bot 2. Keempat tahap dashboard bagian C sudah diterapkan lokal. Belum ada verifikasi tahap keempat di VPS. [Pengujian tahap kedua](../docs/history/2026-12.md#pemantauan-provider-dan-backup). Sesudah update operator perlu menyelaraskan salinan maintenance milik root agar percobaan mingguan teridentifikasi. Uji Bot 2 menggunakan tiga grup sintetis. [Hasil uji dan batas pengukuran](../docs/history/2026-12.md#pusat-insiden-dashboard). [Panduan perbaikan keyring MySQL](../DEPLOY.md#memperbaiki-expkeysig-mysql-pada-ubuntu-noble) sudah tersedia. VPS hanya dibaca.
+Owner mengonfirmasi [login tunggal Cloudflare Access](../DEPLOY.md#login-owner-melalui-cloudflare-access) di Bot 1. [Pusat insiden](../docs/history/2026-12.md#pusat-insiden-dashboard) sudah di-commit pada `695469d`. Provider Monitor dan Backup Monitor sudah di-commit pada `55ec7fa`. [Riwayat rilis dan grafik performa](../docs/history/2026-12.md#riwayat-rilis-dan-grafik-performa) sudah di-commit pada `9b2b115`. Pemasangan pertama bisa belum masuk riwayat karena updater lama yang berjalan. [Monitor antrean](../docs/history/2026-12.md#monitor-antrean-dashboard) sudah di-commit pada `bf91146`. Keempat tahap dashboard bagian C sudah diterapkan lokal. Belum ada verifikasi tahap keempat di VPS. [Pengujian tahap kedua](../docs/history/2026-12.md#pemantauan-provider-dan-backup). Salinan maintenance milik root cocok saat audit Drive. Uji Bot 2 menggunakan tiga grup sintetis. [Hasil uji dan batas pengukuran](../docs/history/2026-12.md#pusat-insiden-dashboard). [Panduan perbaikan keyring MySQL](../DEPLOY.md#memperbaiki-expkeysig-mysql-pada-ubuntu-noble) sudah tersedia. VPS hanya dibaca.
 
-[Dashboard hanya baca](../DEPLOY.md#dashboard-web-opsional) tersedia di Bot 1 dan Bot 2. Menu `pnpm dev` menyediakan dashboard lokal Bot 2 di 3848 (pilihan 3) dan tunnel SSH Bot 1 di 3847 (pilihan 4) dalam dua terminal. Mode demo dihapus. [Hasil uji](../docs/history/2026-12.md#dua-dashboard-bersamaan). Pencarian indeks nyata dan status cermin Telegram menunggu penghasil data.
+[Dashboard hanya baca](../DEPLOY.md#dashboard-web-opsional) tersedia di Bot 1 dan Bot 2. Menu `pnpm dev` menyediakan dashboard lokal Bot 2 di 3848 (pilihan 3) dan tunnel SSH Bot 1 di 3847 (pilihan 4) dalam dua terminal. Mode demo dihapus. [Hasil uji](../docs/history/2026-12.md#dua-dashboard-bersamaan).
+
+## Wrapped dan Analitik
+
+[Rekap pribadi dan grup](../PRD.md#3-katalog-fitur) dan tab Analitik tersedia lokal di Bot 2. Data mulai terkumpul sejak aktivasi, tanpa rekonstruksi statistik lama. [Pengujian lokal](../docs/history/2026-12.md#wrapped-dan-analitik). Belum diterapkan ke VPS.
 
 ## Backup Google Drive
 
-[Uji lokal Bot 2](../docs/history/2026-12.md#izin-backup-rclone) lulus untuk backup terjadwal dan manual dengan penyegaran OAuth simulasi. Operator bisa menyelesaikan perpindahan cron melalui [setup updater](../DEPLOY.md#4-memperbarui-bot-1), lalu [memeriksa kedua unggahan nyata](../DEPLOY.md#migrasi-cron-root-bot-1).
+Penyimpanan pribadi Drive dan Vault dibatalkan. Backup rclone tetap terpisah. Pada [audit sebelumnya](../docs/history/2026-12.md#fondasi-drive), salinan dari update cocok dengan arsip lokal dan terbaca di RAM. Periksa hasil manual dan mingguan berikutnya serta status publikasi OAuth.
 
 ## Update Bot 1
 
 [Update Bot 1](../DEPLOY.md#4-memperbarui-bot-1) memakai `release.json` hasil build laptop. Setelah push, gunakan `ssh muhayara-vm` dan `update wa-bot`. Updater transisi sudah terpasang. Paket pertama sudah tersedia di commit d670687.
 
-Fitur berikutnya belum disetujui. Lihat [ketergantungan fitur](PLAN.md#9-ketergantungan) dan [keputusan terbuka](PLAN.md#10-yang-belum-diputuskan). Untuk pekerjaan yang menggunakan Google Drive, [verifikasi backup jarak jauh](PLAN.md#1-prasyarat-sebelum-menyentuh-google-drive) masih perlu dikonfirmasi.
+[Muhayara Radar](backlog.md#muhayara-radar) ditunda. Rencana koleksi stiker dibatalkan. Lihat [struk dan privasi](PLAN.md#struk-dan-privasi) dan [keputusan terbuka](PLAN.md#yang-belum-diputuskan).

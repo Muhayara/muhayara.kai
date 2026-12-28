@@ -34,12 +34,15 @@ Pengguna ingin menyelesaikan pekerjaan singkat langsung di WhatsApp. Satu grup b
 
 ## 3. Katalog fitur
 
-Ada **79 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode self dan `.errors` yang hanya ada di luar mode self. Alias seperti `.sac` dihitung bersama nama utamanya. Gunakan `.help <nama>` untuk sintaks lengkap pada instans yang sedang dipakai.
+Ada **80 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode self serta `.errors` dan `.wrapped` di luar mode self. Alias seperti `.sac` dihitung bersama nama utamanya. Gunakan `.help <nama>` untuk sintaks lengkap pada instans yang sedang dipakai.
 
 ### Bantuan dan alat sehari-hari
 
 | Perintah | Hasil atau batasan |
 |---|---|
+| `.wrapped [minggu\|bulan\|tahun\|all]` | Di DM sendiri, tampilkan rentang WIB, rasio sukses, hari teraktif, jumlah hari aktif, lima perintah teratas dan unduhan lengkap per platform. Bawaan bulan berjalan. Pilihan lain mencakup tujuh hari termasuk hari ini, tahun berjalan atau seluruh data tersedia hingga 366 hari. |
+| `.wrapped download [periode]`, `.wrapped grup [periode]` | Unduhan pribadi di DM. Rekap grup hanya atas permintaan admin atau Owner di grup tersebut, tanpa rincian anggota. |
+| `.wrapped off`, `.wrapped on`, `.wrapped hapus` | Jeda, lanjutkan, atau hapus riwayat Wrapped sendiri sekaligus jeda. Dapat dipakai di DM atau grup yang diizinkan. Tidak mengubah `.mystats`, audit atau arsip backup lama. |
 | `.help` (alias `.menu`), `.ping`, `.info` | Bantuan, waktu lokal dan ringkasan kondisi bot. Sisa kapasitas disk server tidak ditampilkan di `.info`. |
 | `.antrean`, `.batal <id>` | Melihat tiket sendiri di chat asal dan membatalkan yang masih menunggu. Unduhan menampilkan tahap dan jumlah bagian yang sudah dikonfirmasi. Estimasi MediaFire muncul setelah dua bagian selesai dalam percobaan ini. Pekerjaan aktif tidak dijanjikan dapat dihentikan. |
 | `.remind` | Pengingat sekali jalan, mendukung jeda atau waktu WIB, `list` dan `del <id>`. Rentang 10 detik hingga 365 hari, maksimal 10 aktif per pengguna. |
@@ -136,7 +139,9 @@ Sampel bertanda waktu WIB. Pekerjaan selesai atau batal menghilang pada sampel b
 
 Detail memisahkan fakta tercatat dan saran pemeriksaan serta menyediakan salinan perintah `.errors <ID>` untuk DM Owner. Bandingkan kejadian kelompok dibagi seluruh permintaan perintah yang sama pada dua periode berurutan, lalu dua versi terakhir dalam jurnal tersimpan. Percobaan cadangan tidak menggandakan permintaan. Tampilkan penolakan dan pembatalan terpisah. Tandai sampel di bawah 20 permintaan, riwayat pendek, data tidak lengkap dan versi tak dikenal. Perubahan rasio ditampilkan dalam poin persentase bila sampel memadai dan urutan pembanding jelas. Penyelesaian tetap melalui DM Owner.
 
-Tidak ada log mentah, isi chat atau kontrol operasional di web. Pencarian nama dan tag Drive/Vault serta status cermin Telegram menunggu sumber metadata. Operator bisa membuka kedua dashboard di tab terpisah melalui pilihan 3 dan 4 di `pnpm dev`. Judul tab dan halaman menampilkan identitas bot setelah data dimuat. Konflik port lokal memberi pesan singkat dan opsi port lain untuk Bot 2.
+**Analitik.** Pilih 7 atau 30 hari WIB untuk melihat aktivitas harian, jam ramai, pengguna unik, rasio sukses per kategori, perintah terpopuler dan unduhan terkonfirmasi per platform. Bandingkan periode sebelumnya jika tersedia. Jumlah pengguna unik hari ini, 7 dan 30 hari serta total per bulan kalender memakai rentang tetap. Hari ini dan bulan ini masih berjalan. Penghitungan dimulai saat aktivasi, tanpa mengisi masa lalu dari statistik kumulatif. Angka dapat berbeda dari Ringkasan karena pengecualian dan pilihan privasi [Wrapped](ARCHITECTURE.md#wrapped-dan-analitik).
+
+Tidak ada log mentah, isi chat atau kontrol operasional di web. Operator bisa membuka kedua dashboard di tab terpisah melalui pilihan 3 dan 4 di `pnpm dev`. Judul tab dan halaman menampilkan identitas bot setelah data dimuat. Konflik port lokal memberi pesan singkat dan opsi port lain untuk Bot 2.
 
 ## 4. Privasi dan biaya
 
@@ -153,6 +158,7 @@ Gunakan Bot 2, identitas uji, data sementara dan media sintetis. Tabel ini mengh
 |---|---|---|---|
 | AK-01 | Pengguna tak terdaftar, anggota, admin dan Owner mencoba aksi terbatas | Tidak ada aksi tanpa izin. Grup di luar daftar tetap senyap kecuali pendaftaran yang sah. | [Router](tests/core/router.test.ts), [grup](tests/commands/group.test.ts) |
 | AK-02 | Akses grup dicabut saat ada draf, AI atau pengingat | Pekerjaan lama tidak aktif kembali saat akses diberikan ulang. Tidak ada pengingat baru ke grup yang dicabut. | [Akses grup](tests/core/group-access.test.ts), [scheduler](tests/services/tools-scheduler-auth.test.ts) |
+| WR-01 | DM, tiga grup, jeda, penghapusan dan pergantian PN/LID | Pisahkan rekap, batasi akses grup, hitung unduhan lengkap sekali, hapus kontribusi dan sembunyikan identitas dari Analitik. | [Wrapped](tests/services/wrapped.test.ts) |
 | AN-01 | Dua grup mengantrekan pekerjaan berat dan satu chat mengirim teks | Teks tetap diproses, giliran tersedia bagi kedua grup, antrean penuh memberi pesan. Pembatalan lintas pengguna atau chat ditolak. | [Antrean](tests/commands/media-queue.test.ts), [sumber daya](tests/services/resources.test.ts) |
 | DL-01 | Dua permintaan YouTube identik, satu dibatalkan | Pencarian bersama tidak membatalkan pelanggan lain. Tidak ada pilihan kualitas yang tertukar. | [Metadata](tests/services/youtube-metadata-queue.test.ts) |
 | DL-02 | Provider lambat, album gagal sebagian atau pengiriman tidak terkonfirmasi | Gunakan cadangan bila diizinkan. Jangan menggandakan statistik atau melaporkan hasil lengkap secara keliru. | [Provider](tests/services/provider-health.test.ts), [album](tests/services/album-retries.test.ts), [kiriman](tests/services/health-delivery.test.ts) |
@@ -174,6 +180,8 @@ Untuk perubahan berat, simulasikan beberapa grup pada batas **768 MiB dan dua CP
 
 Pembukaan akses publik tanpa kontrol, broadcast massal, eksekusi shell dari chat dan pengelakan verifikasi layanan tidak termasuk tujuan produk. Bot tidak menjamin ketersediaan semua URL, ketepatan semua jawaban AI atau pemulihan setiap pekerjaan setelah restart.
 
-`.drive`, `.vault`, Muhayara Radar, Sticker Universe, `.receipt`, `.redact`, `.wrapped` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
+Muhayara Radar ditunda dan masuk [backlog](tasks/backlog.md#muhayara-radar).
+
+`.receipt`, `.redact` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
 
 Penyusunan tujuan, pengguna, ukuran keberhasilan dan batas lingkup mengacu pada [panduan PRD Atlassian](https://www.atlassian.com/agile/product-management/requirements). Rincian fitur mengikuti repositori ini.

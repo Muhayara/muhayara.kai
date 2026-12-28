@@ -85,6 +85,7 @@ import { createWmCommand } from "./commands/media/wm.js";
 import { createAddCommand } from "./commands/owner/add.js";
 import { createBackupCommand } from "./commands/owner/backup.js";
 import { createBlacklistCommand } from "./commands/owner/blacklist.js";
+import { createWrappedCommand } from "./commands/general/wrapped.js";
 import { createErrorsCommand } from "./commands/owner/errors.js";
 import { runningBuild } from "./services/health/version.js";
 import { IncidentJournal } from "./services/health/incidents.js";
@@ -183,8 +184,10 @@ async function main(): Promise<void> {
   const history = isSelfMode || env.dbPath === ":memory:" ? undefined : new PerformanceHistory(dataRoot, runningBuild.slice(0,10));
   const incidents = isSelfMode ? undefined : new IncidentJournal(
     env.dbPath === ":memory:" ? ":memory:" : path.join(dataRoot, "diagnostics", "incidents.db"), runningBuild);
+  const wrapped = !isSelfMode && (!env.enabledCommands || env.enabledCommands.includes("wrapped"))
+    ? store.enableWrapped() : undefined;
   const router = new CommandRouter({
-    incidents, history,
+    incidents, history, wrapped,
     mediaCapacity,
     dailyLimits: env.dailyLimits,
     preflight: (name, args, ctx) => resources.check(name, args, ctx.media ?? ctx.quoted?.media ?? undefined),
@@ -314,6 +317,7 @@ async function main(): Promise<void> {
       }),
     );
   }
+  if (wrapped) registry.register(createWrappedCommand(wrapped));
   if (incidents) registry.register(createErrorsCommand(incidents, tmpRoot, trigger => registry.get(trigger)?.name));
   registry.register(createLogsCommand(audit, defaultPrefix));
   registry.register(createLogExportCommand(audit, tmpRoot, defaultPrefix));

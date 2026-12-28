@@ -78,7 +78,8 @@ esac
     fs.writeFileSync(path.join(root, "yt-dlp"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
 
     const dbPath = path.join(root, "bot.db");
-    new BotDatabase(dbPath).close();
+    const bot = new BotDatabase(dbPath);
+    try { bot.enableWrapped().preference("synthetic","off"); } finally { bot.close(); }
     const db = new DatabaseSync(dbPath);
     try {
       db.exec(`
@@ -152,6 +153,7 @@ esac
     fs.writeFileSync(restored, gunzipSync(fs.readFileSync(path.join(backupDir, snapshot!))));
     const restoredDb = new DatabaseSync(restored, { readOnly: true });
     try {
+      expect(restoredDb.prepare("SELECT count(*) AS n FROM wrapped_off").get()?.n).toBe(1);
       expect(restoredDb.prepare("SELECT value FROM sample").get()).toMatchObject({ value: 7 });
     } finally {
       restoredDb.close();
@@ -396,7 +398,8 @@ it("Bot 2 checks a simulated Drive copy, tests temporary restore only after a ma
   const root = fs.mkdtempSync(path.join(os.tmpdir(),"wa-drive-check-"));
   const db = path.join(root,"bot.db");
   try {
-    new BotDatabase(db).close();
+    const bot = new BotDatabase(db);
+    try { bot.enableWrapped().preference("synthetic","off"); } finally { bot.close(); }
     const before = fs.readFileSync(db);
     const name = "bot-20261228-111111.db.gz";
     const local = path.join(root,name);

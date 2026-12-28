@@ -49,6 +49,7 @@ export class CommandTrace {
   stage: Stage = "command";
   code = "unknown";
   durationMs?: number;
+  downloadPlatform?: string;
   confirmed = 0;
   expected = 0;
   omitted = 0;

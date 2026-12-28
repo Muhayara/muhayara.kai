@@ -59,15 +59,6 @@ const backup = z.object({
   })),
 });
 
-// Optional, display-only projection. Never enumerate user files or open the vault.
-const label = z.string().check(z.regex(/^(?!.*\d{6})(?!.*[a-zA-Z0-9_-]{28})[\p{L}\p{N} ._()-]{1,100}$/u));
-const index = z.object({
-  items: z.array(z.object({
-    source: z.enum(["Drive", "Vault"]), name: label, size: uint, at: uint,
-    tags: z.array(label).check(z.maxLength(8)),
-  })).check(z.maxLength(250)),
-});
-
 export function attempt<T>(read: () => T) {
   try { return read(); } catch { return null; }
 }
@@ -180,6 +171,5 @@ export function readStatus(root: string, production: boolean, now: number) {
     providers: fresh ? info?.providers.map(p => ({
       ...p, provider: safeProvider(p.provider), retryAt: p.cooldown ? beat!.updatedAtMs + p.cooldown : 0,
     })) : undefined,
-    index: hasDiagnostics ? sidecar(diagnostics, "index.json", index)?.items ?? null : null,
   };
 }

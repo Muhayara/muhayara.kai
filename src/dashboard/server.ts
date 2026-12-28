@@ -12,7 +12,7 @@ import { safeProvider } from "../services/health/command-trace.js";
 import { safeCode } from "../services/health/incidents.js";
 
 const base = { days: z.enum(["1","7"]), category: z.enum(categories) };
-const params = z.strictObject({ ...base, history:z.optional(z.enum(["1","7","30"])), route: z.literal("/api/snapshot") });
+const params = z.strictObject({ ...base, analytics:z.optional(z.enum(["7","30"])), history:z.optional(z.enum(["1","7","30"])), route: z.literal("/api/snapshot") });
 const issueId = z.string().check(z.regex(/^E[A-Z0-9]{3,9}$/));
 const detailParams = z.strictObject({ ...base, route: z.literal("/api/issue"), id: issueId });
 const listParams = z.strictObject({
@@ -80,10 +80,11 @@ export function dashboard(options: { root: string; production?: boolean; token?:
       if (!args.success) return reply(400);
       const { days, category } = args.data;
       const history = args.data.route === "/api/snapshot" ? args.data.history ?? days : days;
-      const key = days + category + history;
+      const analytics = args.data.route === "/api/snapshot" ? args.data.analytics : undefined;
+      const key = days + category + history + "/" + (analytics ?? "");
       let entry = cache.get(key);
       if (!entry || entry.until <= now) {
-        const { data, scope } = dashboardSnapshot(options.root, !!options.production, Number(days), category, now, Number(history));
+        const { data, scope } = dashboardSnapshot(options.root, !!options.production, Number(days), category, now, Number(history), analytics === "7" ? 7 : analytics === "30" ? 30 : undefined);
         entry = { until: now + 5000, body: JSON.stringify(data), scope };
         if (cache.size >= 3) cache.delete(cache.keys().next().value!);
         cache.set(key,entry);

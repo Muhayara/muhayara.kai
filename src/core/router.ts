@@ -18,7 +18,10 @@ import { commandChat, MediaQueueFullError } from "../services/media-job-queue.js
 import type { CommandRegistry } from "./registry.js";
 import type { BotContext, Command } from "./types.js";
 
+import type { Wrapped } from "../services/wrapped.js";
+
 export interface CommandRouterOptions {
+  readonly wrapped?: Wrapped;
   readonly incidents?: IncidentJournal;
   readonly history?: PerformanceHistory;
   readonly mediaCapacity?: MediaCapacity;
@@ -35,6 +38,7 @@ export interface CommandRouterOptions {
 }
 
 export class CommandRouter {
+  private readonly wrapped?: Wrapped;
   private readonly incidents?: IncidentJournal;
   private readonly history?: PerformanceHistory;
   readonly quota: ApiQuota;
@@ -61,6 +65,7 @@ export class CommandRouter {
     this.registry = options.registry;
     this.store = options.store;
     this.quota = new ApiQuota(options.store, options.dailyLimits);
+    this.wrapped = options.accessMode === "self" ? undefined : options.wrapped;
     this.incidents = options.incidents;
     this.history = options.history;
     this.audit = options.audit;
@@ -99,7 +104,7 @@ export class CommandRouter {
       : ctx.isGroup && !control ? this.store.grants.capture(ctx.chatId) : undefined;
     const rawArgs = withoutPrefix.slice(parts[0]!.length).trim();
     return groupAccess.run(grant, async () => {
-      const trace = this.incidents ? new CommandTrace(command.name) : undefined;
+      const trace = this.incidents || this.wrapped ? new CommandTrace(command.name) : undefined;
       // The gate stays closed until all access and throttle checks pass.
       if (trace) trace.outcome = "denied";
       try {
@@ -107,6 +112,8 @@ export class CommandRouter {
       } finally {
         if (trace) {
           if (accessRevoked()) trace.outcome = "denied";
+          try { this.wrapped?.record(ctx, command, trace); }
+          catch { this.logger?.warn("Penghitung Wrapped gagal diperbarui."); }
           this.incidents?.record(trace);
           this.history?.record(command.category,trace.result().outcome,trace.durationMs);
         }
