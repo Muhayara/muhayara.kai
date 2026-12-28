@@ -18,13 +18,6 @@
 
 ---
 
-## 📚 Rencana Dokumentasi Proyek (Tahap Berikutnya)
-- `ARCHITECTURE.md` — Peta aliran pesan, antrean, SQLite, 3 bot, dan integrasi eksternal.
-- `PRD.md` — Spesifikasi produk, daftar command, dan batasan ruang lingkup.
-- `DEPLOY.md` — Panduan deploy, update, backup, dan pemulihan di Azure VM (menggantikan referensi lama `ARM64-DEPLOY.md`).
-
----
-
 ## 🌐 Blueprint Kandidat Opsional: Network Engineer Toolkit
 
 Seluruh fitur dirancang **100% tanpa eksekusi shell bebas (`exec`)** (murni perhitungan bitwise TypeScript, modul `node:dns/promises`, `node:tls`, dan `fetch` terproteksi anti-SSRF):

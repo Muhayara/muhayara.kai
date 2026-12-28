@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Aturan baca dan pembaruan PRD, arsitektur dan panduan deploy di AGENTS.md serta penyelarasan status dokumentasi | [2026-12.md](2026-12.md#sinkronisasi-dokumentasi-antaragen) |
 | 2026-12-25 | MediaFire: fallback terverifikasi Prexzy → DavidCyrilTech → BTCH → JereXD (masih lokal `0d079df`) | [2026-12.md](2026-12.md) |
 | 2026-12-24 | MediaFire: split streaming berurutan hingga 32 × 128 MiB + cek ruang/SHA-256 & fallback Cloudflare awal | [2026-12.md](2026-12.md) |
 | 2026-12-24 | `.brat` / `.bratvid`: nonaktifkan tanda hubung otomatis Pango | [2026-12.md](2026-12.md) |

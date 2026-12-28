@@ -13,12 +13,28 @@
   - **Bot #1 (`wa-bot.service` di Azure):** produksi (`ACCESS_MODE=whitelist`, `DM_ONLY=true`, `AUTH_STORAGE=sqlite`, `./data/`, `WA_BROWSER_PROFILE=android` untuk `.rvo`).
   - **Bot #2 (PC lokal):** untuk pengujian & pengembangan sebelum deploy di Azure & dev (`data/dev/`).
   - **Bot #3 (`wa-bot-self.service` di Azure):** pribadi (`ACCESS_MODE=self`, `DM_ONLY=false`, `AUTH_STORAGE=sqlite`, `./data-self/`, `WA_BROWSER_PROFILE=web` tanpa `.rvo` demi keamanan akun pribadi).
-- **Alur Catatan & Riwayat (Hemat Konteks):**
-  - `tasks/progress.md` → status & pekerjaan aktif saat ini (baca ini saat mulai sesi).
-  - `tasks/rencana-pengembangan-muhayara-kai.md` → rencana aktif gabungan.
-  - `tasks/backlog.md` → item ditunda & blueprint opsional.
-  - `docs/history/INDEX.md` → **baca indeks ini dulu**; buka file bulanan (`docs/history/YYYY-MM.md`) **hanya** untuk topik yang dibutuhkan.
-  - Saat pekerjaan selesai: tulis detailnya ke `docs/history/YYYY-MM.md` dan tambahkan 1 baris ringkas ke `docs/history/INDEX.md`.
+
+### Alur baca dan sinkronisasi dokumentasi
+
+**Awal sesi.** Baca [progres aktif](tasks/progress.md) dan [indeks riwayat](docs/history/INDEX.md). Buka arsip bulanan hanya untuk topik yang relevan. Periksa `git status --short` sebelum menyunting agar pekerjaan pengguna atau agen lain tetap utuh.
+
+**Sebelum analisis atau implementasi.** Pilih semua baris yang berlaku. Baca bagian terkait dari dokumen tersebut dan cocokkan dengan kode, tes atau skrip yang sedang dikerjakan. Untuk perubahan lintas sistem, tinjau ketiganya.
+
+| Dokumen | Kapan wajib dibaca | Apa yang diperbarui bila berubah |
+|---|---|---|
+| [PRD.md](PRD.md) | Fitur, command, alias, izin, pengalaman pengguna, privasi atau batas penggunaan | Tujuan dan lingkup, katalog dan jumlah nama utama, contoh, batas, hasil sukses atau gagal serta kriteria penerimaan. Cocokkan dengan registrasi di `src/index.ts`, handler dan tes. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Alur pesan, modul, antrean, sesi, data, integrasi, keamanan atau kinerja | Tanggung jawab komponen, diagram, alur data, isolasi antarbot, siklus hidup, kapasitas dan penanganan kegagalan. Periksa implementasi di `src/core/` dan `src/services/`. |
+| [DEPLOY.md](DEPLOY.md) | Instalasi, konfigurasi, dependensi, build, migrasi, systemd, sumber daya, pemantauan, backup atau pemulihan | Prasyarat, nama variabel dan nilai bawaan, perbedaan antarinstans, langkah update, verifikasi dan pemulihan. Cocokkan dengan `src/config/env.ts`, contoh env, manifest paket, `scripts/` dan `deploy/`. |
+
+**Saat mengerjakan perubahan.** Perbarui bagian yang terdampak dalam perubahan yang sama. Contohnya, provider baru dengan API key dan batas ukuran baru memengaruhi ketiga dokumen. Perbaikan yang mengembalikan perilaku sesuai spesifikasi cukup diverifikasi bila isi dokumen tetap akurat. Jangan mengubah persyaratan untuk membenarkan bug. Laporkan perbedaan yang belum dapat dipastikan.
+
+**Batas penulisan.** Untuk tanya jawab, saran atau permintaan baca saja, jangan menulis file kecuali keluaran yang diminta secara eksplisit. Hormati pembatasan file dari pengguna, termasuk untuk catatan dan riwayat. Pisahkan usulan di [rencana](tasks/rencana-pengembangan-muhayara-kai.md) atau [backlog](tasks/backlog.md) dari fitur aktif. Catat usulan hanya jika diminta atau disetujui.
+
+**Pemeriksaan akhir**
+
+1. Bandingkan perubahan akhir dengan ketiga cakupan di atas. Periksa juga file baru lewat `git status --short`. Selaraskan istilah, angka, contoh, tautan dan diagram yang terkait. Gunakan contoh tanpa rahasia. Jangan menjalankan operasi VPS untuk memvalidasi dokumentasi.
+2. Jika status pekerjaan berubah, sesuaikan [progres aktif](tasks/progress.md). Untuk pekerjaan selesai, catat hasil dan verifikasi di `docs/history/YYYY-MM.md` serta satu baris ringkas di [indeks](docs/history/INDEX.md). Hindari menyalin seluruh spesifikasi ke riwayat.
+3. Dalam laporan akhir perubahan, sebutkan singkat dokumen yang diperbarui atau alasan tidak diperlukan. Jika ada pembaruan yang tertunda karena batas izin atau bukti belum cukup, sebutkan bagian yang masih perlu diselaraskan.
 
 ---
 
@@ -68,6 +84,8 @@
 ---
 
 ## 5. Subsistem Aktif & File Operasional
+Gunakan bagian ini sebagai peta singkat. Rujuk [katalog fitur](PRD.md#3-katalog-fitur), [alur runtime](ARCHITECTURE.md#2-perjalanan-sebuah-pesan) dan [prosedur rilis](DEPLOY.md#4-memperbarui-bot-1) untuk rincian. Jika ringkasan ini ikut terdampak, selaraskan juga.
+
 1. **Access Control (`src/core/intake.ts`, `src/core/router.ts`):** `whitelist` / `self`, `markOnlineOnConnect: false`, grup non-whitelist diabaikan senyap (kecuali `.add` oleh Owner), filter anak ganda `[HD]`. *(Catatan: `permission: "owner"` tidak otomatis membatasi ke DM — command sensitif wajib menolak grup secara eksplisit seperti `.backup`.)*
 2. **Downloader & Publik (`src/services/downloader/`):** `.dl`, `.tt`, `.ig`, `.yt`, `.yta`, `.play`, `.x`, `.reddit`, `.fb`, `.threads`, `.pin`, `.capcut`, `.spotify`, `.soundcloud`, `.mediafire` (split berurutan hingga 32 × 128 MiB + fallback), `.terabox`, `.ttsticker`, `.telesticker`, `.ulang`, `.mystats` + normalizer codec universal (`media-normalizer.ts`) & pool JereXD multi-akun.
 3. **Media & Stiker (`src/services/media/`, `src/commands/media/`):** `.s` (default `full`), `.ssound`/`.sa`/`.sac` (batas default `30s`, `950 KB`, `24 FPS`; animasi bisu `180s`, `950 KB`, `24 FPS`), `.wm`, `.smeme`, `.ttp`, `.brat`, `.bratvid`, `.qc`/`.qct`, `.toimg`, `.tovn`, `.tomp3`, `.compress` (CloudConvert), `.hd`, `.removebg`, `.mediainfo`, `.rvo` (View-Once).

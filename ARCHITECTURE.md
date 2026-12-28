@@ -1,0 +1,136 @@
+# Arsitektur Muhayara.Kai
+
+**Untuk pengembang dan peninjau kode.** Dokumen ini menjelaskan alur satu pesan, letak data, batas sumber daya, dan dampak perubahan pada tiga instans. Acuan awal adalah kode di `3c27fee`. Periksa kembali berkas yang ditautkan ketika implementasi berubah.
+
+[Perilaku produk](PRD.md) · [Operasi Azure](DEPLOY.md) · [Panduan kontribusi](AGENTS.md) · [Usulan pengembangan](tasks/rencana-pengembangan-muhayara-kai.md)
+
+## 1. Bentuk sistem
+
+Setiap instans menjalankan satu proses Node.js dari [src/index.ts](src/index.ts). Proses itu menyusun layanan, mendaftarkan command, membuka sesi WhatsApp dan mengelola pekerjaan latar belakang. Antrean dan cache berada di memori proses. SQLite menyimpan data yang harus bertahan setelah restart. FFmpeg, FFprobe, yt-dlp dan Python dijalankan sebagai proses anak sesuai kebutuhan.
+
+```mermaid
+flowchart LR
+    WA[WhatsApp] <--> CM[ConnectionManager dan Baileys]
+    CM --> I[IntakeFilter]
+    I --> N[Normalizer dan BotContext]
+    N --> H[Hook grup]
+    H --> R[Router dan Registry]
+    R --> C[Command]
+    C --> S[Layanan domain dan antrean]
+    S --> X[API dan CDN]
+    S --> W[FFmpeg, yt-dlp, Python]
+    S --> T[(Berkas sementara)]
+    R --> DB[(bot.db)]
+    S --> DB
+    CM --> A[(Auth terpisah)]
+    C --> O[Sender]
+    O --> CM
+    G[Gold opsional] --> O
+    P[Scheduler] --> O
+    P --> DB
+```
+
+Diagram menampilkan jalur utama. Ada juga peristiwa status kiriman, perubahan peserta grup dan koneksi yang ditangani langsung oleh `ConnectionManager`. Semua command memakai [BotContext](src/core/types.ts). Hanya lapisan koneksi dan transport yang perlu mengetahui socket Baileys.
+
+### Batas antarinstans
+
+| Instans | Lokasi dan tujuan | Identitas dan data |
+|---|---|---|
+| Bot 1 | Azure, layanan utama `wa-bot.service` | `.env`, whitelist, `data/bot.db` dan `data/auth.db` |
+| Bot 2 | PC, pengujian sebelum rilis | `.env` milik PC, nomor uji, seluruh data operasional di `data/dev/` |
+| Bot 3 | Azure, akun pribadi `wa-bot-self.service` | `.env.self`, mode `self`, `data-self/bot.db` dan `data-self/auth.db` |
+
+Ini profil proyek yang dituju. Nilai bawaan parser dan contoh konfigurasi dapat berbeda. Dua unit di [deploy/systemd](deploy/systemd) menunjuk ke direktori kerja dan `dist/index.js` yang sama. Mereka memisahkan proses dan data, tetapi pembaruan build di lokasi itu berdampak pada kode yang dapat dimuat keduanya. Lihat [aturan rilis](DEPLOY.md#4-memperbarui-bot-1).
+
+## 2. Perjalanan sebuah pesan
+
+1. **Terima dan kelompokkan.** [connection.ts](src/core/connection.ts) memeriksa generasi socket dan status penghentian. Pada `messages.upsert`, beberapa metadata diproses sebelum filter. Hanya `notify` diteruskan sebagai kandidat command. Dalam satu batch, pesan satu chat diproses berurutan, sedangkan chat lain dapat berjalan bersamaan. Ini tidak menjamin urutan global antarbatch.
+2. **Tolak pesan yang tidak layak.** [intake.ts](src/core/intake.ts) menyaring status/siaran, pesan usang, gema dari bot, ID duplikat dan pesan anak unggahan HD. Cache deduplikasi memakai pasangan chat dan ID pesan serta alias identitas DM. Cache hilang setelah restart.
+3. **Bentuk konteks.** [normalizer.ts](src/core/normalizer.ts) membaca teks, kutipan dan media lalu menyusun konteks dengan identitas, izin dan fungsi balasan. Pemetaan nomor WhatsApp (PN) dan identitas alternatif (LID) memakai [jid.ts](src/utils/jid.ts) serta tabel `jid_mappings`. Properti protobuf yang bernilai bawaan bisa berada di prototipe. Periksa nilai aktual.
+4. **Terapkan aturan grup.** [Hook pasif](src/core/hooks/passive-group-hooks.ts) dapat menghentikan pemrosesan sebelum command. Mode `self` melewati hook ini. Peristiwa peserta seperti sambutan diproses melalui jalur peristiwa grup.
+5. **Pilih perintah dan periksa izin.** [Registry](src/core/registry.ts) memetakan nama dan alias unik serta memfilter `ENABLED_COMMANDS` saat registrasi. [Router](src/core/router.ts) memeriksa prefiks, akses, mute, pembatasan spam, izin command, cooldown, kuota dan kesiapan sumber daya. Command yang lolos dijalankan dalam konteks pekerjaan dan pelacakan file sementara.
+6. **Proses dan kirim.** Handler menggunakan layanan domain, lalu membalas lewat fungsi konteks yang diteruskan ke [Sender](src/core/sender.ts). Pekerjaan yang memerlukan kepastian kirim menunggu konfirmasi server. Setelah selesai, pemilik sumber daya membersihkan file dan melepaskan kapasitas.
+
+### Aturan yang mudah salah ditafsirkan
+
+- Di mode whitelist, grup yang diizinkan memberi akses dasar kepada anggotanya. Izin admin dan Owner tetap diperiksa. `DM_ONLY=true` masih membolehkan grup whitelist. Mengubahnya menjadi `false` saja juga tidak membuka semua grup. Owner dapat memulai pendaftaran grup melalui `.add` tanpa argumen dan tanpa mengutip pesan.
+- Mode `owner` mengabaikan pengirim lain. Mode `everyone` melonggarkan izin dasar, tetapi tetap melalui pemeriksaan grup dan izin khusus. Mode `self` mensyaratkan `fromMe` dan memperhatikan blacklist grup serta pengecualian perintah kontrolnya. `.bl` hanya didaftarkan dalam mode ini.
+- `ENABLED_COMMANDS` kosong tidak memfilter command. Mencantumkan nama utama atau satu alias mengaktifkan seluruh pemicu command itu. Misalnya, memilih `sac` juga mengaktifkan `ssoundc`.
+- `permission: "owner"` memeriksa aktor. Handler khusus DM harus memeriksa `ctx.isGroup` secara eksplisit, seperti [backup.ts](src/commands/owner/backup.ts).
+- [group-access.ts](src/services/group-access.ts) memakai versi izin dan sinyal pembatalan. Akses baru tidak menghidupkan kembali pekerjaan lama. Periksa izin sebelum efek eksternal, termasuk setelah menunggu antrean. Pencabutan tidak dapat menarik kembali data yang sudah terkirim ke penyedia.
+
+## 3. Antrean dan batas sumber daya
+
+Tujuannya menjaga balasan ringan tetap berjalan ketika pekerjaan media panjang sedang aktif. [ChatRotation](src/services/chat-queue.ts) membagi giliran chat di dalam antrean bersama. Kapasitas tidak dikalikan jumlah grup.
+
+| Lapisan | Batas atau perilaku pada acuan ini |
+|---|---|
+| [MediaJobQueue](src/services/media-job-queue.ts) | Bawaan lima pekerjaan menunggu. Saat sibuk, satu chat tidak boleh mengambil semua posisi tunggu bila batas lebih dari satu. |
+| [CommandJobs](src/services/command-jobs.ts) | Tiket milik pengirim di chat asal lewat [draftKey](src/core/draft-key.ts). `.batal` membatalkan tiket yang masih menunggu. |
+| [Downloader](src/services/downloader/downloader-service.ts) | `DOWNLOAD_CONCURRENCY` bawaan 1, rentang 1–4. [Metadata YouTube](src/services/downloader/youtube-metadata-queue.ts) terpisah, maksimal dua proses aktif. |
+| [StickerService](src/services/media/sticker-service.ts) | Jalur ringan, transkripsi, kompresi cloud dan analisis masing-masing satu pekerjaan aktif. [Komputasi berat bersama](src/services/media/resources.ts) satu aktif dan lima menunggu. |
+| [AI](src/services/ai/ai-service.ts) | Dua slot global Gemini, maksimal delapan permintaan termasuk yang aktif. Percakapan AI diserialkan per chat, maksimal tiga permintaan per chat. |
+| [MediaCapacity](src/services/media-capacity.ts) | Enam slot produksi dan batas unggah enam pekerjaan serta 256 MiB. Satu berkas dapat memakai batas konfigurasi saat memperoleh akses eksklusif. |
+| [DownloadBudget](src/services/downloader/temp-budget.ts) | Anggaran berkas unduhan 256 MiB, termasuk yang menunggu pengiriman. Satu file besar dapat memperoleh pengecualian saat sendirian. |
+| Sender | Antrean teks dan media masing-masing satu aktif. Batas mulai tiga per detik untuk teks dan dua per 1,5 detik untuk media. |
+
+**Anggaran berkas tidak mengukur RAM.** Salinan terenkripsi, cache sistem operasi, proses anak dan memori di luar heap V8 tetap memakai sumber daya. [ResourceMonitor](src/services/health/resources.ts) dan `.health resources` membantu membaca kondisi sebenarnya. Batas systemd berlaku per layanan, sementara kedua bot Azure berbagi satu host.
+
+### Contoh lintas layanan
+
+**Dua grup meminta video YouTube yang sama.** Pencarian metadata yang bersamaan dapat berbagi satu proses. Pelanggan dan menu kualitas tetap terikat pada pengirim dan chat. `.yt 0` tanpa kutipan melepas permintaan pemanggil. Jika pelanggan terakhir pergi, pencarian bisa dihentikan. Unduhan media aktif punya siklus sendiri.
+
+**File MediaFire besar.** [shared-files.ts](src/services/downloader/shared-files.ts) memvalidasi sumber dan metadata, lalu meminta rentang byte secara berurutan. Ukuran bagian paling besar 128 MiB atau `MAX_MEDIA_MB` bila lebih kecil, maksimal 32 bagian. [public-links.ts](src/commands/downloader/public-links.ts) memakai satu slot transfer besar, memberikan giliran antrean baru per bagian, menunggu konfirmasi dan membersihkan direktori kerja. SHA-256 keseluruhan diperiksa sebelum bagian terakhir. Jika verifikasi gagal, bagian terdahulu sudah mungkin terkirim. Belum ada resume lintas restart.
+
+**Pengingat saat koneksi putus.** [Scheduler](src/services/scheduler/scheduler-service.ts) membaca pekerjaan persisten, memeriksa koneksi dan akses, lalu mengklaim pengingat sebelum diserahkan ke WhatsApp. Hanya konfirmasi yang menjadikannya selesai.
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending
+    pending --> cancelled: dibatalkan atau akses dicabut
+    pending --> missed: melewati toleransi
+    pending --> unconfirmed: klaim sebelum kirim
+    unconfirmed --> done: server menerima
+    unconfirmed --> pending: ditolak dan akses masih ada
+    unconfirmed --> cancelled: ditolak dan akses dicabut
+```
+
+Jika hasil kirim tidak pasti, pengingat tetap `unconfirmed` untuk mencegah kiriman ganda. Toleransi keterlambatan 15 menit. [delivery.ts](src/core/delivery.ts) membedakan penerimaan server, penolakan dan hasil tanpa konfirmasi. Penerimaan server tidak mengukur tampilan di HP.
+
+## 4. Data dan siklus hidup
+
+| Lokasi | Isi dan pemilik | Setelah restart |
+|---|---|---|
+| `DB_PATH` | [BotDatabase](src/services/db/store.ts), SQLite WAL. Identitas, whitelist/blacklist, pengaturan grup, statistik, kuota, audit, referensi sesi AI dan pengingat. | Bertahan. Snapshot terverifikasi mencakup database aplikasi ini. |
+| `AUTH_DB_PATH` atau `AUTH_DIR` | [Penyedia autentikasi](src/core/auth) menyimpan kredensial dan kunci sesi. Driver dipilih oleh `AUTH_STORAGE`. | Bertahan terpisah dari backup aplikasi. Jangan bagikan ke instans lain. |
+| Folder induk `DB_PATH` | `tmp/`, `wa-health.json` serta status `<DB_PATH>.backup-status.json`. Direktori arsip dikendalikan oleh `BACKUP_DIR`. | Status ditulis ulang. Startup menyapu entri temp berumur lebih dari sepuluh menit. |
+| Memori proses | Antrean, tiket, draf, cache media, riwayat performa dan kesehatan provider. | Mulai kosong. Pengguna mungkin perlu mengulang pilihan atau mengirim ulang sumber. |
+
+[active-temp.ts](src/services/active-temp.ts) melindungi file yang masih dipakai dari pembersihan. Gunakan nama acak di direktori instans dan bersihkan di `finally`. Saat draf dipindahkan ke pemrosesan, tandai sudah dikonsumsi sebelum menghapus entri LRU agar callback pembuangan tidak menghapus file aktif.
+
+## 5. Integrasi dan batas kepercayaan
+
+| Batas | Kontrak |
+|---|---|
+| URL pengguna dan respons provider | Gunakan [url-guard.ts](src/services/downloader/url-guard.ts), daftar domain, pemeriksaan alamat publik setiap redirect, batas waktu dan byte serta validasi Zod. [Normalizer media](src/services/downloader/media-normalizer.ts) memeriksa media audiovisual. Dokumen publik punya pemeriksaan tersendiri. |
+| Layanan AI dan media | Gemini melalui Interactions API v1, Groq untuk transkripsi, CloudConvert untuk kompresi media, iLoveAPI untuk opsi PDF dan JereXD untuk jalur terkait. Lihat [PRD](PRD.md) untuk data pengguna yang keluar. |
+| Proses lokal | Batasi argumen, durasi, jenis dan ukuran masukan. [Pekerja PDF](scripts/pdf-worker.py) tetap dibutuhkan saat menjalankan build produksi. Jangan jalankan teks dari chat melalui shell. |
+| Gold | [Pemantau Python](gold/README.md) dimulai manual. [Jembatan lokal](src/services/gold.ts) memakai Unix socket dan memeriksa tujuan grup serta komunitas. Mode self tidak membuka jembatan ini. |
+| Audit dan kesehatan | [AuditService](src/services/audit/audit-service.ts) menyimpan peristiwa SQLite. [CommandPerf](src/services/health/command-perf.ts) menyimpan sampel proses. [ProviderMetrics](src/services/downloader/provider-metrics.ts) mencakup jalur yang diinstrumentasi. Jangan menafsirkan statistik sebagai rekaman lengkap semua percobaan. |
+
+**Kesenjangan yang diketahui.** Di router, jalur antrean penuh dan pembatalan dapat keluar sebelum audit akhir. Sebagian handler menangani kesalahan sendiri. Satu baris audit command belum menjelaskan seluruh rantai kegagalan. Kotak masuk `.errors` masih usulan.
+
+## 6. Startup, penghentian dan perubahan kode
+
+- Saat startup, [parser konfigurasi](src/config/env.ts) memuat dotenv dan memvalidasi nilai. Aplikasi menyiapkan direktori, store, audit, registry, layanan, Gold bila aktif, scheduler dan koneksi. Sesi yang sudah tertaut dikenali lewat `hasEstablishedWaSession`. Nilai `registered` saja tidak cukup.
+- Pada SIGINT atau SIGTERM, aplikasi berhenti menerima pesan, menghentikan scheduler, menutup Gold dan memberi waktu hingga 12 detik untuk menuntaskan pekerjaan dan pengiriman. Selanjutnya koneksi ditutup dan WAL aplikasi di-checkpoint. Kedua unit memberi 15 detik sebelum penghentian paksa.
+- Koneksi sementara dapat disambungkan ulang. Logout sesi tertaut (401) dan penggantian koneksi (440) dapat mengakhiri proses dengan kode 42. Unit mencegah restart otomatis untuk kode ini. Lihat [penanganan gangguan](DEPLOY.md#7-penanganan-gangguan).
+
+### Saat menambah command
+
+1. Tentukan aktor, cakupan chat, input, hasil, penggunaan provider dan kondisi gagal di PRD bila perilaku produk berubah.
+2. Buat handler di [src/commands](src/commands), gunakan layanan bersama, impor relatif berakhiran `.js` dan registrasikan di [src/index.ts](src/index.ts). Periksa nama dan alias terhadap filter registry.
+3. Tentukan kebutuhan antrean, kuota, kapasitas, pembatalan dan konfirmasi. Catat kegagalan yang ditangani sendiri dan hindari menghitung kiriman yang belum terkonfirmasi.
+4. Tambahkan uji di [tests](tests) memakai SQLite sementara dan media sintetis. Cakup dua chat, penolakan akses, timeout, pembatalan dan pembersihan. Ikuti [AGENTS.md](AGENTS.md) untuk verifikasi dan izin perubahan.
+
+Struktur dokumentasi ini mengadaptasi pemisahan [alur runtime](https://docs.arc42.org/section-6/) dan [penempatan komponen](https://docs.arc42.org/section-7/) dari arc42.

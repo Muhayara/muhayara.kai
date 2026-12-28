@@ -24,7 +24,7 @@
 - [x] Merapikan struktur `tasks/` dan `docs/history/` (memecah `tasks/notes.md` ke arsip bulanan + `INDEX.md`).
 - [x] Menyelaraskan `AGENTS.md` & `GEMINI.md` (sumber tunggal di `AGENTS.md`, target Azure VM, hapus referensi mati `docs/ARM64-DEPLOY.md`).
 - [x] Memutuskan `docs/` dan `tasks/` tetap dilacak di Git (Opsi A — setelah dipastikan bebas rahasia/data sensitif).
-- [ ] Tahap dokumentasi vibecoder berikutnya *(belum dikerjakan)*: `ARCHITECTURE.md`, `PRD.md`, `DEPLOY.md`.
+- [x] [Arsitektur](../ARCHITECTURE.md), [spesifikasi produk](../PRD.md) dan [panduan deploy](../DEPLOY.md) tersedia. Ikuti [alur sinkronisasi dokumentasi](../AGENTS.md#alur-baca-dan-sinkronisasi-dokumentasi) saat melakukan perubahan.
 
 ## Rencana Aktif Berikutnya (Menunggu Pilihan Prioritas)
 Detail lengkap ada di [`rencana-pengembangan-muhayara-kai.md`](rencana-pengembangan-muhayara-kai.md):

@@ -1,0 +1,142 @@
+# PRD Muhayara.Kai
+
+**Status** — Spesifikasi perilaku yang dituju untuk fitur yang sudah ada pada revisi `3c27fee`. Dokumen ini dipakai Owner untuk menentukan prioritas dan pengembang untuk menilai perubahan sebelum rilis. Kriteria penerimaan di bawah adalah hal yang harus diuji pada setiap perubahan terkait.
+
+[Arsitektur](ARCHITECTURE.md) · [Deploy dan pemulihan](DEPLOY.md) · [Rencana pengembangan](tasks/rencana-pengembangan-muhayara-kai.md) · [Backlog](tasks/backlog.md)
+
+## 1. Masalah dan tujuan
+
+Pengguna ingin menyelesaikan pekerjaan singkat langsung di WhatsApp. Satu grup bisa mengirim beberapa video di saat grup lain hanya perlu jawaban teks. Owner mengoperasikan bot dengan RAM terbatas dan perlu memahami kegagalan tanpa membaca percakapan pengguna.
+
+| Kebutuhan | Hasil yang diharapkan | Cara menilai |
+|---|---|---|
+| Mendapat jawaban saat bot sibuk | Perintah ringan tetap dilayani selama pekerjaan media berjalan. Posisi tunggu dan kondisi penuh bisa dipahami. | Bandingkan median dan P95 di `.health perf` saat sepi dan saat beberapa grup aktif. Pisahkan waktu antre, proses dan kirim bila tersedia. |
+| Memakai bot bersama | Draf, tiket dan pilihan milik orang lain tidak dapat dilihat, dilanjutkan atau dibatalkan. | Uji dua pengirim dalam satu grup dan pengirim yang sama di dua grup. Jumlah kebocoran yang dapat diterima nol. |
+| Mendapat hasil yang benar | Kegagalan kirim tidak dihitung sebagai unduhan sukses. Pilihan kualitas eksplisit dihormati. | Bandingkan balasan, `.mystats` dan hasil konfirmasi pada sukses, penolakan dan timeout. |
+| Menjaga biaya serta ketersediaan | Kerja berat dibatasi. Gangguan satu penyedia tidak menghentikan seluruh bot. | Periksa `.health resources`, `.health provider`, `.health quota` dan status backup sebelum serta sesudah rilis. |
+
+**Batas pengukuran.** `.ping` mengukur waktu proses lokal sebelum membalas. Untuk mengukur waktu yang dirasakan pengguna, catat dari pengiriman perintah hingga hasil muncul di HP. Pisahkan respons awal dari selesainya transfer. Catat jumlah sampel, jaringan, ukuran media dan kondisi antrean. Belum ada janji latensi dalam milidetik untuk semua perintah.
+
+## 2. Siapa yang boleh menggunakan bot
+
+| Aktor | Cakupan dan wewenang |
+|---|---|
+| Pengguna DM | Dalam mode whitelist, Owner dan pengguna terdaftar dapat memakai fitur umum yang diaktifkan. |
+| Anggota grup whitelist | Berhak memakai fitur dasar di grup itu. Keanggotaan tidak sekaligus membuka akses DM. |
+| Admin grup | Dapat mengelola grupnya. Tindakan tertentu juga membutuhkan hak admin pada akun bot. |
+| Owner | Mengelola akses dan operasi, termasuk perintah dengan izin admin. Perintah sensitif tertentu hanya dapat digunakan di DM. |
+| Akun pribadi mode `self` | Hanya pesan dari akun sendiri yang diproses, mengikuti blacklist grup dan daftar command aktif. |
+
+- Bot 1 melayani produksi. Bot 2 menggunakan nomor dan data uji yang terpisah. Bot 3 adalah instans pribadi.
+- Dalam mode whitelist, grup yang belum didaftarkan diabaikan, dengan pengecualian pendaftaran lewat `.add` oleh Owner. `DM_ONLY=true` tetap menerima grup whitelist. `false` tidak otomatis memberi akses ke grup lain.
+- Pencabutan akses grup harus menghentikan pemakaian baru, membatalkan pekerjaan terkait yang masih dapat dibatalkan, mencegah pengingat baru terkirim dan menghapus memori AI grup. Data yang sudah dikirim ke pihak lain tidak dapat ditarik kembali.
+- Contoh memakai prefiks titik. Prefiks, `ENABLED_COMMANDS`, izin, status koneksi dan konfigurasi provider menentukan apa yang benar-benar dapat digunakan. Lihat [registrasi](src/index.ts), [registry](src/core/registry.ts) dan [router](src/core/router.ts).
+
+## 3. Katalog fitur
+
+Ada **78 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode self. Alias seperti `.sac` dihitung bersama nama utamanya. Gunakan `.help <nama>` untuk sintaks lengkap pada instans yang sedang dipakai.
+
+### Bantuan dan alat sehari-hari
+
+| Perintah | Hasil atau batasan |
+|---|---|
+| `.help` (alias `.menu`), `.ping`, `.info` | Bantuan, waktu lokal dan ringkasan kondisi bot. Sisa kapasitas disk server tidak ditampilkan di `.info`. |
+| `.antrean`, `.batal <id>` | Melihat tiket sendiri di chat asal dan membatalkan yang masih menunggu. Pekerjaan aktif tidak dijanjikan dapat dihentikan. |
+| `.remind` | Pengingat sekali jalan, mendukung jeda atau waktu WIB, `list` dan `del <id>`. Rentang 10 detik hingga 365 hari, maksimal 10 aktif per pengguna. |
+| `.calc`, `.tr` | Hitung ekspresi atau terjemahkan teks langsung maupun pesan kutipan. |
+| `.qr`, `.scanqr` | Buat atau baca QR secara lokal. Hasil pemindaian berupa teks tanpa membuka tautan. |
+| `.pdf`, `.mergepdf`, `.compresspdf` | Ubah foto menjadi PDF, gabungkan PDF atau kompres PDF. Pemrosesan lokal menjadi pilihan awal. Opsi `api` mengizinkan pengiriman ke iLoveAPI. |
+
+**Contoh dokumen.** Balas satu foto dengan `.pdf`. Untuk beberapa halaman, mulai dengan `.pdf mulai`, balas setiap foto dengan `.pdf tambah`, cek `.pdf status`, lalu `.pdf selesai` atau `.pdf selesai api`. Alur `.mergepdf` memakai berkas PDF sebagai masukan. Gunakan `batal` pada perintah yang sama untuk menghapus draf. Draf bersifat sementara dan terpisah per pengirim serta chat.
+
+### Unduhan dan tautan publik
+
+| Perintah | Hasil atau batasan |
+|---|---|
+| `.dl` | Kenali platform dari URL. Mendukung sebelas platform pada baris berikut. |
+| `.tt`, `.ig`, `.yt`, `.x`, `.reddit`, `.fb`, `.threads`, `.pin`, `.capcut`, `.spotify`, `.soundcloud` | Jalur khusus platform. Jenis media, kualitas, audio, ukuran dan ketersediaan bergantung pada sumber serta provider. |
+| `.yta`, `.play` | Permintaan audio YouTube melalui tautan atau pencarian. |
+| `.ulang <kode> [nomor]`, `.mystats` | Ulangi bagian album TikTok atau Instagram yang gagal melalui tiket yang sesuai. Lihat statistik unduhan pribadi. |
+| `.mediafire` | Satu file publik. Jika perlu, kirim berurutan dalam maksimal 32 bagian, masing-masing paling besar 128 MiB atau batas media yang lebih kecil. Memerlukan dukungan sumber. |
+| `.terabox` | Satu file publik. Opsi `api` mengizinkan jalur cadangan JereXD. |
+| `.ttsticker`, `.telesticker` | Pilih stiker dari komentar video TikTok publik atau paket Telegram. Maksimal lima pilihan sekaligus dalam lima menit. Jalur Telegram langsung membutuhkan token bot Telegram, opsi `api` memakai JereXD. |
+
+**Contoh dua grup.** Dua pengguna meminta URL yang sama dengan `.yt <URL>`. Pencarian metadata dapat dibagi. Masing-masing memperoleh pilihan sendiri selama sepuluh menit. Pengguna pertama memilih nomor kualitas, pengguna kedua mengirim `.yt 0` tanpa kutipan untuk membatalkan menu atau pencariannya. Hasil pengguna pertama harus tetap berjalan. Jika kualitas eksplisit tidak tersedia dan ditemukan alternatif yang lebih rendah, tawarkan pilihan sebelum mengirim.
+
+**Kegagalan sebagian.** File yang sudah sampai sebelum kegagalan tidak otomatis ditarik. Pengguna perlu memeriksa kelengkapan bagian. Tiket album tidak berlaku sebagai mekanisme melanjutkan file MediaFire sesudah restart. Konten privat, terhapus, dibatasi akses atau membutuhkan verifikasi dapat gagal.
+
+### Stiker dan media
+
+| Perintah | Hasil atau batasan |
+|---|---|
+| `.s` | Stiker foto atau animasi. Bawaan `full`, opsi `crop`, `atas` dan `bawah` mengatur bidang gambar. |
+| `.ssound` (alias `.sa`), `.ssoundc` (alias `.sac`) | Stiker bersuara, varian kedua memotong bidang gambar. Terima video bersuara atau alur visual ditambah audio. Bergantung pada aktivasi fitur dan dukungan pemutar WhatsApp. |
+| `.wm`, `.smeme`, `.ttp` | Ganti metadata paket, beri teks meme atau buat stiker teks. |
+| `.brat`, `.bratvid` | Stiker teks statis atau animasi dengan latar putih, rata kiri, tanpa tanda hubung tambahan. |
+| `.qc`, `.qct` | Stiker kutipan dan varian dengan teks pengganti. Hasil merupakan gambar buatan pengguna. |
+| `.toimg`, `.tomp3`, `.tovn` | Ekspor stiker atau konversi media ke audio dan pesan suara. Format keluaran menentukan dukungan animasi, suara dan transparansi. |
+| `.mediainfo` | Balas video atau audio untuk membaca durasi, resolusi, rasio, FPS, codec, bitrate dan trek yang tersedia. |
+| `.compress`, `.hd`, `.removebg` | Kompres foto/video melalui CloudConvert, tingkatkan resolusi atau hilangkan latar melalui layanan gambar. |
+| `.rvo` | Fitur media sekali lihat yang dibatasi ketersediaan media, izin dan dukungan klien. Bila media tidak tersedia, beri penjelasan singkat tanpa menampilkan data teknis sensitif. |
+
+Batas acuan stiker animasi bisu 180 detik dan stiker bersuara 30 detik, dengan target maksimum bawaan 950 KB dan 24 FPS. Durasi dan kualitas hasil dipengaruhi ukuran berkas serta konfigurasi. Pemutaran ulang audio di aplikasi penerima tidak dijamin.
+
+### AI dan pemahaman media
+
+| Perintah | Hasil atau batasan |
+|---|---|
+| `.ai`, `.aimodel` | Percakapan dengan konteks per chat dan `.ai reset`. Anggota grup berbagi konteks grup. Pengguna dapat melihat model, Owner mengubah konfigurasi. |
+| `.transcribe` | Balas audio, pesan suara atau video. Pilihan bahasa `id`, `en` atau `auto`. Batas masukan lima menit dan 35 MiB. |
+| `.ytsummary` | Ringkasan dari subtitle video publik non-live hingga 60 menit. Opsi `transcript` meminta teks tanpa ringkasan. Opsi `audio` memakai Groq untuk video hingga lima menit. Ringkasan dibatasi 24.000 karakter masukan. |
+| `.imgprompt` | Balas foto untuk membuat deskripsi prompt. Hasil AI perlu diperiksa pengguna. |
+
+### Moderasi grup
+
+| Perintah | Wewenang dan hasil |
+|---|---|
+| `.groupinfo` | Anggota grup yang diizinkan dapat membaca informasi grup. |
+| `.group`, `.mute` | Admin atau Owner mengatur siapa yang dapat mengirim pesan (`admin` atau `semua`) atau mengubah info grup (`lock` atau `unlock`). `.mute` mengatur respons bot terhadap anggota biasa. |
+| `.antilink`, `.welcome`, `.goodbye` | Admin atau Owner mengatur kebijakan tautan dan pesan peserta. |
+| `.hidetag`, `.tagall`, `.del` | Penyebutan anggota atau penghapusan pesan dalam grup oleh admin atau Owner. |
+| `.addmember`, `.kick`, `.promote`, `.demote`, `.linkgrup`, `.revokelink` | Kelola peserta, peran dan undangan sesuai izin grup dan akun bot. |
+
+### Operasi Owner
+
+| Perintah | Lingkup |
+|---|---|
+| `.add`, `.wl` (alias `.whitelist`) | Kirim `.add` tanpa argumen atau kutipan untuk mendaftarkan grup tempat Owner mengetik. Gunakan `.wl add`, `.wl del` dan `.wl list` melalui DM Owner. |
+| `.logs`, `.logexport`, `.backup` | Audit, ekspor dan backup manual hanya lewat DM Owner. Lindungi hasil ekspor seperti data pribadi. |
+| `.health` | Diagnostik Owner. Gunakan DM untuk `perf`, `provider`, `resources`, `quota`, `backup` dan `clean`. Izin Owner pada perintah ini sendiri tidak memaksa DM. |
+| `.bl` | Kelola daftar grup yang diabaikan dalam mode self. |
+
+**Gold** adalah integrasi opsional yang dijalankan terpisah. Tujuannya mengirim tautan referral dari pemantau ke grup dan komunitas yang sudah ditentukan. Lihat [panduan Gold](gold/README.md).
+
+## 4. Privasi dan biaya
+
+- **Layanan pihak ketiga.** Teks, konteks terkait atau gambar dapat diproses Gemini untuk fitur AI dan terjemahan. Groq memproses audio pada transkripsi dan jalur audio YouTube. CloudConvert menerima media `.compress`. iLoveAPI menerima dokumen atau foto saat opsi PDF `api` dipilih. Provider unduhan dapat menerima tautan atau identitas sumber. Hindari input pribadi tanpa izin.
+- **Batas penggunaan.** Kunci yang tidak tersedia, batas harian lokal, kuota penyedia atau waktu tunggu habis dapat membuat suatu fitur gagal. `.health quota` mencatat penggunaan yang diukur bot. Saldo resmi mengikuti dashboard penyedia. `.health provider` hanya mencakup jalur dengan pengukuran.
+- **Penyimpanan.** Whitelist, pengaturan, audit dan pengingat dapat bertahan setelah restart serta masuk arsip. Draf dan tiket antrean dapat hilang. Jangan memasukkan kredensial atau isi percakapan asli ke laporan pengujian. Lihat [siklus hidup data](ARCHITECTURE.md#4-data-dan-siklus-hidup).
+
+## 5. Kriteria penerimaan rilis
+
+Gunakan Bot 2, identitas uji, data sementara dan media sintetis. Tabel ini menghubungkan skenario dengan titik awal pengujian. Keberadaan tes otomatis saja belum membuktikan hasil di perangkat penerima.
+
+| ID | Skenario | Syarat lulus | Rujukan uji |
+|---|---|---|---|
+| AK-01 | Pengguna tak terdaftar, anggota, admin dan Owner mencoba aksi terbatas | Tidak ada aksi tanpa izin. Grup di luar daftar tetap senyap kecuali pendaftaran yang sah. | [Router](tests/core/router.test.ts), [grup](tests/commands/group.test.ts) |
+| AK-02 | Akses grup dicabut saat ada draf, AI atau pengingat | Pekerjaan lama tidak aktif kembali saat akses diberikan ulang. Tidak ada pengingat baru ke grup yang dicabut. | [Akses grup](tests/core/group-access.test.ts), [scheduler](tests/services/tools-scheduler-auth.test.ts) |
+| AN-01 | Dua grup mengantrekan pekerjaan berat dan satu chat mengirim teks | Teks tetap diproses, giliran tersedia bagi kedua grup, antrean penuh memberi pesan. Pembatalan lintas pengguna atau chat ditolak. | [Antrean](tests/commands/media-queue.test.ts), [sumber daya](tests/services/resources.test.ts) |
+| DL-01 | Dua permintaan YouTube identik, satu dibatalkan | Pencarian bersama tidak membatalkan pelanggan lain. Tidak ada pilihan kualitas yang tertukar. | [Metadata](tests/services/youtube-metadata-queue.test.ts) |
+| DL-02 | Provider lambat, album gagal sebagian atau pengiriman tidak terkonfirmasi | Gunakan cadangan bila diizinkan. Jangan menggandakan statistik atau melaporkan hasil lengkap secara keliru. | [Provider](tests/services/provider-health.test.ts), [album](tests/services/album-retries.test.ts), [kiriman](tests/services/health-delivery.test.ts) |
+| MD-01 | Berkas rusak, terlalu besar, atau draf PDF di dua grup | Tolak input tidak valid dengan aman, pisahkan draf dan bersihkan file setelah pekerjaan selesai. | [Media](tests/commands/local-media.test.ts), [PDF](tests/commands/pdf.test.ts), [tautan](tests/commands/public-links.test.ts) |
+| OP-01 | Arsip rusak atau tujuan Drive gagal | Verifikasi menolak arsip rusak. Backup lokal valid dipertahankan jika upload gagal dan status ditandai parsial. | [Verifikasi](tests/deploy/verify-backup.test.ts), [operasi](tests/deploy/operations.test.ts) |
+
+Untuk perubahan berat, simulasikan beberapa grup pada batas **768 MiB dan dua CPU** di Bot 2. Laporkan puncak memori, antrean, kegagalan serta median/P95 sebelum dan sesudah. Gunakan hanya tujuan dan kuota uji yang disetujui. Ikuti [prosedur rilis](DEPLOY.md#4-memperbarui-bot-1).
+
+## 6. Batas ruang lingkup
+
+Pembukaan akses publik tanpa kontrol, broadcast massal, eksekusi shell dari chat dan pengelakan verifikasi layanan tidak termasuk tujuan produk. Bot tidak menjamin ketersediaan semua URL, ketepatan semua jawaban AI atau pemulihan setiap pekerjaan setelah restart.
+
+Kotak masuk kegagalan `.errors`, Muhayara Radar, Downloader generasi berikutnya, Sticker Universe, `.receipt`, `.redact`, `.wrapped` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana](tasks/rencana-pengembangan-muhayara-kai.md) sebelum mengubahnya menjadi persyaratan rilis.
+
+Penyusunan tujuan, pengguna, ukuran keberhasilan dan batas lingkup mengacu pada [panduan PRD Atlassian](https://www.atlassian.com/agile/product-management/requirements). Rincian fitur mengikuti repositori ini.
