@@ -211,6 +211,8 @@ git rev-parse HEAD && /usr/bin/node -p "require('./dist/build-info.json').commit
 3. Uji perintah ringan seperti `.calc 2+3`. Cek fitur terdampak dengan data uji yang disetujui. Amati `.health perf`, `.health provider`, `.health quota` dan jumlah restart. Periksa pengiriman, pertumbuhan antrean serta memori terhadap kondisi sebelum update.
 4. Hentikan perluasan rilis bila koneksi gagal, terjadi restart berulang, izin berubah tanpa rencana atau hasil tidak sesuai. Gunakan [pemulihan](#6-pemulihan) bila perlu. Pendekatan pemeriksaan bertahap ini mengikuti [panduan rilis Azure](https://learn.microsoft.com/en-us/azure/well-architected/operational-excellence/safe-deployments).
 
+**Downloader generasi kedua.** Tidak perlu menambah paket, tabel atau variabel lingkungan. Sebelum restart, tunggu transfer yang sedang aktif selesai bila memungkinkan. Tiket lanjutan MediaFire dan peringkat provider berada di RAM. Sesudah update, cek `.health provider` dan `.antrean` dengan unduhan uji yang diizinkan. Nilai peringkat perlu sampel baru setelah restart. Untuk pengujian ulang, gunakan data sintetis pada [uji tautan publik](tests/commands/public-links.test.ts).
+
 ## 5. Backup dan pemantauan
 
 ### Jurnal insiden Bot 1 dan Bot 2

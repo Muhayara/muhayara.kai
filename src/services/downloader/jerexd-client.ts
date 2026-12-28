@@ -1,5 +1,5 @@
 import { requireAccess, withGroupSignal } from "../group-access.js";
-import { beginProvider, providerSkipped } from "./provider-metrics.js";
+import { ranked, beginProvider, providerSkipped } from "./provider-metrics.js";
 import { ProviderHealth, retryDelay } from "./provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -625,7 +625,7 @@ export class JereXdKeyPool {
     readonly meta: JereXdResponseMeta | null;
   }> {
     if (!this.hasKeys) return { items: [], meta: null };
-    for (const ep of ["/api/downloader/pin", "/api/downloader/pinterest-downloader"] as const) {
+    for (const ep of ranked(["/api/downloader/pin", "/api/downloader/pinterest-downloader"] as const, ep => ep)) {
       try {
         const { json, meta } = await this.requestJson({
           path: ep,
@@ -646,11 +646,11 @@ export class JereXdKeyPool {
     readonly meta: JereXdResponseMeta | null;
   }> {
     if (!this.hasKeys) return { items: [], meta: null };
-    for (const ep of [
+    for (const ep of ranked([
       "/api/downloader/threadsv2",
       "/api/downloader/sssthreads",
       "/api/downloader/threads",
-    ] as const) {
+    ] as const, ep => ep)) {
       try {
         const { json, meta } = await this.requestJson({
           path: ep,

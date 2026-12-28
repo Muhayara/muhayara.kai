@@ -151,6 +151,10 @@ Gunakan hanya file publik yang tepercaya, tanpa sandi atau login. File mengikuti
 
 ### Urutan provider downloader
 
+Tabel menunjukkan urutan awal. Setelah tiap jalur punya minimal lima hasil, bot dapat mengubah urutan di antara pilihan setara untuk YouTube publik, X, endpoint JereXD Instagram/Pinterest/Threads dan cadangan gratis MediaFire. Bot mencoba satu per satu. Kualitas, batas biaya dan prioritas cookie tetap berlaku. JereXD tetap terakhir untuk MediaFire.
+
+`.health provider` menampilkan M/U/F/K untuk respons berhasil, URL atau berkas ditemukan, format sesuai dan pengiriman lengkap. Perbandingan panggilan JereXD per file terkonfirmasi dan byte HTTP yang dibuang hanya mencakup jalur yang terukur. Periksa dashboard provider untuk saldo sebenarnya.
+
 `.dl` memilih jalur berdasarkan domain. Provider berkonfigurasi hanya dicoba jika API key, URL proxy, atau file cookie yang diperlukan tersedia.
 
 | Command | Urutan utama → cadangan |
@@ -168,7 +172,7 @@ Gunakan hanya file publik yang tepercaya, tanpa sandi atau login. File mengikuti
 | `.soundcloud` | yt-dlp (ekstrak audio) |
 | `.play`, `.spotify <judul>` | JereXD `play` → yt-dlp `ytsearch1` |
 
-Untuk `.yt <link>`, permintaan bersamaan dengan ID video yang sama berbagi satu pencarian kualitas. Setiap pengguna tetap memilih sendiri di chat asal. Pencarian metadata memiliki antrean terpisah dari unduhan, dengan jumlah proses aktif mengikuti `DOWNLOAD_CONCURRENCY` hingga maksimal dua. Hingga lima video lain dapat mengantre, dengan satu tempat disisakan untuk chat lain. Setiap pencarian menerima maksimal 64 pemohon. Gunakan `.antrean` dan `.batal <id>` saat menunggu. Ketik `.yt 0` tanpa mengutip pesan untuk membatalkan pencarian kualitas atau menu aktif di chat tersebut. Memulai pencarian baru juga melepas permintaan lama milikmu. Jika pemesan terakhir batal, bot langsung melepas slot tunggu atau menghentikan proses metadata yang sudah berjalan. Pencarian grup lain dan unduhan media yang sudah berjalan tetap lanjut.
+Untuk `.yt <link>`, permintaan bersamaan dengan ID video publik yang sama dapat berbagi pencarian kualitas jika tidak ada cookie YouTube dan parameter tautan sesuai daftar yang diizinkan. Setiap pengguna tetap memilih sendiri di chat asal. Pencarian metadata memiliki antrean terpisah dari unduhan, dengan jumlah proses aktif mengikuti `DOWNLOAD_CONCURRENCY` hingga maksimal dua. Hingga lima video lain dapat mengantre, dengan satu tempat disisakan untuk chat lain. Setiap pencarian menerima maksimal 64 pemohon. Gunakan `.antrean` dan `.batal <id>` saat menunggu. Ketik `.yt 0` tanpa mengutip pesan untuk membatalkan pencarian kualitas atau menu aktif di chat tersebut. Memulai pencarian baru juga melepas permintaan lama milikmu. Jika pemesan terakhir batal, bot langsung melepas slot tunggu atau menghentikan proses metadata yang sudah berjalan. Pencarian grup lain dan unduhan media yang sudah berjalan tetap lanjut.
 
 Untuk TikTok, lookup TikWM dibatasi 4,5 detik dan lookup JereXD 7 detik untuk seluruh key. Jika metadata TikWM menunjukkan durasi minimal 2 menit, bot mencoba versi H.264 publik hingga 15 detik sebelum mengunduh versi HD. Versi H.264 harus lolos pemeriksaan dimensi, durasi, dan audio. Jika percobaan itu gagal, bot kembali ke urutan unduhan biasa, termasuk versi standar jika HD gagal.
 
@@ -184,7 +188,11 @@ Jika laporan album TikTok atau Instagram menawarkan tiket, pengirim asli dapat m
 
 **MediaFire berukuran besar** memakai bagian sebesar 128 MiB atau `MAX_MEDIA_MB` jika lebih kecil. Maksimum 32 bagian (hingga 4 GiB). Bot memproses satu transfer besar sekaligus dan membutuhkan CDN yang mendukung HTTP Range. Tiap bagian dihapus setelah pengiriman sebelum mengunduh bagian selanjutnya. Sediakan ruang sementara untuk satu bagian, salinan terenkripsi Baileys dan cadangan 64 MiB. Pembagian tetap memakai kuota jaringan untuk seluruh file.
 
-Simpan semua bagian `.001`, `.002` dan seterusnya di folder yang sama tanpa mengganti nama. Setelah lengkap, pilih `.001` di 7-Zip File Manager lalu **File → Combine files**. Bot memeriksa SHA-256 seluruh file sebelum mengirim bagian terakhir. Jika terputus atau verifikasi gagal, hapus bagian yang tidak lengkap dan ulangi perintah dari awal.
+Simpan semua bagian `.001`, `.002` dan seterusnya di folder yang sama tanpa mengganti nama. Setelah lengkap, pilih `.001` di 7-Zip File Manager lalu **File → Combine files**. Bot memeriksa SHA-256 seluruh file sebelum mengirim bagian terakhir. Gunakan `.antrean` di chat asal untuk melihat tahap, bagian terkonfirmasi dan estimasi setelah dua bagian selesai.
+
+**Melanjutkan MediaFire.** Jika bot menawarkan `.mediafire lanjut <kode>`, simpan bagian yang sudah diterima dan gunakan kode di chat asal dalam 15 menit. Hanya pengirim permintaan awal yang dapat memakainya. Kode sekali pakai hilang saat restart atau akses dicabut. Jika konfirmasi kiriman tidak pasti, cek chat dahulu. Jika file berubah atau hash salah, jangan gabungkan bagian lama dengan yang baru.
+
+**Permintaan bersamaan.** Dokumen MediaFire tunggal dari tautan publik identik bisa memakai satu unduhan jika metadata publik dan SHA-256 terverifikasi. Tautan dengan parameter privat, dokumen tanpa verifikasi dan transfer banyak bagian tetap terpisah. Pengiriman WhatsApp dan pembatalan tetap per peminta.
 
 Draf suara `.ssound` dan `.sac` berbagi batas 120 MiB dan 200 draf. Satu chat dapat menyimpan hingga 60 MiB dan 50 draf. Jika batas terlampaui, bot menolak draf baru dan mempertahankan draf sebelumnya. Batas ini berlaku untuk draf tersimpan, terpisah dari media yang sedang diproses. Pencabutan akses melepas draf PDF dan suara, pilihan video YouTube serta daftar paket stiker di chat tersebut. Berkas yang masih dipakai dibersihkan setelah prosesnya berakhir.
 

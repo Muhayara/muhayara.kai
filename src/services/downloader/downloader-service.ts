@@ -2,8 +2,8 @@ import { AlbumRetries } from "./album-retries.js";
 import { onAccessRevoked, requireAccess } from "../group-access.js";
 import { DownloadBudget, workspace, TempLimitError } from "./temp-budget.js";
 import { computeQueue } from "../media/resources.js";
-import { ProviderMetrics, noProviderResult } from "./provider-metrics.js";
-import { JobCancelledError } from "../command-jobs.js";
+import { ProviderMetrics, noProviderResult, providerFormat } from "./provider-metrics.js";
+import { CommandJobs, JobCancelledError } from "../command-jobs.js";
 import { currentTrace, measure } from "../health/command-perf.js";
 import { protectDraft, releaseDraft, tempPath } from "../active-temp.js";
 import crypto from "node:crypto";
@@ -224,13 +224,22 @@ export class DownloaderService {
 
   get prefix() { return this.env.prefixes[0] ?? "."; }
 
+  public trackMediaFire<T>(task: () => Promise<T>) {
+    return this.metrics.run("mediafire", task, this.jerexdPool.health);
+  }
+
   public providerReport(): string {
     return this.metrics.report(this.jerexdPool.health, this.jerexdPool.cooldowns(), this.jerexdPool.size);
   }
 
   public async analyzeYoutube(url: string, onWaiting?: (id: string) => unknown, signal?: AbortSignal) {
     const canonical = canonicalYoutubeUrl(url);
-    const info = await measure("metadata", () => this.metadata.lookup(canonical, sharedSignal => this.metrics.run("metadata", () => analyzeYoutubeVideo({
+    CommandJobs.progress("metadata");
+    const shared = /^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}$/.test(canonical) &&
+      [...new URL(url).searchParams.keys()].every(key => ["v", "t", "si", "feature"].includes(key)) &&
+      !fs.existsSync(path.resolve(this.env.cookiesDir, "youtube_cookies.txt"));
+    const lookupKey = shared ? canonical : crypto.randomUUID();
+    const info = await measure("metadata", () => this.metadata.lookup(lookupKey, sharedSignal => this.metrics.run("metadata", () => analyzeYoutubeVideo({
       signal: sharedSignal,
       hasBackup: this.jerexdPool.hasKeys,
       logger: this.logger,
@@ -247,15 +256,18 @@ export class DownloaderService {
     fetchFiles: () => Promise<T>,
     onQueued?: QueueWaitListener,
   ) {
+    CommandJobs.progress("metadata");
     const job = this.tempBudget.open(jobDir, this.maxMediaBytes);
     return this.queue.add(() => workspace.run(job, async () => {
-      const result = await measure("provider", () => this.metrics.run(platform, async () => {
+      CommandJobs.progress("unduh");
+      const { result, format } = await measure("provider", () => this.metrics.run(platform, async () => {
         const response = await fetchFiles();
         if (!response.files.length) noProviderResult();
-        return response;
+        return { result: response, format: providerFormat() };
       }));
       requireAccess();
       job.album ||= result.files.length > 1;
+      CommandJobs.progress("validasi format");
       job.reconcile("normalize");
       const normalized = result.files.length
         ? await computeQueue.add(() => normalizeDownloadedFilesForWhatsApp({
@@ -268,6 +280,7 @@ export class DownloaderService {
       job.reconcile("ready");
       if (job.limited && !result.files.length) throw new TempLimitError();
       if (job.limited && job.album) normalized.droppedReasons.push(new TempLimitError().message);
+      format(normalized.files[0], normalized.files.length === result.files.length && !normalized.droppedReasons.length);
       return { result, normalized };
     }), onQueued);
   }

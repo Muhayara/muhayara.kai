@@ -17,7 +17,7 @@ export function createAntreanCommand(jobs: CommandJobs, prefix = "."): Command {
         return;
       }
       const lines = mine.map(job =>
-        `#${job.id} • ${job.command} • ${job.waiting ? "menunggu" : "sedang diproses"}`);
+        `#${job.id} • ${job.command} • ${job.waiting ? "menunggu" : "sedang diproses"}${job.progress ? " • " + job.progress : ""}`);
       const first = mine.find(job => job.waiting);
       if (first) lines.push("", `Untuk membatalkan pekerjaan yang menunggu, ketik \`${prefix}batal ${first.id}\`.`);
       await ctx.reply(["*Antreanmu di chat ini*", ...lines].join("\n"));

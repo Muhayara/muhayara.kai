@@ -6,7 +6,7 @@ import { routes } from "./provider-labels.js";
 import { currentTrace } from "../health/command-perf.js";
 import { failureCode, type Attempt } from "../health/command-trace.js";
 
-const platforms = { ...PLATFORM_LABELS, play: "Play", metadata: "YouTube metadata" };
+const platforms = { ...PLATFORM_LABELS, play: "Play", mediafire: "MediaFire", metadata: "YouTube metadata" };
 type Platform = keyof typeof platforms;
 
 function reason(error: unknown): string {
@@ -20,10 +20,64 @@ function reason(error: unknown): string {
   return "lainnya";
 }
 
-interface Sample { ms: number; fallback: boolean; failure?: string }
+interface Sample {
+  ms: number; fallback: boolean; failure?: string;
+  discarded?: number; deliveredFiles?: number;
+  metadata?: boolean; url?: boolean; format?: boolean; sent?: boolean;
+}
+
+// Keep the association on the in-memory result, never on a URL or sender ID.
+const ready = new WeakMap<object, Sample>();
+export function providerDelivered(file: object | undefined, complete: boolean, count = complete ? 1 : 0) {
+  const sample = file && ready.get(file);
+  if (sample && sample.sent === undefined) {
+    sample.sent = complete;
+    sample.deliveredFiles = count;
+  }
+}
+
+export function discardedBytes(bytes: number) {
+  const sample = current.getStore()?.last;
+  if (sample) sample.discarded = (sample.discarded ?? 0) + bytes;
+}
+
+export function providerUrl() {
+  const lookup = current.getStore();
+  if (lookup?.last && !lookup.supplement && !lookup.last.failure) lookup.last.url = true;
+}
+
+export function providerFormat() {
+  const sample = current.getStore()?.last;
+  return (file?: object, complete = true) => {
+    if (!sample || sample.failure) return;
+    if (file) sample.url = true;
+    sample.format = !!file && complete;
+    if (file) ready.set(file, sample);
+  };
+}
+
+// Callers only pass interchangeable routes in the SAME privacy, price and quality tier.
+export function ranked<T>(choices: readonly T[], key: (choice: T) => string): readonly T[] {
+  const lookup = current.getStore();
+  return lookup ? lookup.metrics.rank(lookup.platform, choices, key) : choices;
+}
 interface Row { platform: Platform; route: string; samples: Sample[] }
-interface Lookup { metrics: ProviderMetrics; platform: Platform; tried: boolean; last?: Sample; attempt?: Attempt; supplement?: boolean }
+interface Lookup { health?: ProviderHealth; metrics: ProviderMetrics; platform: Platform; tried: boolean; last?: Sample; attempt?: Attempt; supplement?: boolean }
 const current = new AsyncLocalStorage<Lookup>();
+
+export function mediaFireHealth() { return current.getStore()?.health; }
+
+export function mediaFireAttempt(route: string, ms: number, code: string) {
+  currentTrace()?.attempt(routes.get(route)!, ms, code, true);
+  const lookup = current.getStore();
+  if (!lookup) return;
+  const sample: Sample = {
+    ms: Math.round(ms), fallback: true, metadata: code === "ok" || code === "empty",
+    failure: code === "ok" ? undefined : code === "empty" ? "tanpa hasil" : code,
+  };
+  lookup.metrics.record(lookup.platform, route, sample);
+  lookup.last = sample;
+}
 
 export function providerSkipped(): void {
   const lookup = current.getStore();
@@ -57,7 +111,8 @@ export function beginProvider(route: string) {
   const trace = currentTrace();
   const start = performance.now();
   return (error?: unknown) => {
-    const sample = {
+    const sample: Sample = {
+      metadata: error === undefined,
       ms: Math.round(performance.now() - start), fallback,
       failure: error === undefined ? undefined : reason(error),
     };
@@ -97,8 +152,8 @@ const windowSize = 100;
 export class ProviderMetrics {
   private readonly rows = new Map<string, Row>();
 
-  run<T>(platform: Platform, task: () => Promise<T>): Promise<T> {
-    return current.run({ metrics: this, platform, tried: false }, task);
+  run<T>(platform: Platform, task: () => Promise<T>, health?: ProviderHealth): Promise<T> {
+    return current.run({ metrics: this, platform, health, tried: false }, task);
   }
 
   record(platform: Platform, route: string, sample: Sample): void {
@@ -109,11 +164,28 @@ export class ProviderMetrics {
     this.rows.set(key, row);
   }
 
+  rank<T>(platform: Platform, choices: readonly T[], key: (choice: T) => string): readonly T[] {
+    const scores = choices.map(choice => {
+      const samples = this.rows.get(platform + ":" + key(choice))?.samples ?? [];
+      const done = samples.filter(s => s.failure || s.format === false || s.sent !== undefined ||
+        (platform === "metadata" && s.metadata));
+      if (done.length < 5) return undefined;
+      // Network/ACK uncertainty is a much weaker signal than an unusable file.
+      return done.reduce((sum, s) => sum + (s.failure || s.format === false ? 0 : s.sent === false ? 0.8 : 1)
+        - Math.min(s.ms / 60000, 0.1), 0) / done.length;
+    });
+    // Leave under-sampled routes in their original slots.
+    const proven = choices.map((choice, i) => ({ choice, score: scores[i] }))
+      .filter(row => row.score !== undefined).sort((a, b) => b.score! - a.score!);
+    let next = 0;
+    return choices.map((choice, i) => scores[i] === undefined ? choice : proven[next++]!.choice);
+  }
+
   report(health: ProviderHealth, keyDelays: number[], keyCount = 0): string {
     const lines = ["*Provider downloader*",
       `Maks. ${windowSize} percobaan terakhir per jalur sejak restart.`,
       "P50/P95 (ms) · coba/gagal · fallback masuk · cooldown",
-      "API sampai JSON, yt-dlp termasuk transfer. Tanpa pengiriman WA."];
+      "Waktu API sampai JSON, yt-dlp termasuk transfer. M/U/F/K = respons OK, URL/berkas, format sesuai, kirim lengkap."];
     if (keyDelays.length) {
       const total = keyCount ? "/" + keyCount : "";
       lines.push(`Cooldown JereXD · ${keyDelays.length}${total} akun, terdekat ${Math.ceil(Math.min(...keyDelays) / 1000)} dtk`);
@@ -123,6 +195,10 @@ export class ProviderMetrics {
       const rows = [...this.rows.values()].filter(row => row.platform === platform);
       if (!rows.length) continue;
       lines.push(`\n*${label}*`);
+      const calls = rows.filter(row => row.route.startsWith("/api/") || row.route === "mf-jere").reduce((n, row) => n + row.samples.length, 0);
+      const successes = rows.flatMap(row => row.samples).reduce((n, s) => n + (s.deliveredFiles ?? 0), 0);
+      const discarded = rows.flatMap(row => row.samples).reduce((n, s) => n + (s.discarded ?? 0), 0);
+      if (calls || discarded) lines.push(`JereXD/file terkonfirmasi: ${successes ? (calls / successes).toFixed(2) : "—"} • HTTP gagal: ${discarded} byte terbuang`);
       for (const { route, samples } of rows) {
         const times = samples.map(s => s.ms).sort((a, b) => a - b);
         const percentile = (p: number) => times[Math.ceil(times.length * p) - 1];
@@ -134,6 +210,8 @@ export class ProviderMetrics {
           routes.get(route), `${percentile(.5)}/${percentile(.95)}`,
           `${times.length}/${failed.length}${failureSummary(failed)}`, fallback,
           pause ? Math.ceil(pause / 1000) + " dtk" : "—",
+          [samples.filter(s => s.metadata).length, samples.filter(s => s.url).length,
+            samples.filter(s => s.format).length, samples.filter(s => s.sent).length].join("/"),
         ].join(" · "));
       }
     }

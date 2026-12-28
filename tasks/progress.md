@@ -31,4 +31,8 @@
 - ID dan status akhir per eksekusi serta jurnal insiden `.errors` sudah diterapkan lokal. Uji Bot 2 memakai tiga grup sintetis dan transport simulasi. Belum di-deploy ke VPS.
 - Laporan hanya untuk DM Owner di luar mode self. Cek `.health` untuk status penulisan jurnal. [Hasil pengujian](../docs/history/2026-12.md#prioritas-53-dan-54).
 
+## Prioritas 55
+
+[Downloader generasi kedua](PLAN.md#5-downloader-generasi-kedua) sudah diterapkan lokal setelah commit `dfca439`. Cakupannya meliputi peringkat jalur setara, transfer publik MediaFire terverifikasi, progres `.antrean` serta tiket lanjut per pengirim dan chat. [Uji Bot 2 dengan tiga grup](../docs/history/2026-12.md#prioritas-55-downloader-generasi-kedua) memakai provider dan WhatsApp simulasi. Belum di-deploy. Hasil sintetis tidak membuktikan ketersediaan tautan MediaFire lama.
+
 Prioritas berikutnya belum disetujui. Lihat [ketergantungan fitur](PLAN.md#9-ketergantungan) dan [keputusan terbuka](PLAN.md#10-yang-belum-diputuskan). Untuk pekerjaan yang menggunakan Google Drive, [verifikasi backup jarak jauh](PLAN.md#1-prasyarat-sebelum-menyentuh-google-drive) masih perlu dikonfirmasi.

@@ -1,3 +1,4 @@
+import { GroupGrants, groupAccess } from "../../src/services/group-access.js";
 import { CommandTrace } from "../../src/services/health/command-trace.js";
 import { CommandPerf } from "../../src/services/health/command-perf.js";
 import { createHash } from "node:crypto";
@@ -556,4 +557,250 @@ it("keeps the multipart slot through ACK, releases it on failure and lets small 
   await run(cmd, b.ctx, mf);
   expect(b.sent).toHaveLength(2);
   expect(dl.tempBudget.snapshot().files).toBe(0);
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { resolve, promise };
+}
+
+const partTicket = (f: ReturnType<typeof fixture>) => {
+  const text = f.reply.mock.calls.at(-1)?.[0] ?? "";
+  expect(text).toMatch(/\.mediafire lanjut [a-f0-9]{12}/);
+  return text.match(/lanjut ([a-f0-9]{12})/)![1]!;
+};
+
+it("Bot 2 resumes only the confirmed prefix, with a fresh CDN, live ETA and per-chat single-use tickets", async () => {
+  const data = Buffer.alloc(partSize * 2 + 12, 1);
+  data.write("PK");
+  const cmd = createMediaFireCommand(dl);
+  const f = fixture(), other = fixture();
+  const jobs = new CommandJobs();
+  const progress: string[] = [];
+  const hash = createHash("sha256").update(data).digest("hex");
+  splitSource(data);
+  incoming(sliceResponse(data, 0), sliceResponse(data, 1), new Response(null, { status: 403 }));
+  f.sendMedia.mockImplementation(async media => {
+    progress.push(jobs.list("A")[0]?.progress ?? "");
+    f.sent.push(readFileSync(media.filePath));
+    return "ok";
+  });
+  await jobs.run("A", ".mediafire", () => run(cmd, f.ctx, mf));
+  expect(progress).toEqual(["konfirmasi • 0/3 terkonfirmasi", "konfirmasi • 1/3 terkonfirmasi"]);
+  expect(jobs.list("A")).toEqual([]);
+  const code = partTicket(f);
+  expect(f.reply.mock.calls.at(-1)?.[0]).toContain("403");
+  expect(db.getUserDownloadStats("alice")).toEqual([]);
+  for (const overrides of [{ chatId: "b@g.us" }, { senderId: "bob" }]) {
+    await run(cmd, { ...other.ctx, ...overrides }, "lanjut", code);
+    expect(other.reply.mock.calls.at(-1)?.[0]).toContain("tidak tersedia");
+  }
+  expect(fetcher).toHaveBeenCalledTimes(6);
+  incoming(info({ filename: "demo.zip", size: data.length, hash }),
+    new Response(button.replace("/test/", "/fresh/" + key + "/")), sliceResponse(data, 2));
+  await Promise.all([run(cmd, f.ctx, "lanjut", code), run(cmd, f.ctx, "lanjut", code)]);
+  expect(fetcher).toHaveBeenCalledTimes(9);
+  expect(String(fetcher.mock.calls.at(-1)![0])).toContain("/fresh/");
+  expect(new Headers(fetcher.mock.calls.at(-1)![1]?.headers).get("range")).toBe(`bytes=${2 * partSize}-${data.length - 1}`);
+  expect(f.sent).toHaveLength(3);
+  expect(createHash("sha256").update(Buffer.concat(f.sent)).digest("hex")).toBe(hash);
+  expect(db.getUserDownloadStats("alice")).toHaveLength(1);
+  expect(dl.tempBudget.snapshot().reserved).toBe(0);
+  await run(cmd, f.ctx, "lanjut", code);
+  expect(fetcher).toHaveBeenCalledTimes(9);
+});
+
+it.each(["changed", "ack", "expired", "revoked", "range", "hash", "lost"] as const)(
+  "guards MediaFire continuation on %s", async mode => {
+    const data = Buffer.alloc(partSize + 10);
+    data.write("PK");
+    const cmd = createMediaFireCommand(dl);
+    const f = fixture();
+    const grants = new GroupGrants();
+    const request = (...args: string[]) => groupAccess.run(grants.capture(f.ctx.chatId), () => run(cmd, f.ctx, ...args));
+    splitSource(data);
+    incoming(sliceResponse(data, 0));
+    if (mode === "ack") {
+      incoming(sliceResponse(data, 1));
+      f.sendMedia.mockResolvedValueOnce("ack").mockResolvedValueOnce(undefined);
+    } else if (mode === "lost") {
+      const stream = new ReadableStream({
+        start(c) { c.enqueue(new Uint8Array([1,2,3])); },
+        pull(c) { c.error(new Error("ECONNRESET")); },
+      });
+      incoming(new Response(stream, { status: 206, headers: { "content-range": `bytes ${partSize}-${data.length - 1}/${data.length}` } }));
+    } else incoming(new Response(null, { status: 410 }));
+    await request(mf);
+    if (mode === "ack") {
+      expect(f.reply.mock.calls.at(-1)?.[0]).toContain("Periksa chat");
+    } else {
+      const code = partTicket(f);
+      if (mode === "expired") vi.spyOn(Date, "now").mockReturnValue(Date.now() + 901000);
+      if (mode === "revoked") grants.revoke(f.ctx.chatId);
+      const hash = createHash("sha256").update(data).digest("hex");
+      incoming(info({ size: data.length, filename: "demo.zip", hash: mode === "changed" ? "0".repeat(64) : hash }),
+        new Response(button.replace("/test/", "/" + key + "/")));
+      if (mode === "hash") data[partSize] = 1;
+      incoming(mode === "range" ? new Response("full") : sliceResponse(data, 1));
+      await request("lanjut", code);
+      expect(fetcher).toHaveBeenCalledTimes(["revoked", "expired"].includes(mode) ? 5 : mode === "changed" ? 6 : 8);
+      if (mode === "lost") {
+        expect(f.sent).toHaveLength(2);
+        expect(db.getUserDownloadStats("alice")).toHaveLength(1);
+        return;
+      }
+      expect(f.sendMedia).toHaveBeenCalledOnce();
+    }
+    expect(f.reply.mock.calls.at(-1)?.[0]).not.toContain(".mediafire lanjut");
+    expect(db.getUserDownloadStats("alice")).toEqual([]);
+  });
+
+it("Bot 2 shares one verified transfer across three groups, isolates cancellation, ACKs and statistics", async () => {
+  const jobs = new CommandJobs();
+  const cmd = createMediaFireCommand(dl);
+  const a = fixture(), b = fixture(), c = fixture();
+  const later = deferred<Response>();
+  fetcher.mockImplementationOnce(() => later.promise);
+  incoming(info(), backup(), new Response("test"));
+  const request = (f: ReturnType<typeof fixture>, who: string) => jobs.run(who, ".mediafire",
+    () => run(cmd, { ...f.ctx, senderId: who, chatId: who + "@g.us" }, mf));
+  const one = request(a, "aa");
+  const two = request(b, "bb");
+  const three = request(c, "cc");
+  const ticket = jobs.list("cc")[0]!;
+  expect(ticket.progress).toBe("menunggu sumber");
+  expect(jobs.cancel("aa", ticket.id)).toBe("missing");
+  expect(jobs.cancel("cc", ticket.id)).toBe("cancelled");
+  await expect(three).rejects.toBeInstanceOf(JobCancelledError);
+  const ack = deferred<string>();
+  b.sendMedia.mockImplementationOnce(() => ack.promise);
+  a.sendMedia.mockResolvedValueOnce(undefined);
+  later.resolve(challenge());
+  try {
+    await vi.waitFor(() => expect(b.sendMedia).toHaveBeenCalledOnce());
+    expect(a.sendMedia.mock.calls[0]?.[0].filePath).toBe(b.sendMedia.mock.calls[0]?.[0].filePath);
+    expect(dl.tempBudget.snapshot().total).toBe(4);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  } finally { ack.resolve("ok"); await Promise.all([one, two]); }
+  expect(db.getUserDownloadStats("aa")).toEqual([]);
+  expect(db.getUserDownloadStats("bb")).toHaveLength(1);
+  expect(c.sendMedia).not.toHaveBeenCalled();
+  expect(dl.tempBudget.snapshot().total).toBe(0);
+});
+
+it("never coalesces signed input or unverified sources", async () => {
+  const cmd = createMediaFireCommand(dl);
+  for (const url of [mf + "?signature=test", mf]) {
+    incoming(new Response(button), new Response("first"), new Response(button), new Response("second"));
+    const a = fixture(), b = fixture();
+    await Promise.all([run(cmd, a.ctx, url), run(cmd, { ...b.ctx, chatId: "b@g.us" }, url)]);
+    expect(a.sent[0]?.toString()).toBe("first");
+    expect(b.sent[0]?.toString()).toBe("second");
+  }
+  expect(fetcher).toHaveBeenCalledTimes(8);
+});
+
+
+it("Bot 2 resumes part 23 of 32 with one range per confirmed part and no repeated bytes", async () => {
+  const size = 1024;
+  vi.spyOn(dl, "maxWhatsappMb", "get").mockReturnValue(size / 1048576);
+  const data = Buffer.alloc(32 * size);
+  data.write("PK");
+  const meta = () => info({ size: data.length, filename: "demo.zip",
+    hash: createHash("sha256").update(data).digest("hex") });
+  const jobs = new CommandJobs();
+  const cmd = createMediaFireCommand(dl);
+  const f = fixture();
+  const headers: string[] = [];
+  const ranges = (from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      const start = i * size, end = start + size - 1;
+      fetcher.mockImplementationOnce(async (_, init) => {
+        headers.push(new Headers(init?.headers).get("range")!);
+        return new Response(new Uint8Array(data.subarray(start, end + 1)), {
+          status: 206, headers: { "content-range": `bytes ${start}-${end}/${data.length}` },
+        });
+      });
+    }
+  };
+  const progress: string[] = [];
+  f.sendMedia.mockImplementation(async media => {
+    progress.push(jobs.list("owner")[0]?.progress ?? "");
+    expect(jobs.list("other")).toEqual([]);
+    f.sent.push(readFileSync(media.filePath));
+    return "sent";
+  });
+  incoming(challenge(), meta(), backup());
+  ranges(0, 22);
+  incoming(new Response(null, { status: 403 }));
+  await jobs.run("owner", ".mediafire", () => run(cmd, f.ctx, mf));
+  const id = partTicket(f);
+  expect(progress[2]).toContain("2/32 terkonfirmasi • estimasi");
+  expect(f.reply.mock.calls.at(-1)?.[0]).toContain("Lanjut bagian 23");
+  incoming(meta(), challenge(), backup());
+  ranges(22, 32);
+  await jobs.run("owner", ".mediafire", () => run(cmd, f.ctx, "lanjut", id));
+  expect(progress[22]).toContain("22/32 terkonfirmasi");
+  expect(headers).toEqual(Array.from({ length: 32 }, (_, i) => `bytes=${i * size}-${(i + 1) * size - 1}`));
+  expect(Buffer.concat(f.sent).equals(data)).toBe(true);
+  expect(f.sent).toHaveLength(32);
+  expect(dl.tempBudget.snapshot().peaks.total).toBe(size);
+  expect(jobs.list("owner")).toEqual([]);
+});
+
+
+it("honors MediaFire backup Retry-After and measures confirmed files without promoting paid routes", async () => {
+  const cmd = createMediaFireCommand(dl);
+  const jere = vi.spyOn(dl, "publicBackup");
+  incoming(challenge(), info(), new Response(null, { status: 429, headers: { "retry-after": "120" } }),
+    Response.json({ downloadLink: cdnUrl }), new Response("test"),
+    challenge(), info(), Response.json({ downloadLink: cdnUrl }), new Response("test"));
+  const a = fixture(), b = fixture();
+  await run(cmd, a.ctx, mf);
+  await run(cmd, { ...b.ctx, chatId: "b@g.us" }, mf);
+  expect(a.sent.length + b.sent.length).toBe(2);
+  expect(fetcher.mock.calls.filter(([url]) => String(url).includes("prexzyapis"))).toHaveLength(1);
+  expect(jere).not.toHaveBeenCalled();
+  expect(dl.providerReport()).toMatch(/Prexzy .*http_429.*\d+ dtk/);
+  expect(dl.providerReport()).toMatch(/DavidCyrilTech .*2\/2\/2\/2/);
+  expect(dl.providerReport()).not.toContain(key);
+});
+
+it("keeps a follower alive when the queued leader cancels in another group", async () => {
+  const busy = deferred<void>();
+  const active = dl.queuePublic(() => busy.promise, () => {});
+  const jobs = new CommandJobs();
+  const cmd = createMediaFireCommand(dl);
+  const a = fixture(), b = fixture();
+  const leader = jobs.run("A", ".mediafire", () => run(cmd, a.ctx, mf));
+  const follower = jobs.run("B", ".mediafire", () => run(cmd, { ...b.ctx, chatId: "b@g.us" }, mf));
+  incoming(new Response(button), new Response("test"));
+  try {
+    const id = jobs.list("A")[0]!.id;
+    expect(jobs.cancel("A", id)).toBe("cancelled");
+    await expect(leader).rejects.toBeInstanceOf(JobCancelledError);
+  } finally {
+    busy.resolve();
+    await Promise.all([active, follower]);
+  }
+  expect(a.sent).toEqual([]);
+  expect(b.sent[0]?.toString()).toBe("test");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("promotes free MediaFire results only after validated bytes and ACK, keeping JereXD last", async () => {
+  const cmd = createMediaFireCommand(dl);
+  const jere = vi.spyOn(dl, "publicBackup");
+  for (let i = 0; i < 6; ++i) {
+    incoming(challenge(), info());
+    if (i < 5) incoming(Response.json({ status: true }));
+    incoming(Response.json({ downloadLink: cdnUrl }), new Response("test"));
+    const f = fixture();
+    await run(cmd, { ...f.ctx, chatId: (i % 3) + "@g.us" }, mf);
+    expect(f.sent).toHaveLength(1);
+  }
+  expect(fetcher.mock.calls.filter(([url]) => String(url).includes("prexzyapis"))).toHaveLength(5);
+  expect(jere).not.toHaveBeenCalled();
+  expect(dl.providerReport()).toMatch(/DavidCyrilTech .*6\/6\/6\/6/);
 });

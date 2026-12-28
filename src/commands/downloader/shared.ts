@@ -1,5 +1,6 @@
 import { DeliveryError } from "../../core/delivery.js";
-import { JobCancelledError, replyGuard } from "../../services/command-jobs.js";
+import { providerDelivered } from "../../services/downloader/provider-metrics.js";
+import { CommandJobs, JobCancelledError, replyGuard } from "../../services/command-jobs.js";
 import { draftKey } from "../../core/draft-key.js";
 import { markCommandFailure } from "../../services/health/command-perf.js";
 import fs from "node:fs";
@@ -98,6 +99,7 @@ export async function deliverFiles(
   try {
     for (const file of files) {
       try {
+        CommandJobs.progress("kirim", confirmed, requested + skipped);
         if (!await sendSingleDownloadedFile(ctx, file)) {
           failure = "Belum dikonfirmasi WhatsApp";
           break;
@@ -118,6 +120,7 @@ export async function deliverFiles(
       }
     }
   } finally {
+    providerDelivered(files[0], confirmed === requested + skipped && !partial, confirmed);
     downloader.recordDelivery(ctx.senderId, platform, confirmed, requested + skipped, partial);
   }
   if (confirmed === requested && !partial && !failure) return true;

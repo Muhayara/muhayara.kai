@@ -1,7 +1,7 @@
 import { workspace } from "../temp-budget.js";
 import { JobCancelledError } from "../../command-jobs.js";
 import { computeQueue } from "../../media/resources.js";
-import { measuredYtDlp, beginProvider, supplementOnly } from "../provider-metrics.js";
+import { ranked, measuredYtDlp, beginProvider, supplementOnly } from "../provider-metrics.js";
 import { ProviderHealth } from "../provider-health.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -820,7 +820,7 @@ export async function downloadInstagramMedia(params: {
   const AUDIO_ENRICH_TIMEOUT_MS = 5_000;
 
   if (params.jerexdPool?.hasKeys) {
-    for (const endpoint of ["instagram", "savefromins"] as const) {
+    for (const endpoint of ranked(["instagram", "savefromins"] as const, name => "/api/downloader/" + name)) {
       try {
         // Jika foto sudah berhasil diunduh, gunakan timeout ketat 5 detik khusus cek musik latar
         const timeoutMs = files.length > 0 ? AUDIO_ENRICH_TIMEOUT_MS : 12_000;

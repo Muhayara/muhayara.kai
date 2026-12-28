@@ -12,13 +12,18 @@ export class JobCancelledError extends Error {
 }
 
 type Job = {
-  scope: object;
+  scope: Work;
+  placeholder?: boolean;
   owner: string;
   command: string;
   cancel?: () => boolean;
 };
 
-const scope = new AsyncLocalStorage<{ registry: CommandJobs; owner: string; command: string }>();
+type Work = {
+  registry: CommandJobs; owner: string; command: string;
+  progress?: string; placeholder?: string; closed?: boolean;
+};
+const scope = new AsyncLocalStorage<Work>();
 
 // One registry per router. Only retain the chat/sender key and command label,
 // never message bodies, media paths or provider URLs in the public snapshot.
@@ -26,7 +31,33 @@ export class CommandJobs {
   private readonly jobs = new Map<string, Job>();
 
   run<T>(owner: string, command: string, task: () => Promise<T>): Promise<T> {
-    return scope.run({ registry: this, owner, command }, task);
+    const work: Work = { registry: this, owner, command };
+    return scope.run(work, async () => {
+      try { return await task(); }
+      finally {
+        work.closed = true;
+        if (work.placeholder) this.jobs.delete(work.placeholder);
+      }
+    });
+  }
+
+  // A transfer outlives individual queue tickets, including during the ACK wait.
+  static progress(stage: "metadata" | "unduh" | "validasi format" | "kirim" | "konfirmasi" | "menunggu sumber",
+    confirmed = 0, total = 0, etaMs?: number) {
+    const work = scope.getStore();
+    if (!work || work.closed) return;
+    const { registry, owner, command } = work;
+    work.progress = stage + (total > 1 ? " • " + confirmed + "/" + total + " terkonfirmasi" : "") +
+      (etaMs && etaMs > 0 ? " • estimasi ~" + Math.ceil(etaMs / 1000) + " dtk" : "");
+    // Metadata has an independently cancellable ticket. It must disappear
+    // synchronously when .yt 0 detaches while another chat still waits.
+    if (stage === "metadata") return;
+    if (!work.placeholder) {
+      let id: string;
+      do { id = String(randomInt(100000, 1000000)); } while (registry.jobs.has(id));
+      work.placeholder = id;
+      registry.jobs.set(id, { scope: work, owner, command, placeholder: true });
+    }
   }
 
   static register(cancel: () => boolean) {
@@ -56,9 +87,13 @@ export class CommandJobs {
   list(owner: string) {
     // A network job awaiting the compute slot exposes the cancellable ticket only.
     const waiting = new Set(Array.from(this.jobs.values()).filter(j => j.cancel).map(j => j.scope));
+    const active = new Set(Array.from(this.jobs.values()).filter(j => !j.placeholder).map(j => j.scope));
     const mine = [];
     for (const [id, job] of this.jobs) {
-      if (job.owner === owner && (job.cancel || !waiting.has(job.scope))) mine.push({ id, command: job.command, waiting: !!job.cancel });
+      if (job.placeholder && active.has(job.scope)) continue;
+      if (job.owner === owner && (job.cancel || !waiting.has(job.scope))) {
+        mine.push({ id, command: job.command, waiting: !!job.cancel, progress: job.scope.progress });
+      }
     }
     return mine;
   }

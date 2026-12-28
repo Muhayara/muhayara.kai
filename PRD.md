@@ -41,7 +41,7 @@ Ada **79 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 | Perintah | Hasil atau batasan |
 |---|---|
 | `.help` (alias `.menu`), `.ping`, `.info` | Bantuan, waktu lokal dan ringkasan kondisi bot. Sisa kapasitas disk server tidak ditampilkan di `.info`. |
-| `.antrean`, `.batal <id>` | Melihat tiket sendiri di chat asal dan membatalkan yang masih menunggu. Pekerjaan aktif tidak dijanjikan dapat dihentikan. |
+| `.antrean`, `.batal <id>` | Melihat tiket sendiri di chat asal dan membatalkan yang masih menunggu. Unduhan menampilkan tahap dan jumlah bagian yang sudah dikonfirmasi. Estimasi MediaFire muncul setelah dua bagian selesai dalam percobaan ini. Pekerjaan aktif tidak dijanjikan dapat dihentikan. |
 | `.remind` | Pengingat sekali jalan, mendukung jeda atau waktu WIB, `list` dan `del <id>`. Rentang 10 detik hingga 365 hari, maksimal 10 aktif per pengguna. |
 | `.calc`, `.tr` | Hitung ekspresi atau terjemahkan teks langsung maupun pesan kutipan. |
 | `.qr`, `.scanqr` | Buat atau baca QR secara lokal. Hasil pemindaian berupa teks tanpa membuka tautan. |
@@ -57,7 +57,8 @@ Ada **79 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 | `.tt`, `.ig`, `.yt`, `.x`, `.reddit`, `.fb`, `.threads`, `.pin`, `.capcut`, `.spotify`, `.soundcloud` | Jalur khusus platform. Jenis media, kualitas, audio, ukuran dan ketersediaan bergantung pada sumber serta provider. |
 | `.yta`, `.play` | Permintaan audio YouTube melalui tautan atau pencarian. |
 | `.ulang <kode> [nomor]`, `.mystats` | Ulangi bagian album TikTok atau Instagram yang gagal melalui tiket yang sesuai. Lihat statistik unduhan pribadi. |
-| `.mediafire` | Satu file publik. Jika perlu, kirim berurutan dalam maksimal 32 bagian, masing-masing paling besar 128 MiB atau batas media yang lebih kecil. Memerlukan dukungan sumber. |
+| `.mediafire` | Satu file publik. Jika perlu, kirim berurutan dalam maksimal 32 bagian, masing-masing paling besar 128 MiB atau batas media yang lebih kecil. Memerlukan dukungan sumber. Permintaan bersamaan untuk file tunggal publik identik dapat berbagi transfer setelah verifikasi. |
+| `.mediafire lanjut <kode>` | Jika ditawarkan, pengirim dapat melanjutkan di chat asal selama 15 menit dalam proses bot yang sama. Bot hanya meneruskan setelah verifikasi ulang. Jika status kirim meragukan, periksa chat sebelum mencoba lagi. |
 | `.terabox` | Satu file publik. Opsi `api` mengizinkan jalur cadangan JereXD. |
 | `.ttsticker`, `.telesticker` | Pilih stiker dari komentar video TikTok publik atau paket Telegram. Maksimal lima pilihan sekaligus dalam lima menit. Jalur Telegram langsung membutuhkan token bot Telegram, opsi `api` memakai JereXD. |
 
@@ -116,7 +117,7 @@ Batas acuan stiker animasi bisu 180 detik dan stiker bersuara 30 detik, dengan t
 ## 4. Privasi dan biaya
 
 - **Layanan pihak ketiga.** Teks, konteks terkait atau gambar dapat diproses Gemini untuk fitur AI dan terjemahan. Groq memproses audio pada transkripsi dan jalur audio YouTube. CloudConvert menerima media `.compress`. iLoveAPI menerima dokumen atau foto saat opsi PDF `api` dipilih. Provider unduhan dapat menerima tautan atau identitas sumber. Hindari input pribadi tanpa izin.
-- **Batas penggunaan.** Kunci yang tidak tersedia, batas harian lokal, kuota penyedia atau waktu tunggu habis dapat membuat suatu fitur gagal. `.health quota` mencatat penggunaan yang diukur bot. Saldo resmi mengikuti dashboard penyedia. `.health provider` hanya mencakup jalur dengan pengukuran.
+- **Batas penggunaan.** Kunci yang tidak tersedia, batas harian lokal, kuota penyedia atau waktu tunggu habis dapat membuat suatu fitur gagal. `.health quota` mencatat penggunaan yang diukur bot. Saldo resmi mengikuti dashboard penyedia. `.health provider` hanya mencakup jalur dengan pengukuran. Peringkat di antara jalur setara mengikuti hasil nyata setelah minimal lima sampel per jalur. Pilihan kualitas, urutan biaya dan batas akses tetap berlaku.
 - **Insiden.** Jurnal lokal menyimpan penghitung dan jejak teknis tersaring hingga 30 hari, lebih singkat saat ruang jurnal menipis. Tanpa isi chat, identitas, URL, nama file atau respons mentah. Ekspor hanya berisi statistik kelompok.
 - **Penyimpanan.** Whitelist, pengaturan, audit dan pengingat dapat bertahan setelah restart serta masuk arsip. Draf dan tiket antrean dapat hilang. Jangan memasukkan kredensial atau isi percakapan asli ke laporan pengujian. Lihat [siklus hidup data](ARCHITECTURE.md#4-data-dan-siklus-hidup).
 
@@ -131,6 +132,8 @@ Gunakan Bot 2, identitas uji, data sementara dan media sintetis. Tabel ini mengh
 | AN-01 | Dua grup mengantrekan pekerjaan berat dan satu chat mengirim teks | Teks tetap diproses, giliran tersedia bagi kedua grup, antrean penuh memberi pesan. Pembatalan lintas pengguna atau chat ditolak. | [Antrean](tests/commands/media-queue.test.ts), [sumber daya](tests/services/resources.test.ts) |
 | DL-01 | Dua permintaan YouTube identik, satu dibatalkan | Pencarian bersama tidak membatalkan pelanggan lain. Tidak ada pilihan kualitas yang tertukar. | [Metadata](tests/services/youtube-metadata-queue.test.ts) |
 | DL-02 | Provider lambat, album gagal sebagian atau pengiriman tidak terkonfirmasi | Gunakan cadangan bila diizinkan. Jangan menggandakan statistik atau melaporkan hasil lengkap secara keliru. | [Provider](tests/services/provider-health.test.ts), [album](tests/services/album-retries.test.ts), [kiriman](tests/services/health-delivery.test.ts) |
+| DL-03 | Tiga grup meminta dokumen publik identik, lalu satu membatalkan | Satu transfer terverifikasi dapat dipakai bersama. Izin, konfirmasi dan statistik terpisah. Tautan bertanda tangan tidak digabung. | [Tautan publik](tests/commands/public-links.test.ts) |
+| DL-04 | MediaFire terputus sesudah bagian 22 dari 32 | Saat dilanjutkan, ambil bagian 23. Tolak kode lintas chat, file berubah, respons Range salah atau hash berbeda. Jangan ulangi kiriman dengan konfirmasi tak pasti. | [Lanjutan MediaFire](tests/commands/public-links.test.ts) |
 | MD-01 | Berkas rusak, terlalu besar, atau draf PDF di dua grup | Tolak input tidak valid dengan aman, pisahkan draf dan bersihkan file setelah pekerjaan selesai. | [Media](tests/commands/local-media.test.ts), [PDF](tests/commands/pdf.test.ts), [tautan](tests/commands/public-links.test.ts) |
 | OP-01 | Arsip rusak atau tujuan Drive gagal | Verifikasi menolak arsip rusak. Backup lokal valid dipertahankan jika upload gagal dan status ditandai parsial. | [Verifikasi](tests/deploy/verify-backup.test.ts), [operasi](tests/deploy/operations.test.ts) |
 | OP-02 | 100 command gagal di tiga grup, masing-masing mencoba empat provider | Satu kelompok dengan 100 insiden dan nol DM otomatis. Hanya DM Owner dapat membuka laporan. Kegagalan jurnal terlihat di `.health`. | [Jurnal](tests/services/incidents.test.ts) |
@@ -141,6 +144,6 @@ Untuk perubahan berat, simulasikan beberapa grup pada batas **768 MiB dan dua CP
 
 Pembukaan akses publik tanpa kontrol, broadcast massal, eksekusi shell dari chat dan pengelakan verifikasi layanan tidak termasuk tujuan produk. Bot tidak menjamin ketersediaan semua URL, ketepatan semua jawaban AI atau pemulihan setiap pekerjaan setelah restart.
 
-Dashboard, `.drive`, `.vault`, Muhayara Radar, Downloader generasi berikutnya, Sticker Universe, `.receipt`, `.redact`, `.wrapped` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
+Dashboard, `.drive`, `.vault`, Muhayara Radar, Sticker Universe, `.receipt`, `.redact`, `.wrapped` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
 
 Penyusunan tujuan, pengguna, ukuran keberhasilan dan batas lingkup mengacu pada [panduan PRD Atlassian](https://www.atlassian.com/agile/product-management/requirements). Rincian fitur mengikuti repositori ini.

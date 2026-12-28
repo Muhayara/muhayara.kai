@@ -2,7 +2,7 @@
 
 **Acuan perencanaan untuk semua agen AI.** Dokumen ini menggabungkan dua rancangan pada 27 Desember 2026. Lihat [progres](progress.md) untuk pekerjaan berjalan, [PRD](../PRD.md) untuk fitur aktif dan [backlog](backlog.md) untuk ide yang ditunda.
 
-Prioritas 53 (ID eksekusi dan status hasil) serta 54 (kotak masuk insiden) sudah diterapkan lokal untuk uji Bot 2. Fitur baru lainnya menunggu persetujuan pengguna. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum menentukan prioritas.
+Prioritas 53 (ID eksekusi dan status hasil), 54 (kotak masuk insiden) dan 55 (Downloader generasi kedua) sudah diterapkan lokal untuk uji Bot 2. Fitur baru lainnya menunggu persetujuan pengguna. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum menentukan prioritas.
 
 ## 0. Keputusan dan batasan
 
@@ -258,12 +258,12 @@ Gabungan Sticker Universe dan arsip stiker Vault: satu fitur stiker, Telegram ha
 
 ## 5. Downloader generasi kedua
 
-Sudah ada antrean bergiliran, kesehatan provider (`.health provider`), berbagi metadata YouTube, `.ulang` untuk album, dan pembagian MediaFire.
+**Prioritas 55, diterapkan lokal.** Lihat [hasil uji tiga grup](../docs/history/2026-12.md#prioritas-55-downloader-generasi-kedua). Peringkat memakai minimal lima hasil per jalur setara. Penggabungan mencakup metadata YouTube publik dan transfer MediaFire tunggal terverifikasi. `.antrean` menampilkan tahap serta progres yang tersedia. `.health provider` merangkum tahapan hasil.
 
 - **Peringkat dari hasil akhir:** bedakan sukses metadata, URL terbaca, format sesuai, dan terkirim. Provider cepat yang sering memberi URL kosong turun peringkat, dengan jendela sampel minimum. Pilihan kualitas dan kebijakan biaya tetap dihormati. Jangan kirim tautan ke semua provider sekaligus.
 - **Satu pekerjaan untuk permintaan identik:** mulai dari metadata publik. Berbagi transfer hanya bila sumber, kualitas, format, dan izin cocok. Pengiriman, pembatalan, dan statistik tetap per peminta. Sumber pribadi dan URL bertanda tangan tidak dibagi.
 - **Kemajuan:** `.antrean` menampilkan tahap, bagian terkonfirmasi, dan estimasi bila datanya cukup. Alasan gagal dibuat spesifik, tanpa spam.
-- **Lanjut setelah putus:** sekarang transfer diulang dari awal. Target: tiket terikat pengirim dan chat, periksa ulang ukuran, hash, dan dukungan Range, lanjut dari bagian ke-23 bila 22 dari 32 sudah terkonfirmasi. Bila meragukan, minta pengguna mengecek. SHA-256 utuh tidak bisa disimpulkan dari hash bagian. Jangan menjanjikan hemat bandwidth sebelum terbukti.
+- **Lanjut setelah putus.** Gunakan `.mediafire lanjut <kode>` bila ditawarkan. Tiket sekali pakai terikat pada pengirim dan chat selama 15 menit, hilang saat restart atau akses dicabut. Bot memeriksa ulang ukuran, identitas, hash dan Range. Setelah 22 bagian terkonfirmasi, transfer berlanjut dari bagian 23 dengan keadaan SHA-256 sebelumnya. Saat konfirmasi meragukan, bot meminta pengguna mengecek.
 - **Tolok ukur:** tingkat berhasil, P95, kuota per file sukses, kiriman ganda, byte terbuang. Uji dua grup, sumber lambat, file berganti, HTTP 429, CDN kedaluwarsa, koneksi putus.
 
 ## 6. Muhayara Radar
@@ -334,7 +334,7 @@ Ini bukan jadwal. Gunakan untuk melihat apa yang ikut dikerjakan saat memilih sa
 
 ## 10. Yang belum diputuskan
 
-1. Fitur berikutnya setelah prioritas 53 dan 54.
+1. Fitur berikutnya setelah prioritas 55.
 2. Berapa `MAX_MEDIA_MB` di VPS, dan untuk file di atasnya: dibagi per bagian atau diberi tautan.
 3. `.vault` masih diperlukan, atau cukup cermin backup dan stiker. Channel privatnya sudah ada atau belum.
 4. Sumber Radar dan siapa yang boleh menyetujui publikasi.

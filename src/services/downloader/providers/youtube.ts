@@ -1,4 +1,4 @@
-import { measuredYtDlp, providerSkipped } from "../provider-metrics.js";
+import { noProviderResult, ranked, measuredYtDlp, providerSkipped } from "../provider-metrics.js";
 import type { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -130,7 +130,7 @@ export async function analyzeYoutubeVideo(params: {
   let lastErr = "";
 
   for (const phaseCookies of cookieArgs.length ? [[], cookieArgs] : [[]]) {
-    for (const useFallback of phaseCookies.length ? [false] : [false, true]) {
+    for (const useFallback of phaseCookies.length ? [false] : ranked([false, true], fallback => clientRoute(phaseCookies, fallback))) {
       const route = clientRoute(phaseCookies, useFallback);
       if (params.health?.remaining("yt-rate")) { providerSkipped(); lastErr = "429"; break; }
       if (params.health?.remaining(route)) { providerSkipped(); lastErr ||= "cooldown"; continue; }
@@ -151,10 +151,11 @@ export async function analyzeYoutubeVideo(params: {
         rawJson = res.stdout;
         break;
       }
+      if (!res.code) noProviderResult();
       lastErr = res.timedOut ? "timeout" : res.stderr || "extract failed";
       pauseFailedRoute(params.health, route, lastErr, res.timedOut);
       blocked ||= botCheck(lastErr);
-      if (!useFallback && (res.timedOut || retryPublicClient(lastErr))) {
+      if (!phaseCookies.length && (res.timedOut || retryPublicClient(lastErr))) {
         continue;
       }
       break;
@@ -296,7 +297,7 @@ export async function downloadYoutubeMedia(params: {
   }
 
   async function tryYtDlp(phaseCookies: readonly string[]): Promise<{ files: DownloadedMediaFile[]; errors: string[] } | null> {
-    for (const useFallback of phaseCookies.length ? [false] : [false, true]) {
+    for (const useFallback of phaseCookies.length ? [false] : ranked([false, true], fallback => clientRoute(phaseCookies, fallback))) {
       const route = clientRoute(phaseCookies, useFallback);
       if (health?.remaining("yt-rate")) { providerSkipped(); lastErr = "429"; break; }
       if (health?.remaining(route)) { providerSkipped(); lastErr ||= "cooldown"; continue; }
@@ -374,8 +375,7 @@ export async function downloadYoutubeMedia(params: {
           }
 
           if (!isAudio && params.quality === "1080" && !(await validVideo(primary))) {
-            if (!useFallback) continue;
-            break;
+            continue;
           }
           const cleanDisplayName = path
             .basename(primary)
@@ -399,7 +399,7 @@ export async function downloadYoutubeMedia(params: {
         params.logger?.debug({
           route, timedOut: res.timedOut, botCheck: botCheck(lastErr), rateLimited: !!health?.remaining("yt-rate"),
         }, "Jalur YouTube gagal");
-        if (!useFallback && (res.timedOut || retryPublicClient(lastErr))) {
+        if (!phaseCookies.length && (res.timedOut || retryPublicClient(lastErr))) {
           continue;
         }
         break;

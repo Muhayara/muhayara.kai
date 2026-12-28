@@ -1,3 +1,6 @@
+import { ranked, mediaFireAttempt, mediaFireHealth } from "./provider-metrics.js";
+import type { Checkpoint } from "./mediafire-tickets.js";
+import { CommandJobs } from "../command-jobs.js";
 import { currentTrace, measure } from "../health/command-perf.js";
 import { failureCode } from "../health/command-trace.js";
 import { createHash } from "node:crypto";
@@ -89,6 +92,8 @@ async function verifiedInfo(key: string, partBytes: number) {
 }
 
 async function resolvePublicLink(provider: string, endpoint: string, page: string, schema: z.ZodType) {
+  const health = mediaFireHealth();
+  if (health?.remaining(provider)) return null;
   const started = performance.now();
   let code = "unknown";
   requireAccess();
@@ -98,6 +103,7 @@ async function resolvePublicLink(provider: string, endpoint: string, page: strin
     const { response } = await safeFetchFollowingRedirects(api.href, {
       allowedRedirectDomains: [api.hostname], maxRedirects: 0, timeoutMs: 5000,
     });
+    health?.checkResponse(provider, response);
     if (!response.ok) {
       code = "http_" + response.status;
       await response.body?.cancel();
@@ -109,24 +115,30 @@ async function resolvePublicLink(provider: string, endpoint: string, page: strin
   } catch (error) {
     requireAccess();
     code = failureCode(error);
+    if (code === "timeout") health?.pause(provider);
     return null;
   } finally {
-    currentTrace()?.attempt(provider, performance.now() - started, code, true);
+    mediaFireAttempt(provider, performance.now() - started, code);
   }
 }
 
 async function resolveMediaFireCdn(key: string, backup?: MediaFireBackup) {
   const page = "https://www.mediafire.com/file/" + key + "/";
-  const first = prexzyFile.safeParse(await resolvePublicLink("Prexzy", "https://prexzyapis.com/download/mediafire", page, prexzyFile));
-  if (first.success) {
-    if (first.data.file_key !== key) throw new LocalMediaError("ID cadangan tidak cocok dengan file MediaFire.");
-    return mediaFireCdn(first.data.download_url);
+  for (const route of ranked(["mf-prexzy", "mf-david", "mf-btch"], id => id)) {
+    if (route === "mf-prexzy") {
+      const first = prexzyFile.safeParse(await resolvePublicLink(route, "https://prexzyapis.com/download/mediafire", page, prexzyFile));
+      if (first.success) {
+        if (first.data.file_key !== key) throw new LocalMediaError("ID cadangan tidak cocok dengan file MediaFire.");
+        return mediaFireCdn(first.data.download_url);
+      }
+    } else if (route === "mf-david") {
+      const david = davidFile.safeParse(await resolvePublicLink(route, "https://apis.davidcyriltech.my.id/mediafire", page, davidFile));
+      if (david.success) return mediaFireCdn(david.data.downloadLink);
+    } else {
+      const next = btchFile.safeParse(await resolvePublicLink(route, "https://backend1.tioo.eu.org/api/downloader/mediafire", page, btchFile));
+      if (next.success) return mediaFireCdn(next.data.url);
+    }
   }
-  const david = davidFile.safeParse(await resolvePublicLink("DavidCyrilTech", "https://apis.davidcyriltech.my.id/mediafire", page, davidFile));
-  if (david.success) return mediaFireCdn(david.data.downloadLink);
-  // BTCH can return HTTP 200 and { status: true } without a download URL.
-  const next = btchFile.safeParse(await resolvePublicLink("BTCH", "https://backend1.tioo.eu.org/api/downloader/mediafire", page, btchFile));
-  if (next.success) return mediaFireCdn(next.data.url);
   if (!backup) return;
   requireAccess();
   const started = performance.now();
@@ -135,13 +147,13 @@ async function resolveMediaFireCdn(key: string, backup?: MediaFireBackup) {
     code = failureCode(error);
     return null;
   }));
-  currentTrace()?.attempt("JereXD", performance.now() - started, last.success ? "ok" : code, true);
+  if (code !== "config") mediaFireAttempt("mf-jere", performance.now() - started, last.success ? "ok" : code);
   requireAccess();
   if (last.success) return mediaFireCdn(last.data.data.link);
 }
 
-async function mediaFireBackup(key: string, partBytes: number, backup?: MediaFireBackup): Promise<MediaFireSource> {
-  const info = await measure("metadata", () => verifiedInfo(key, partBytes));
+async function mediaFireBackup(key: string, partBytes: number, backup?: MediaFireBackup, checked?: Awaited<ReturnType<typeof verifiedInfo>>): Promise<MediaFireSource> {
+  const info = checked ?? await measure("metadata", () => verifiedInfo(key, partBytes));
   safeFileName(info);
   const url = await resolveMediaFireCdn(key, backup);
   if (!url)
@@ -151,7 +163,7 @@ async function mediaFireBackup(key: string, partBytes: number, backup?: MediaFir
   return { url, domains: mf, ...info };
 }
 
-async function mediaFire(raw: string, partBytes: number, backup?: MediaFireBackup): Promise<MediaFireSource> {
+async function mediaFire(raw: string, partBytes: number, backup?: MediaFireBackup, checked?: Awaited<ReturnType<typeof verifiedInfo>>): Promise<MediaFireSource> {
   const link = publicUrl(raw, mf);
   const repair = link.pathname === "/download_repair.php";
   const key = repair ? link.searchParams.get("qkey") : link.pathname.match(/^\/(?:file|view)\/([a-z0-9]{8,32})(?:\/|$)/i)?.[1];
@@ -168,7 +180,7 @@ async function mediaFire(raw: string, partBytes: number, backup?: MediaFireBacku
   if (response.status !== 429 && response.headers.get("cf-mitigated") === "challenge") {
     await response.body?.cancel().catch(() => {});
     currentTrace()?.attempt("MediaFire", performance.now() - started, "verification", false);
-    return mediaFireBackup(key, partBytes, backup);
+    return mediaFireBackup(key, partBytes, backup, checked);
   }
   if (!response.ok || !response.body) {
     currentTrace()?.attempt("MediaFire", performance.now() - started, "http_" + response.status, false);
@@ -269,9 +281,21 @@ async function checkHeader(filePath: string, ext: string) {
 
 // Keep the ordinary single-file path cheap. A large direct response is cancelled
 // by the byte guard before querying metadata and starting bounded range requests.
-export async function prepareMediaFire(raw: string, filePath: string, maxBytes: number, backup?: MediaFireBackup) {
+export async function prepareMediaFire(raw: string, filePath: string, maxBytes: number, backup?: MediaFireBackup,
+  sharing?: { requested(): boolean; verified: boolean }) {
   const partBytes = mediaFirePartBytes(maxBytes);
-  const source = await mediaFire(raw, partBytes, backup);
+  let source = await mediaFire(raw, partBytes, backup);
+  const url = new URL(source.url);
+  if (sharing && !url.search && !url.hash && url.pathname.split("/").includes(source.key)) {
+    if (!source.sha256 && sharing.requested()) {
+      // Never reuse bytes across requests unless the official public manifest is available.
+      const info = await verifiedInfo(source.key, partBytes).catch(() => undefined);
+      requireAccess();
+      if (info) source = { ...source, ...info };
+    }
+    sharing.verified = !!source.sha256;
+  }
+  CommandJobs.progress("unduh");
   if (!source.bytes || source.bytes <= partBytes) {
     try {
       return await sharedFile(source, filePath, partBytes);
@@ -291,6 +315,24 @@ export async function prepareMediaFire(raw: string, filePath: string, maxBytes: 
 
 export type MediaFireParts = Extract<Awaited<ReturnType<typeof prepareMediaFire>>, { kind: "parts" }>;
 
+export class UnsafeResumeError extends LocalMediaError {}
+
+export async function resumeMediaFire(checkpoint: Checkpoint, max: number, backup?: MediaFireBackup): Promise<MediaFireParts> {
+  const { key, partBytes, confirmed } = checkpoint;
+  const checked = await measure("metadata", () => verifiedInfo(key, partBytes));
+  if (checked.bytes !== checkpoint.bytes || checked.sha256 !== checkpoint.sha256 ||
+      checked.name !== checkpoint.name || partBytes !== mediaFirePartBytes(max)) {
+    throw new UnsafeResumeError("File atau batas bagian berubah. Jangan gabungkan bagian lama. Mulai lagi dari tautan asli.");
+  }
+  requireAccess();
+  const fresh = await mediaFire("https://www.mediafire.com/file/" + key + "/", partBytes, backup, checked);
+  if (!new URL(fresh.url).pathname.split("/").includes(key))
+    throw new UnsafeResumeError("ID unduhan baru tidak cocok. Transfer dihentikan.");
+  const total = Math.ceil(checked.bytes / partBytes);
+  if (confirmed < 1 || confirmed >= total) throw new UnsafeResumeError("Posisi lanjutan tidak valid.");
+  return { kind: "parts", info: { ...fresh, ...checked }, partBytes, total, digest: checkpoint.digest.copy() };
+}
+
 export async function mediaFirePart(plan: MediaFireParts, index: number, filePath: string) {
   const { info, partBytes, total, digest } = plan;
   const start = index * partBytes;
@@ -308,11 +350,11 @@ export async function mediaFirePart(plan: MediaFireParts, index: number, filePat
   const range = { start, end, total: info.bytes, digest };
   const document = await sharedFile(info, filePath, bytes, range).catch(err => {
     if (err instanceof InvalidRangeError)
-      throw new LocalMediaError("Server tidak memberikan rentang byte yang diminta. Unduhan dihentikan.");
+      throw new UnsafeResumeError("Server tidak memberikan rentang byte yang diminta. Unduhan dihentikan.");
     throw err;
   });
   if (index === total - 1 && digest.digest("hex") !== info.sha256)
-    throw new LocalMediaError("SHA-256 file tidak cocok. Hapus bagian yang sudah diterima.");
+    throw new UnsafeResumeError("SHA-256 file tidak cocok. Hapus bagian yang sudah diterima.");
   return {
     ...document, mimetype: "application/octet-stream",
     fileName: document.fileName + "." + String(index + 1).padStart(3, "0"),

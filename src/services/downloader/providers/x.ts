@@ -1,4 +1,4 @@
-import { measuredYtDlp } from "../provider-metrics.js";
+import { ranked, measuredYtDlp } from "../provider-metrics.js";
 import { ProviderHealth } from "../provider-health.js";
 import path from "node:path";
 import type { Logger } from "pino";
@@ -101,75 +101,78 @@ export async function downloadTwitterMedia(params: {
   const health = params.health ?? new ProviderHealth();
   const errors: string[] = [];
 
-  try {
-    const json = await health.json("fx", 3000, signal => fetch(`${FXTWITTER_API}/status/${tweetId}`, {
-      headers: FX_HEADERS, signal, redirect: "error",
-    }));
-    const parsed = FxApiResponseSchema.safeParse(json);
-    const tweet = parsed.success ? parsed.data.tweet : undefined;
-    if (tweet) {
-      const items = extractFxTwitterMedia(tweet);
-      const files: DownloadedMediaFile[] = [];
-      for (const [idx, item] of items.slice(0, 12).entries()) {
-        const dest = path.join(params.jobDir, `x_${tweetId}_${idx + 1}${item.ext}`);
-        try {
+  for (const route of ranked(["fx", "vx"], id => id)) {
+    if (route === "fx") {
+      try {
+        const json = await health.json("fx", 3000, signal => fetch(`${FXTWITTER_API}/status/${tweetId}`, {
+          headers: FX_HEADERS, signal, redirect: "error",
+        }));
+        const parsed = FxApiResponseSchema.safeParse(json);
+        const tweet = parsed.success ? parsed.data.tweet : undefined;
+        if (tweet) {
+          const items = extractFxTwitterMedia(tweet);
+          const files: DownloadedMediaFile[] = [];
+          for (const [idx, item] of items.slice(0, 12).entries()) {
+            const dest = path.join(params.jobDir, `x_${tweetId}_${idx + 1}${item.ext}`);
+            try {
+              const ok = await streamHttpDownload({
+                url: item.url,
+                destPath: dest,
+                maxBytes: params.maxBytes,
+                headers: FX_HEADERS,
+              });
+              if (ok) {
+                files.push({ filePath: dest, kind: item.kind, isGif: item.isGif });
+              }
+            } catch (err) {
+              if (err instanceof FileTooLargeError) {
+                errors.push(`Media #${idx + 1} melebihi batas ukuran (${err.message}).`);
+              } else {
+                params.logger?.warn({ err: String(err), tweetId }, "Gagal unduh media X");
+              }
+            }
+          }
+
+          if (files.length > 0) {
+            return { files, errors };
+          }
+        }
+      } catch (err) {
+        params.logger?.warn({ err: String(err), tweetId }, "FixTweet API gagal");
+      }
+    } else {
+      try {
+        const json = await health.json("vx", 3500, signal => fetch(`${VXTWITTER_API}/Twitter/status/${tweetId}`, {
+          headers: FX_HEADERS, signal, redirect: "error",
+        }));
+        const vxJson = VxApiResponseSchema.safeParse(json);
+        const extList = vxJson.success ? (vxJson.data.media_extended ?? []) : [];
+        const vxFiles: DownloadedMediaFile[] = [];
+        for (const [idx, rawItem] of extList.slice(0, 12).entries()) {
+          const item = VxMediaItemSchema.safeParse(rawItem);
+          if (!item.success) continue;
+          const m = item.data;
+          if (!/^https?:\/\//i.test(m.url)) continue;
+          const mType = (m.type ?? "").toLowerCase();
+          const isVid = mType === "video" || mType === "gif";
+          const dest = path.join(params.jobDir, `x_vx_${tweetId}_${idx + 1}${isVid ? ".mp4" : ".jpg"}`);
           const ok = await streamHttpDownload({
-            url: item.url,
+            url: m.url,
             destPath: dest,
             maxBytes: params.maxBytes,
             headers: FX_HEADERS,
-          });
+          }).catch(() => false);
           if (ok) {
-            files.push({ filePath: dest, kind: item.kind, isGif: item.isGif });
-          }
-        } catch (err) {
-          if (err instanceof FileTooLargeError) {
-            errors.push(`Media #${idx + 1} melebihi batas ukuran (${err.message}).`);
-          } else {
-            params.logger?.warn({ err: String(err), tweetId }, "Gagal unduh media X");
+            vxFiles.push({ filePath: dest, kind: isVid ? "video" : "image", isGif: mType === "gif" });
           }
         }
-      }
-
-      if (files.length > 0) {
-        return { files, errors };
-      }
-    }
-  } catch (err) {
-    params.logger?.warn({ err: String(err), tweetId }, "FixTweet API gagal, mencoba VxTwitter");
-  }
-
-  // Fallback 2: VxTwitter JSON API bila FixTweet sedang gangguan
-  try {
-    const json = await health.json("vx", 3500, signal => fetch(`${VXTWITTER_API}/Twitter/status/${tweetId}`, {
-      headers: FX_HEADERS, signal, redirect: "error",
-    }));
-    const vxJson = VxApiResponseSchema.safeParse(json);
-    const extList = vxJson.success ? (vxJson.data.media_extended ?? []) : [];
-    const vxFiles: DownloadedMediaFile[] = [];
-    for (const [idx, rawItem] of extList.slice(0, 12).entries()) {
-      const item = VxMediaItemSchema.safeParse(rawItem);
-      if (!item.success) continue;
-      const m = item.data;
-      if (!/^https?:\/\//i.test(m.url)) continue;
-      const mType = (m.type ?? "").toLowerCase();
-      const isVid = mType === "video" || mType === "gif";
-      const dest = path.join(params.jobDir, `x_vx_${tweetId}_${idx + 1}${isVid ? ".mp4" : ".jpg"}`);
-      const ok = await streamHttpDownload({
-        url: m.url,
-        destPath: dest,
-        maxBytes: params.maxBytes,
-        headers: FX_HEADERS,
-      }).catch(() => false);
-      if (ok) {
-        vxFiles.push({ filePath: dest, kind: isVid ? "video" : "image", isGif: mType === "gif" });
+        if (vxFiles.length > 0) {
+          return { files: vxFiles, errors };
+        }
+      } catch {
+        // Coba jalur berikutnya
       }
     }
-    if (vxFiles.length > 0) {
-      return { files: vxFiles, errors };
-    }
-  } catch {
-    // Lanjut ke fallback yt-dlp
   }
 
   // Fallback ke yt-dlp bila tersedia

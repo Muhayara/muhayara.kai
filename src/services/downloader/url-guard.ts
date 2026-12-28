@@ -1,4 +1,5 @@
 import { createHash, type Hash } from "node:crypto";
+import { discardedBytes, providerUrl } from "./provider-metrics.js";
 import { workspace, TempLimitError } from "./temp-budget.js";
 import { withGroupSignal } from "../group-access.js";
 import { measure } from "../health/command-perf.js";
@@ -280,6 +281,7 @@ type DownloadRequest = {
 };
 
 export function streamHttpDownload(params: DownloadRequest): Promise<boolean> {
+  providerUrl();
   return measure("transfer", async () => {
     // Limit inactivity, not total time spent receiving a large file.
     const idle = new AbortController();
@@ -374,6 +376,7 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
     if (range && written !== rangeSize) throw new InvalidRangeError();
     if (digest && digest.digest("hex") !== params.expectedSha256) throw new Error("Checksum file tidak cocok.");
   } catch (err) {
+    discardedBytes(written);
     await reader.cancel().catch(() => {});
     // A source error can reject pipeline before the pending file open completes.
     if (!output.closed) await new Promise<void>(resolve => output.once("close", resolve));
@@ -387,6 +390,7 @@ async function downloadToDisk(params: DownloadRequest, onProgress: () => void): 
   if (params.allowedRedirectDomains && contentLength && !response.headers.has("content-encoding") && Number(contentLength) !== written) {
     fs.rmSync(params.destPath, { force: true });
     job?.files.delete(params.destPath);
+    discardedBytes(written);
     throw new Error("Unduhan tidak lengkap.");
   }
   if (written === 0) {

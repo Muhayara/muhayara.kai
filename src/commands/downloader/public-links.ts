@@ -8,9 +8,12 @@ import { DeliveryError } from "../../core/delivery.js";
 import { draftKey } from "../../core/draft-key.js";
 import type { BotContext, Command, OutboundMediaPayload } from "../../core/types.js";
 import { tempPath } from "../../services/active-temp.js";
-import { JobCancelledError } from "../../services/command-jobs.js";
+import { providerDelivered, providerFormat } from "../../services/downloader/provider-metrics.js";
+import { MediaFireTickets } from "../../services/downloader/mediafire-tickets.js";
+import { PublicFlights } from "../../services/downloader/public-flights.js";
+import { CommandJobs, JobCancelledError } from "../../services/command-jobs.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
-import { mediaFirePart, prepareMediaFire, sharedFile, teraBox } from "../../services/downloader/shared-files.js";
+import { type MediaFireParts, UnsafeResumeError, resumeMediaFire, mediaFirePart, prepareMediaFire, sharedFile, teraBox } from "../../services/downloader/shared-files.js";
 import { fetchSticker, renderSticker, stickerType, telegramPack, tikTokPack,
   type Pack, type StickerSource } from "../../services/downloader/sticker-packs.js";
 import { FileTooLargeError } from "../../services/downloader/url-guard.js";
@@ -20,7 +23,7 @@ import { readMediaInfo } from "../../services/media/media-info.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
 import { formatQueueWait, MediaQueueFullError } from "../../services/media-job-queue.js";
 
-export type PublicDownloads = Pick<DownloaderService, "queuePublic" | "recordDelivery" | "publicBackup" | "maxWhatsappMb">;
+export type PublicDownloads = Pick<DownloaderService, "queuePublic" | "recordDelivery" | "publicBackup" | "maxWhatsappMb" | "trackMediaFire">;
 export type StickerTools = Pick<StickerService, "createSticker" | "defaultPackMeta" | "queueLocalMedia">;
 type FileCmd = "mediafire" | "terabox";
 type PackCmd = "ttsticker" | "telesticker";
@@ -45,66 +48,126 @@ async function send(ctx: BotContext, payload: OutboundMediaPayload) {
     return undefined;
   });
   if (!sent)
-    throw new LocalMediaError("Pengiriman belum dikonfirmasi WhatsApp. Periksa chat sebelum mencoba lagi.");
+    throw new DeliveryError("unconfirmed");
 }
 
 export function fileCommand(name: FileCmd, dl: PublicDownloads, prefix: string): Command {
   let splitting = false;
-  const usage = name + (name === "terabox" ? " [api]" : "") + " <URL>";
-  return {
+  const tickets = new MediaFireTickets();
+  const flights = new PublicFlights();
+  const usage = name === "terabox" ? "terabox [api] <URL>" : "mediafire <URL> | mediafire lanjut <kode>";
+  const command: Command = {
     name, category: "downloader", permission: "whitelist", cooldownMs: 4000, usage,
-    description: name === "mediafire" ? "Unduh file publik MediaFire. File besar dibagi otomatis. Saat verifikasi Cloudflare, ID file dapat diteruskan ke Prexzy, DavidCyrilTech, BTCH, lalu JereXD." :
+    description: name === "mediafire" ? "Unduh file publik MediaFire. File besar dibagi otomatis. Lanjutkan bagian terputus dengan kode. Saat verifikasi Cloudflare, ID file dapat diteruskan ke Prexzy, DavidCyrilTech, BTCH dan terakhir JereXD." :
       "Unduh satu file publik TeraBox. Opsi api mengizinkan cadangan JereXD.",
     async run(ctx, args) {
+      const resume = name === "mediafire" && args[0]?.toLowerCase() === "lanjut";
       const api = name === "terabox" && args[0] === "api";
-      const link = args[api ? 1 : 0];
-      if (args.length !== (api ? 2 : 1) || !link) { markInvalidInput(); await ctx.reply("Gunakan " + prefix + usage); return; }
+      const link = args[api || resume ? 1 : 0];
+      if (args.length !== (api || resume ? 2 : 1) || !link) { markInvalidInput(); await ctx.reply("Gunakan " + prefix + usage); return; }
       const max = dl.maxWhatsappMb * 1024 * 1024;
-      let confirmed = 0;
+      if (resume && splitting) {
+        markCommandFailure();
+        await ctx.reply("Ada transfer MediaFire besar yang masih berjalan. Simpan kode dan coba lagi nanti.");
+        return;
+      }
+      const owner = draftKey(ctx);
+      const code = z.string().regex(/^[a-f0-9]{12}$/).safeParse(link);
+      const saved = resume && code.success ? tickets.take(owner, code.data) : undefined;
+      if (resume && !saved) {
+        markInvalidInput();
+        await ctx.reply("Kode lanjutan tidak tersedia untukmu di chat ini atau sudah kedaluwarsa.");
+        return;
+      }
+      const receipt = {};
+      let plan: MediaFireParts | undefined;
+      let confirmed = saved?.confirmed ?? 0;
       let total = 1;
-      let ownsSlot = false;
+      let ownsSlot = !!saved;
+      if (ownsSlot) splitting = true;
+      CommandJobs.progress("metadata");
       const pathFor = (root: string) => tempPath(root, "public_" + randomUUID() + ".bin");
       const deliver = async (payload: OutboundMediaPayload) => {
         requireAccess();
+        CommandJobs.progress("konfirmasi", confirmed, total, estimate());
         await send(ctx, payload);
         confirmed++;
       };
+      let elapsed = 0, samples = 0;
+      const estimate = () => samples >= 2 ? elapsed / samples * (total - confirmed) : undefined;
+      if (saved) total = Math.ceil(saved.bytes / saved.partBytes);
       try {
-        const result = await dl.queuePublic(async root => {
-          if (name === "mediafire") return prepareMediaFire(link, pathFor(root), max, dl.publicBackup.bind(dl));
-          const source = await teraBox(link, max, api ? dl.publicBackup.bind(dl) : undefined, prefix);
-          return sharedFile(source, pathFor(root), max);
-        }, wait(ctx), async payload => {
-          if (payload.kind === "document") await deliver(payload);
-        });
-        if (result.kind === "parts") {
-          if (splitting) throw new LocalMediaError("Ada transfer MediaFire besar yang masih berjalan. Coba lagi nanti.");
+        const fetchFile = async (sendFile: typeof deliver, sharing?: { requested(): boolean; verified: boolean }) => {
+          const result = await dl.queuePublic(async root => {
+            if (saved) return resumeMediaFire(saved, max, dl.publicBackup.bind(dl));
+            if (name === "mediafire") return prepareMediaFire(link, pathFor(root), max, dl.publicBackup.bind(dl), sharing);
+            const source = await teraBox(link, max, api ? dl.publicBackup.bind(dl) : undefined, prefix);
+            return sharedFile(source, pathFor(root), max);
+          }, wait(ctx), async payload => {
+            if (payload.kind === "document") {
+              providerFormat()(receipt);
+              await sendFile(payload);
+            }
+          });
+          if (result.kind === "parts") plan = result;
+        };
+        if (name === "mediafire" && !resume) await flights.run(link, deliver, fetchFile);
+        else await fetchFile(deliver);
+        if (plan) {
+          if (!ownsSlot && splitting) throw new LocalMediaError("Ada transfer MediaFire besar yang masih berjalan. Coba lagi nanti.");
           splitting = ownsSlot = true;
-          total = result.total;
+          total = plan.total;
           const notice = await ctx.reply(
-            `MediaFire • ${(result.info.bytes / 1048576).toFixed(1)} MiB dibagi menjadi ${total} bagian. ` +
+            (saved ? `MediaFire • Melanjutkan bagian ${confirmed + 1}/${total}. ` :
+              `MediaFire • ${(plan.info.bytes / 1048576).toFixed(1)} MiB dibagi menjadi ${total} bagian. `) +
             "Tunggu semua bagian sebelum menggabungkan. Jangan ubah nama file.",
             { linkPreview: false },
           );
           if (!notice) throw new LocalMediaError("Pemberitahuan gagal dikirim. Transfer dibatalkan.");
-          // Each part takes a fresh turn. queuePublic cleans it up after the ACK
-          // before we request the next range, even when another group is waiting.
-          for (let i = 0; i < total; i++) {
+          while (confirmed < total) {
             requireAccess();
-            await dl.queuePublic(root => mediaFirePart(result, i, pathFor(root)), () => {}, deliver);
+            const start = performance.now();
+            const next: MediaFireParts = { ...plan, digest: plan.digest.copy() };
+            CommandJobs.progress("unduh", confirmed, total, estimate());
+            await dl.queuePublic(root => mediaFirePart(next, confirmed, pathFor(root)), () => {}, deliver);
+            // Commit only after ACK. A truncated response cannot poison the saved prefix.
+            plan = next;
+            elapsed += performance.now() - start;
+            samples++;
           }
         }
+        if (plan) providerFormat()(receipt);
+        providerDelivered(receipt, true);
         dl.recordDelivery(ctx.senderId, name, confirmed, total, false);
       } catch (err) {
-        if (ownsSlot) dl.recordDelivery(ctx.senderId, name, confirmed, total, true);
         if (accessRevoked()) return;
-        const progress = ownsSlot ? `${confirmed}/${total} bagian terkonfirmasi. Transfer terhenti. Jangan gabungkan bagian yang belum lengkap.\n` : "";
+        if (err instanceof DeliveryError) providerDelivered(receipt, false);
+        else if (!(err instanceof MediaQueueFullError || err instanceof JobCancelledError || err instanceof TempLimitError)) {
+          providerFormat()();
+        }
+        if (ownsSlot && confirmed < total) dl.recordDelivery(ctx.senderId, name, confirmed, total, true);
+        let progress = ownsSlot ? `${confirmed}/${total} bagian terkonfirmasi. Transfer terhenti. Jangan gabungkan bagian yang belum lengkap.\n` : "";
+        const uncertain = err instanceof DeliveryError && err.status === "unconfirmed";
+        if (ownsSlot && confirmed && confirmed < total && !uncertain &&
+            !(err instanceof UnsafeResumeError || err instanceof JobCancelledError)) {
+          const id = plan ? tickets.offer(owner, plan, confirmed) : saved && tickets.issue(owner, saved);
+          if (id) progress += `Lanjut bagian ${confirmed + 1} dalam 15 menit dengan ${prefix}mediafire lanjut ${id}.\n`;
+        }
+        const status = err instanceof Error && /^HTTP (403|404|410|429)$/.exec(err.message)?.[1];
+        if (status) {
+          markCommandFailure(err);
+          await ctx.reply(progress + (status === "429" ? "Sumber membatasi permintaan (HTTP 429). Coba lagi nanti." :
+            `Akses CDN gagal (HTTP ${status}). Tautan unduh mungkin kedaluwarsa.`), { linkPreview: false });
+          return;
+        }
         await failure(ctx, err, dl.maxWhatsappMb, progress);
       } finally {
         if (ownsSlot) splitting = false;
       }
     },
   };
+  if (name !== "mediafire") return command;
+  return { ...command, run: (ctx, args, raw) => dl.trackMediaFire(() => command.run(ctx, args, raw)) };
 }
 
 async function sendSticker(ctx: BotContext, dl: PublicDownloads, tools: StickerTools, token: string, item: StickerSource) {

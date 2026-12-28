@@ -1,3 +1,4 @@
+import { ProviderMetrics, providerFormat, providerDelivered, providerUrl } from "../../src/services/downloader/provider-metrics.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { ProviderHealth, retryDelay } from "../../src/services/downloader/provider-health.js";
 import { JereXdKeyPool } from "../../src/services/downloader/jerexd-client.js";
@@ -86,4 +87,41 @@ it("moves YouTube directly to the API after a 429, without repeating a rate limi
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+it("promotes a slower delivered route over fast empty metadata only after five results, without fanout", async () => {
+  const metrics = new ProviderMetrics();
+  const health = new ProviderHealth();
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const order: string[] = [];
+  let active = 0;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    expect(active++).toBe(0);
+    const fx = url.includes("api.fx");
+    order.push(fx ? "fx" : "vx");
+    await Promise.resolve();
+    now += fx ? 5 : 45;
+    active--;
+    return Response.json(fx ? {} : { media_extended: [{ type: "image", url: "https://media.example/test.jpg" }] });
+  }));
+  vi.spyOn(urls, "streamHttpDownload").mockImplementation(async () => { providerUrl(); return true; });
+  const request = async () => {
+    const result = await metrics.run("x", async () => {
+      const { files } = await downloadTwitterMedia({
+        health, url: "https://x.com/demo/status/123", jobDir: os.tmpdir(), maxBytes: 10000,
+      });
+      providerFormat()(files[0]);
+      return files[0];
+    });
+    expect(result).toBeDefined();
+    providerDelivered(result, true);
+  };
+  for (let i = 0; i < 5; i++) await request();
+  expect(order).toEqual(Array(5).fill(["fx", "vx"]).flat());
+  order.length = 0;
+  await request();
+  expect(order).toEqual(["vx"]);
+  expect(metrics.report(health, [])).toContain("6/6/6/6");
+  expect(new ProviderMetrics().rank("x", ["fx","vx"], k => k)).toEqual(["fx","vx"]);
 });

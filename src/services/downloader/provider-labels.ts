@@ -1,5 +1,6 @@
 // Only fixed labels enter the rolling history. Never retain arguments, errors or payloads.
 export const routes = new Map<string, string>([
+  ["mf-prexzy", "Prexzy"], ["mf-david", "DavidCyrilTech"], ["mf-btch", "BTCH"], ["mf-jere", "JereXD"],
   ["fx", "FxTwitter"], ["vx", "VxTwitter"], ["tikwm", "TikWM"],
   ["reddit", "Reddit JSON"], ["reddit-auth", "Reddit login"], ["reddit-proxy", "Proxy"],
   ["ig-v1", "Instagram V1"],
