@@ -4,7 +4,7 @@ Panduan untuk operator **Bot 1** pada Ubuntu 24.04 LTS, dengan direktori kerja `
 
 | Kebutuhan | Mulai di sini |
 |---|---|
-| VPS sudah berjalan, ingin memasang rilis | [Periksa host](#1-pemeriksaan-awal) lalu [perbarui Bot 1](#4-memperbarui-bot-1) |
+| Update rutin Bot 1 | [Pintasan update](#4-memperbarui-bot-1) |
 | VPS baru atau sesi baru | [Persiapan](#2-instalasi-baru) lalu [konfigurasi dan penautan](#3-konfigurasi-dan-penautan) |
 | Backup dan pengawasan | [Operasi rutin](#5-backup-dan-pemantauan) |
 | Rilis bermasalah atau data rusak | [Pemulihan](#6-pemulihan) dan [diagnosis](#7-penanganan-gangguan) |
@@ -143,6 +143,32 @@ Template mengatur produksi, zona waktu Asia/Jakarta, heap lama V8 256 MiB, batas
 
 ## 4. Memperbarui Bot 1
 
+**Update rutin dari laptop.** Setelah versi yang diuji di PC masuk ke `main` GitHub dan pekerjaan panjang selesai, jalankan satu perintah.
+
+```bash
+ssh -t muhayara-vm ./update-wa
+```
+
+SSH masuk ke VPS dan menjalankan pintasan di direktori rumah. Opsi `-t` menyediakan terminal untuk prompt sudo. Jika sudah masuk lewat `ssh muhayara-vm`, cukup ketik `~/update-wa` dari direktori mana pun. Setelah selesai, kirim `.ping` di DM WhatsApp untuk memastikan Bot 1 tersambung.
+
+**Pengaturan pertama di VPS yang sudah memiliki salinan maintenance milik root.** Setelah rilis updater di-push, masuk sebagai akun Bot 1 di checkout `main` yang bersih. Jalankan satu kali di VPS.
+
+```bash
+cd /opt/wa-bot && git pull --ff-only origin main && ./scripts/update-bot.sh --setup
+```
+
+Penarikan awal mengambil skrip baru. `--setup` membuat pintasan `~/update-wa`, memeriksa jadwal cron dan menjalankan update. Ketik `y` bila ingin mengganti jalur skrip mingguan ke salinan milik root. Jadwal dan log tetap sama. Enter mempertahankan jalur lama. Pengaturan bisa diulang dengan `~/update-wa --setup`. Jika belum ada salinan root yang sesuai atau jadwal tidak dikenali, lihat [migrasi manual](#migrasi-cron-root-bot-1). Update rutin tidak mengedit cron.
+
+**Apa yang dilakukan [updater](scripts/update-bot.mjs)**
+
+1. Memeriksa akun layanan, direktori, Bot 1 aktif dan branch `main` bersih. Kunci `flock` mencegah dua updater berjalan bersamaan.
+2. Mengambil informasi `origin/main`. Jika versi dan build sama dengan pemasangan yang berhasil, proses berhenti sebelum backup dan restart.
+3. Menjalankan backup normal (termasuk unggahan Drive bila tersedia dan rotasi). Kegagalan lokal atau backup lain yang masih berjalan menghentikan update. Jika hanya Drive gagal, update berjalan dengan peringatan.
+4. Memajukan checkout ke commit yang diperiksa, memasang paket dari lockfile, menjalankan build serta memvalidasi SHA, berkas hasil dan konfigurasi. Bila gagal, perbaiki penyebabnya dan ulangi `~/update-wa`. Checkout dan build diperbarui langsung tanpa rollback otomatis.
+5. Me-restart Bot 1 dan dashboard jika dashboard sebelumnya aktif. Setelah pemeriksaan systemd berhasil, updater menyimpan penanda lokal `dist/.wa-bot-deployed`. Bot 3 tidak direstart. Perhatikan [checkout yang dipakai bersama](#1-pemeriksaan-awal).
+
+Bila `.env.example`, `requirements-pdf.txt` atau unit systemd berubah di upstream, updater berhenti sebelum merge. Gunakan jalur manual di bawah untuk perubahan konfigurasi, paket sistem, migrasi atau rilis ke SHA tertentu. Skrip tidak mengubah `.env`, unit atau salinan maintenance milik root. Untuk memuat perubahan `.env` saja pada rilis yang sama, gunakan `sudo systemctl restart wa-bot.service`.
+
 ### Sebelum rilis di PC
 
 1. Cek nomor dan path Bot 2, kemudian jalankan verifikasi dari [aturan proyek](AGENTS.md). Jalankan `pnpm install` jika `package.json` berubah. Sinkronkan juga dependensi PDF bila berkas persyaratannya berubah.
@@ -159,7 +185,7 @@ git status --short
 3. Jalankan `pnpm dev` pada Bot 2. Pilih mode biasa bila [menu lokal](scripts/dev.sh) muncul. Uji fitur yang berubah dengan [skenario penerimaan](PRD.md#5-kriteria-penerimaan-rilis). Hentikan proses uji setelah selesai.
 4. Tinjau perubahan, cek indeks dengan `node scripts/check-secrets.mjs --staged` sebelum commit dan catat SHA yang disetujui setelah tersedia di remote. Jangan sertakan `.env`, data, sesi, cookie atau skrip privat.
 
-### Sebelum mengubah VPS
+### Pemeriksaan untuk rilis manual
 
 - Periksa bagian 1. Gunakan branch `main` bersih dan pastikan koneksi sehat. Jika sudah berada pada SHA tujuan, lewati penarikan ulang tetapi tetap periksa dependensi dan kecocokan build.
 - Jalankan `.backup` dari DM Owner. Pastikan ada **snapshot lokal baru yang lolos verifikasi**, lalu cek Drive secara terpisah bila diperlukan. Simpan salinan privat konfigurasi serta unit sebelum mengubahnya. Catat SHA versi yang benar-benar bekerja dari `.health resources`. Jika HEAD sudah maju, jangan menganggapnya otomatis sebagai versi pemulihan.
@@ -172,7 +198,7 @@ git diff --stat HEAD..origin/main
 git diff HEAD..origin/main -- .env.example requirements-pdf.txt package.json deploy/systemd/wa-bot.service
 ```
 
-### Pilih satu jalur pembaruan
+### Jalur manual
 
 **Jalur terkontrol** disarankan bila ada perubahan lingkungan atau perlu memastikan SHA persis. Kerjakan dari checkout yang sama, hentikan jika ada konflik. Gabungkan perubahan konfigurasi secara manual tanpa mengganti nilai privat. Pastikan semua pekerjaan panjang selesai sebelum restart.
 
@@ -189,14 +215,6 @@ pnpm build && test -s dist/build-info.json
 /usr/bin/node --input-type=module -e "import {parseEnv} from './dist/config/env.js'; parseEnv(); console.log('Konfigurasi valid')"
 sudo systemctl restart wa-bot.service
 ```
-
-**Jalur singkat** untuk pembaruan rutin bila upstream tetap sesuai revisi yang disetujui, dependensi sistem dan Python sudah sesuai, unit aktif dan tidak ada perubahan konfigurasi yang tertunda.
-
-```bash
-cd /opt/wa-bot && WA_BOT_SERVICE=wa-bot bash scripts/update-bot.sh
-```
-
-[Skrip update](scripts/update-bot.sh) menjalankan `git pull --ff-only`, instalasi pnpm, build dan restart jika unit target aktif. Ia tidak mengunci SHA tujuan, membuat backup, menguji kode, memasang dependensi Python atau mengganti unit. Jika unit tidak aktif, periksa penyebabnya lebih dahulu. Kedua jalur mengubah checkout langsung dan tidak melakukan pertukaran rilis secara atomik. Jika gagal di tengah, jangan restart dengan artefak setengah jadi.
 
 ### Pemeriksaan sesudah rilis
 
@@ -279,6 +297,8 @@ Jika memakai cron, pastikan layanan cron aktif dan periksa dulu `crontab -l` ser
 - [Batas journald](deploy/journald/wa-bot-journal.conf) berlaku pada jurnal **seluruh host** bila dipasang. Tinjau retensi layanan lain lebih dahulu. Batasi akses ke keluaran cron dan jurnal.
 
 ### Migrasi cron root Bot 1
+
+Jika sudah menyetujui perubahan cron lewat [pengaturan pertama](#4-memperbarui-bot-1), lewati pengeditan manual ini. Pemeriksaan unggahan nyata di akhir bagian tetap bisa dijalankan secara terpisah.
 
 Untuk host yang sudah memakai maintenance mingguan dari cron root, pertahankan satu jadwal saja. Setelah memperbarui kode dan build sesuai bagian 4, cek dari akun layanan. Contoh memakai tujuan bawaan dan instalasi di `/opt/wa-bot`.
 

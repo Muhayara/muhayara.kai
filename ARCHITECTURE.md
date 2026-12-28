@@ -121,6 +121,10 @@ Jika hasil kirim tidak pasti, pengingat tetap `unconfirmed` untuk mencegah kirim
 
 **Retensi dan kegagalan.** Pembersihan saat dibuka dan digunakan membuang data di atas 30 hari atau yang tertua saat ruang menipis. Anggaran 32 MiB mencakup WAL, dengan batas basis data 24 MiB dan upaya checkpoint saat WAL mencapai 5 MiB. Ini target operasional, bukan kuota sistem berkas. Gagal tulis membatalkan transaksi jurnal dan menaikkan penghitung terlewat di `.health`. Jika gagal dibuka, percobaan berikutnya paling cepat 60 detik kemudian. Riwayat dimulai saat fitur aktif, tanpa impor audit lama.
 
+### Pembaruan Bot 1
+
+[Pintasan update](scripts/update-bot.sh) mengunci checkout selama [updater](scripts/update-bot.mjs) memeriksa unit, mengambil commit Git, menjalankan backup, memperbarui dependensi dan memvalidasi build. Restart mencakup Bot 1 serta dashboard yang sedang aktif. Penanda `dist/.wa-bot-deployed` mencatat SHA dan metadata build setelah pemeriksaan systemd, terpisah dari status koneksi WhatsApp. Setup opsional membuat symlink di home dan meminta konfirmasi untuk memindahkan satu entri cron ke skrip milik root. Lihat [alur rilis](DEPLOY.md#4-memperbarui-bot-1).
+
 ### Identitas proses backup
 
 [DM Owner](src/commands/owner/backup.ts) dan [maintenance](scripts/maintain-server.sh) memanggil [skrip yang sama](scripts/backup-db.sh) dengan kunci eksklusif per database hingga tahap Drive selesai. Dari cron root, maintenance mengambil pengguna dan direktori kerja unit systemd, membersihkan lingkungan dan memakai `runuser` sebelum membuka SQLite. Jika identitas tidak valid, backup dihentikan. Skrip backup menolak UID 0 dan memakai `umask 077`. Dengan demikian pembaruan token OAuth, arsip dan status tetap milik akun layanan.

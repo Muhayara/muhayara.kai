@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Pintasan update Bot 1 dan migrasi cron dengan konfirmasi. Pengujian Git lokal dan systemd simulasi | [2026-12.md](2026-12.md#pintasan-update-bot-1) |
 | 2026-12-28 | Backup manual dan mingguan memakai akun layanan. Uji Bot 2 dengan rclone simulasi, 506/506 | [2026-12.md](2026-12.md#izin-backup-rclone) |
 | 2026-12-28 | Dashboard Bot 2 lokal dan tunnel Bot 1 di menu dev, port terpisah dan pesan konflik port. Uji dua tab dengan SSH simulasi | [2026-12.md](2026-12.md#dua-dashboard-bersamaan) |
 | 2026-12-28 | Dashboard web hanya baca, uji tiga grup, 503/503 dan unit lokal 96 MiB | [2026-12.md](2026-12.md#dashboard-web-hanya-baca) |
