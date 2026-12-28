@@ -1,4 +1,4 @@
-import { markCommandFailure, markCommandDenied } from "../../services/health/command-perf.js";
+import { markCommandFailure, markCommandDenied, markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import {
   GEMINI_THINKING_LEVELS,
@@ -79,6 +79,7 @@ export function createAiModelCommand(ai: AiService, defaultPrefix: string = ".")
       if (lowerReq === "think" || lowerReq === "thinking") {
         const targetLevel = (args[1] ?? "").trim();
         if (!targetLevel) {
+          markInvalidInput();
           await ctx.reply(
             `Gunakan: \`${defaultPrefix}aimodel think <${GEMINI_THINKING_LEVELS.join("|")}>\``,
           );

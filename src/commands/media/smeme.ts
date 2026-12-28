@@ -1,5 +1,5 @@
 import { sendConfirmed } from "../../core/delivery.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput } from "../../services/health/command-perf.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
@@ -53,6 +53,7 @@ export function createSmemeCommand(
       const { topText, bottomText } = parseMemeTexts(rawArgs);
 
       if (!target || (!topText && !bottomText)) {
+        markInvalidInput();
         await ctx.reply(
           [
             "😂 *Sticker Meme (`.smeme`)*",

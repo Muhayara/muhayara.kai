@@ -1,4 +1,4 @@
-import { markCommandDenied } from "../../services/health/command-perf.js";
+import { markCommandDenied, markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import {
   formatJakartaTimestamp,
@@ -102,6 +102,7 @@ export function createLogsCommand(audit: AuditService, defaultPrefix: string = "
       }
 
       if (!preset) {
+        markInvalidInput();
         await ctx.reply(
           `❓ Filter \`${sub}\` tidak dikenal. Ketik \`${defaultPrefix}logs help\` untuk melihat daftar filter.`,
         );

@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { ConnectionManager } from "../../src/core/connection.js";
 import { IncidentJournal } from "../../src/services/health/incidents.js";
+import { createRemindCommand } from "../../src/commands/tools/remind.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
 import { createAddMemberCommand } from "../../src/commands/group/addmember.js";
 import { createAntilinkCommand } from "../../src/commands/group/antilink.js";
@@ -605,6 +606,51 @@ it("Bot 2: validates per-member replies and records outcomes across three synthe
     expect(await simulate("kick", [{ jid: pn, status: "200" }], 0)).toContain("telah dikeluarkan");
     expect(await simulate("addmember", [{ jid: lid, status: "200" }], 1)).toContain("Berhasil menambahkan");
     expect(store.getCommandStats()).toHaveLength(2);
+  } finally {
+    incidents.close();
+    store.close();
+  }
+});
+
+it("Bot 2: invalid, denied and limited across three groups never count as successes or incidents", async () => {
+  const store = new BotDatabase(":memory:");
+  const incidents = new IncidentJournal(":memory:", "dev");
+  try {
+    const registry = new CommandRegistry();
+    const wrapped = store.enableWrapped();
+    for (const cmd of [createRemindCommand(store), createAntilinkCommand(store), createMuteCommand(store),
+      createDelCommand(), createWelcomeCommand(store), createGoodbyeCommand(store), createGroupSettingCommand(),
+      createLinkGrupCommand(), createRevokeLinkCommand()]) registry.register({ ...cmd, cooldownMs: 0 });
+    const router = new CommandRouter({ store, registry, wrapped, incidents, audit: new AuditService({ store }),
+      accessMode: "whitelist", prefixes: ["."], antiSpamMaxPerWindow: 100 });
+    const groups = ["101@g.us","102@g.us","103@g.us"];
+    for (const jid of groups) store.addWhitelistedGroup({ jid, addedBy: "owner", name: "test" });
+    const run = async (text: string, group: number, isBotAdmin = true) => {
+      const fixture = createFakeGroupContext({ text, isOwner: true, isBotAdmin });
+      await router.dispatch({ ...fixture.ctx, chatId: groups[group]! });
+      expect(fixture.replies.length).toBe(1);
+      return fixture.ctx.senderId;
+    };
+    const invalid = [".remind salah", ".remind del abc", ".remind del 42", ".mute xyz", ".antilink xyz",
+      ".welcome set", ".goodbye set", ".del", ".group xyz"];
+    const users = await Promise.all(invalid.map((cmd, i) => run(cmd, i % 3)));
+    await Promise.all([".group admin", ".linkgrup", ".revokelink"].map((cmd, i) => run(cmd, i, false)));
+    for (let i = 0; i < 10; i++) store.createReminder({ chatId: groups[i%3]!, userId: users[0]!,
+      message: "test", triggerAt: Date.now()+60000 });
+    await run(".remind 20s test", 0);
+    expect(store.getCommandStats()).toHaveLength(0);
+    const rows = store.queryAuditLogs({ actions: ["COMMAND"] }).rows;
+    expect(rows.filter(r => r.status === "denied")).toHaveLength(3);
+    expect(rows.filter(r => r.status === "limited")).toHaveLength(1);
+    const outcomes = rows.map(r => JSON.parse(r.detailJson).outcome);
+    expect(outcomes.filter(x => x === "invalid")).toHaveLength(invalid.length);
+    expect(outcomes.filter(x => x === "denied")).toHaveLength(3);
+    expect(outcomes.filter(x => x === "limited")).toHaveLength(1);
+    expect(incidents.report(false)).not.toMatch(/[1-9]\d* insiden/);
+    for (const jid of groups) expect(wrapped.report(jid, true, "all", false)).toContain("Belum ada aktivitas");
+    await run(".remind list", 0);
+    expect(store.getCommandStats()).toMatchObject([{ command: "remind", count: 1 }]);
+    expect(wrapped.report(groups[0]!, true, "all", false)).toContain("Berhasil 1/1");
   } finally {
     incidents.close();
     store.close();

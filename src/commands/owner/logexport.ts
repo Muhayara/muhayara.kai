@@ -1,4 +1,4 @@
-import { markCommandDenied } from "../../services/health/command-perf.js";
+import { markCommandDenied, markInvalidInput } from "../../services/health/command-perf.js";
 import { sendConfirmed } from "../../core/delivery.js";
 import { tempPath } from "../../services/active-temp.js";
 import crypto from "node:crypto";
@@ -32,6 +32,7 @@ export function createLogExportCommand(
       const preset = resolveAuditFilterPreset(sub, args[1]);
 
       if (!preset) {
+        markInvalidInput();
         await ctx.reply(
           `❓ Filter tidak valid. Contoh:\n• \`${defaultPrefix}logexport\`\n• \`${defaultPrefix}logexport error 1000\`\n• \`${defaultPrefix}logexport denied\`\n• \`${defaultPrefix}logexport user 6281234567890\``,
         );

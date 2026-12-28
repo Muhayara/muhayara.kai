@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 import type { BotDatabase } from "../../services/db/store.js";
@@ -31,6 +32,7 @@ export function createMuteCommand(
       }
 
       if (sub !== "on" && sub !== "off" && sub !== "aktif" && sub !== "mati") {
+        markInvalidInput();
         await ctx.reply(`❓ Gunakan \`${defaultPrefix}mute on\` atau \`${defaultPrefix}mute off\`.`);
         return;
       }

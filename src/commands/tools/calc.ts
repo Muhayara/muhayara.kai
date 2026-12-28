@@ -282,6 +282,7 @@ export function createCalcCommand(defaultPrefix: string = "."): Command {
     async run(ctx, _args, rawArgs) {
       const expr = rawArgs.trim() || ctx.quoted?.text?.trim() || "";
       if (!expr) {
+        markInvalidInput();
         await ctx.reply(
           [
             "🧮 *Kalkulator Ilmiah*",

@@ -1,4 +1,4 @@
-import { currentTrace } from "./command-perf.js";
+import { currentTrace, markCommandLimited } from "./command-perf.js";
 import { requireAccess } from "../group-access.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -78,7 +78,9 @@ export class ApiQuota {
     const now = Date.now();
     const hash = requestHash(id, service, step);
     const status = this.store.reserveApi(service, day(now), hash, this.limits?.[service] ?? 0, now);
-    if (status !== "reserved") throw new LocalMediaError(status === "duplicate"
+    if (status === "reserved") return;
+    markCommandLimited();
+    throw new LocalMediaError(status === "duplicate"
       ? duplicate
       : this.issue(service, now) ?? "Kuota sedang terbatas.");
   }

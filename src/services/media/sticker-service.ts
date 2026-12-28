@@ -11,6 +11,7 @@ import type { Logger } from "pino";
 import sharp, { type WebpOptions } from "sharp";
 import type { AppEnv } from "../../config/env.js";
 import type { AuditService } from "../audit/audit-service.js";
+import { streamHttpDownload } from "../downloader/url-guard.js";
 import { LOCAL_MEDIA_INPUT_ARGS } from "../downloader/media-normalizer.js";
 import { hasSystemBinary } from "../downloader/ytdlp-runner.js";
 import type { QueueSnapshot } from "../health/health-service.js";
@@ -2557,20 +2558,21 @@ export class StickerService {
       const result = await this.lightQueue.add(async (): Promise<GeneratedStickerResult> => {
         let avatarDataUri: string | null = null;
         if (params.avatarUrl) {
+          const avatar = tempPath(this.tmpRoot, `qc_avatar_${token}.jpg`);
           try {
-            const resp = await fetch(params.avatarUrl, { signal: AbortSignal.timeout(5_000) });
-            if (resp.ok) {
-              const rawBuf = Buffer.from(await resp.arrayBuffer());
-              if (rawBuf.length > 0 && rawBuf.length <= 5 * 1024 * 1024) {
-                const thumb = await sharp(rawBuf)
-                  .resize(144, 144, { fit: "cover" })
-                  .jpeg({ quality: 82 })
-                  .toBuffer();
-                avatarDataUri = `data:image/jpeg;base64,${thumb.toString("base64")}`;
-              }
+            if (await streamHttpDownload({
+              url: params.avatarUrl, destPath: avatar, maxBytes: 5 * 1024 * 1024, timeoutMs: 5_000,
+            })) {
+              const thumb = await sharp(avatar, { limitInputPixels: 12_000_000 })
+                .resize(144, 144, { fit: "cover" })
+                .jpeg({ quality: 82 })
+                .toBuffer();
+              avatarDataUri = `data:image/jpeg;base64,${thumb.toString("base64")}`;
             }
           } catch {
-            // Fallback ke avatar inisial jika foto profil gagal diambil
+            // Foto profil opsional. Gunakan inisial bila foto tidak aman atau tidak tersedia.
+          } finally {
+            await fs.promises.rm(avatar, { force: true });
           }
         }
 

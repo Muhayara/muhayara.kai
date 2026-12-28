@@ -1,4 +1,4 @@
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput } from "../../services/health/command-perf.js";
 import type { PdfApi } from "../../services/media/ilovepdf.js";
 import { stat } from "node:fs/promises";
 import type { Command } from "../../core/types.js";
@@ -15,6 +15,7 @@ export function createCompressPdfCommand(service: LocalMedia, prefix = ".", api?
       const media = ctx.media ?? ctx.quoted?.media;
       const remote = args.length === 1 && args[0]?.toLowerCase() === "api";
       if (!media || !isPdf(media) || (args.length && !remote)) {
+        markInvalidInput();
         await ctx.reply(`Balas dokumen PDF dengan ${prefix}compresspdf [api]. Opsi api mengunggah file ke iLoveAPI. Maksimal 30 MB dan 100 halaman.`);
         return;
       }

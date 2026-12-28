@@ -1,5 +1,5 @@
 import { sendConfirmed, sendConfirmedSound } from "../../core/delivery.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput } from "../../services/health/command-perf.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type {
   Command,
@@ -50,6 +50,7 @@ export function createWmCommand(
     async run(ctx, _args, rawArgs) {
       const quotedMedia = ctx.quoted?.media;
       if (!quotedMedia || quotedMedia.kind !== "sticker") {
+        markInvalidInput();
         await ctx.reply(
           [
             "🏷️ *Ganti Identitas Stiker (Zero Quality Loss)*",

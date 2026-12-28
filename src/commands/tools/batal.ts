@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import { z } from "zod";
 import { draftKey } from "../../core/draft-key.js";
 import type { Command } from "../../core/types.js";
@@ -16,10 +17,12 @@ export function createBatalCommand(jobs: CommandJobs, prefix = "."): Command {
     async run(ctx, _args, rawArgs) {
       const id = jobId.safeParse(rawArgs.replace(/^#/, ""));
       if (!id.success) {
+        markInvalidInput();
         await ctx.reply(`Ketik \`${prefix}antrean\` untuk melihat ID, lalu \`${prefix}batal <id>\`.`);
         return;
       }
       const status = jobs.cancel(draftKey(ctx), id.data);
+      if (status !== "cancelled") markInvalidInput();
       const replies = {
         missing: "Pekerjaanmu dengan ID itu tidak ditemukan di chat ini.",
         running: "Pekerjaan sudah diproses dan tidak bisa dibatalkan.",

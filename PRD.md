@@ -45,7 +45,7 @@ Ada **82 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 | `.wrapped off`, `.wrapped on`, `.wrapped hapus` | Jeda, lanjutkan, atau hapus riwayat Wrapped sendiri sekaligus jeda. Dapat dipakai di DM atau grup yang diizinkan. Tidak mengubah `.mystats`, audit atau arsip backup lama. |
 | `.help` (alias `.menu`), `.ping`, `.info` | Bantuan, waktu lokal dan ringkasan kondisi bot. Sisa kapasitas disk server tidak ditampilkan di `.info`. |
 | `.antrean`, `.batal <id>` | Melihat tiket sendiri di chat asal dan membatalkan yang masih menunggu. Unduhan menampilkan tahap dan jumlah bagian yang sudah dikonfirmasi. Estimasi MediaFire muncul setelah dua bagian selesai dalam percobaan ini. Pekerjaan aktif tidak dijanjikan dapat dihentikan. |
-| `.remind` | Pengingat sekali jalan, mendukung jeda atau waktu WIB, `list` dan `del <id>`. Rentang 10 detik hingga 365 hari, maksimal 10 aktif per pengguna. |
+| `.remind` | Pengingat sekali jalan, mendukung jeda atau waktu WIB, `list` dan `del <id>`. Rentang 10 detik hingga 365 hari, maksimal 10 aktif per pengguna. Jam tanpa tanggal yang sudah tiba atau lewat berlaku besok. Jika masih tersisa kurang dari 10 detik, pilih waktu yang lebih lambat. |
 | `.calc`, `.tr` | Hitung ekspresi atau terjemahkan teks langsung maupun pesan kutipan. |
 | `.qr`, `.scanqr` | Buat atau baca QR secara lokal. Hasil pemindaian berupa teks tanpa membuka tautan. |
 | `.redact cek`, `.redact metadata` | Di DM, periksa JPEG, PNG atau PDF secara lokal atau buat salinan tanpa metadata utama. |
@@ -77,6 +77,8 @@ Bar RAM Bot dan RAM server memakai 10 segmen ▰▱. Keduanya memakai total RAM 
 `.mystats` (alias `.dlstats`) memakai sapaan WIB seperti `.menu`. Ringkasan berisi total unduhan berhasil yang dikonfirmasi WhatsApp, jumlah platform dan platform teratas milik pemanggil. Urutan mengikuti jumlah unduhan terbesar, lalu kode platform secara alfabetis jika seri. Setiap persentase dihitung dari total pribadi dan dibulatkan ke persen terdekat.
 
 Setelah nomor WhatsApp (PN) dan identitas alternatif (LID) terhubung, statistik unduhan dan batas 10 pengingat aktif berlaku untuk satu pengguna. Pengingat tetap dikirim ke chat asal. Di grup, daftar dan pembatalan tetap terbatas pada pengingat sendiri di grup tersebut.
+
+Input keliru, akses ditolak, batas penggunaan tercapai dan pembatalan tidak menambah jumlah perintah berhasil, tidak memengaruhi rasio sukses Wrapped dan tidak menghasilkan insiden di `.errors`.
 
 Top Platforms memuat maksimal tiga platform dengan bar 20 segmen █░. Other Platforms hanya muncul mulai platform keempat dengan bar 10 segmen ▰▱. Profil menampilkan nama dan peran. Jika riwayat kosong, bot memberi contoh `.dl` serta pintasan bantuan dan menu downloader.
 
@@ -124,10 +126,10 @@ Tutupi nomor kartu, rekening, identitas transaksi dan informasi pribadi di foto 
 | `.ssound` (alias `.sa`), `.ssoundc` (alias `.sac`) | Stiker bersuara, varian kedua memotong bidang gambar. Terima video bersuara atau alur visual ditambah audio. Bergantung pada aktivasi fitur dan dukungan pemutar WhatsApp. |
 | `.wm`, `.smeme`, `.ttp` | Ganti metadata paket, beri teks meme atau buat stiker teks. |
 | `.brat`, `.bratvid` | Stiker teks statis atau animasi, latar putih dan rata kiri. Bot mengutamakan kata utuh pada ukuran font 32–152 px. Kata yang masih terlalu lebar pada 32 px dibagi ke beberapa baris seimbang tanpa tambahan tanda hubung. Jika susunan masih terlalu besar, seluruh teks diperkecil agar muat pada kanvas 512 × 512. Maksimal 200 karakter, dengan batas tambahan 24 kata untuk animasi. |
-| `.qc`, `.qct` | Stiker kutipan dan varian dengan teks pengganti. Hasil merupakan gambar buatan pengguna. |
+| `.qc`, `.qct` | Stiker kutipan dan varian dengan teks pengganti. Hasil merupakan gambar buatan pengguna. Bot memakai inisial bila foto profil tidak dapat diproses atau melebihi 5 MiB atau 12 megapiksel. |
 | `.toimg`, `.tomp3`, `.tovn` | Ekspor stiker atau konversi media ke audio dan pesan suara. Format keluaran menentukan dukungan animasi, suara dan transparansi. |
 | `.mediainfo` | Balas video atau audio untuk membaca durasi, resolusi, rasio, FPS, codec, bitrate dan trek yang tersedia. |
-| `.compress`, `.hd`, `.removebg` | Kompres foto/video melalui CloudConvert, tingkatkan resolusi atau hilangkan latar melalui layanan gambar. |
+| `.compress`, `.hd`, `.removebg` | Kompres foto/video melalui CloudConvert, tingkatkan resolusi atau hilangkan latar melalui layanan gambar. Batas hasil gambar dari JereXD untuk `.hd` dan `.removebg` adalah 35 MiB. |
 | `.rvo` | Fitur media sekali lihat yang dibatasi ketersediaan media, izin dan dukungan klien. Bila media tidak tersedia, beri penjelasan singkat tanpa menampilkan data teknis sensitif. |
 
 Batas acuan stiker animasi bisu 180 detik dan stiker bersuara 30 detik, dengan target maksimum bawaan 950 KB dan 24 FPS. Durasi dan kualitas hasil dipengaruhi ukuran berkas serta konfigurasi. Pemutaran ulang audio di aplikasi penerima tidak dijamin.

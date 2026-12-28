@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import { botHeader, divider } from "../../utils/bot-header.js";
 import type { CommandRegistry } from "../../core/registry.js";
 import type { Category, Command } from "../../core/types.js";
@@ -74,6 +75,7 @@ export function createHelpCommand(
       if (query && !selected) {
         const target = registry.get(query);
         if (!target || (target.permission === "owner" && !ctx.isOwner)) {
+          markInvalidInput();
           await ctx.reply(`❓ Perintah *${query}* tidak ditemukan.`);
           return;
         }
@@ -99,6 +101,7 @@ export function createHelpCommand(
       const visible = registry.listAll().filter(c => ctx.isOwner || c.permission !== "owner");
       const groups = menuGroups(registry, visible).filter(g => !selected || g.key === selected.key);
       if (selected && !groups.length) {
+        markInvalidInput();
         await ctx.reply("Kategori tidak tersedia. Ketik " + prefix + "menu untuk melihat daftar.");
         return;
       }

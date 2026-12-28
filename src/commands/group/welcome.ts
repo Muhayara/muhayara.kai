@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 import {
@@ -78,12 +79,14 @@ export function createWelcomeCommand(
       if (sub === "set") {
         const customText = rawArgs.slice(args[0]!.length).trim();
         if (!customText) {
+          markInvalidInput();
           await ctx.reply(
             `⚠️ Masukkan teks sambutan. Contoh:\n\`${defaultPrefix}welcome set Selamat datang @user di @grup! Jangan lupa baca deskripsi ya.\``,
           );
           return;
         }
         if (customText.length > 600) {
+          markInvalidInput();
           await ctx.reply("⚠️ Teks sambutan maksimal 600 karakter.");
           return;
         }
@@ -112,6 +115,7 @@ export function createWelcomeCommand(
         return;
       }
 
+      markInvalidInput();
       await ctx.reply(
         `❓ Sub-perintah tidak dikenal. Gunakan \`${defaultPrefix}welcome <on|off|set|reset>\`.`,
       );

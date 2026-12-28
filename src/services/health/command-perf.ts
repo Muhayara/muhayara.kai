@@ -81,6 +81,12 @@ export function markInvalidInput() {
   markCommandFailure();
 }
 
+export function markCommandLimited() {
+  const trace = currentTrace();
+  if (trace?.outcome === "ok") trace.outcome = "limited";
+  markCommandFailure();
+}
+
 export function markCommandFailure(error?: unknown): void {
   const sample = current.getStore();
   if (sample) {

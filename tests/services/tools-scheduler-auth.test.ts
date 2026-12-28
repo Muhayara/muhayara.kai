@@ -576,3 +576,57 @@ it("scopes reminder deletion to the user and current group, with global owner co
     expect(store.isReminderPending(dm)).toBe(true);
   } finally { store.close(); }
 });
+
+it("applies the same ten-second minimum to WIB clocks, dates, midnight and relative times", () => {
+  const now = Date.parse("2026-12-28T07:29:53+07:00");
+  for (const input of ["07:30 test", "07.30 test", "2026-12-28 07:30 test", "7s test"]) {
+    expect(() => parseReminderCommandInput(input, now)).toThrow("10 detik");
+  }
+  for (const input of ["07:30 test", "2026-12-28 07:30 test", "10s test"])
+    expect(parseReminderCommandInput(input, now - 3000)?.triggerAtMs).toBe(now + 7000);
+  expect(() => parseReminderCommandInput("00:00 test", Date.parse("2026-12-28T23:59:53+07:00"))).toThrow("10 detik");
+});
+
+it("Bot 2: wakes for the nearest deadline across three groups, retries safely and stops", async () => {
+  vi.useFakeTimers();
+  const now = Date.parse("2026-12-28T07:29:53+07:00");
+  vi.setSystemTime(now);
+  const store = new BotDatabase(":memory:");
+  const rooms = ["101@g.us","102@g.us","103@g.us"];
+  const sent: [string, number][] = [];
+  const scheduler = new SchedulerService({
+    store, tmpRoot: os.tmpdir(), logger: silentLogger,
+    sendReminder: async ({ chatId, claim }) => {
+      if (!claim()) return "skipped";
+      sent.push([chatId, Date.now()-now]);
+      return sent.length === 3 ? "rejected" : "accepted";
+    },
+  });
+  try {
+    for (const jid of rooms) store.addWhitelistedGroup({ jid, name: "test", addedBy: "owner" });
+    store.createReminder({ userId:"101@lid", chatId: rooms[0]!, message: "restart", triggerAt: now+13000 });
+    scheduler.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const cmd = createRemindCommand(store, ".", scheduler.notifyReminder);
+    const replies: string[] = [];
+    for (const [i, time] of ["07:20", "10s", "14s"].entries()) {
+      await cmd.run(makeToolCtx(replies, { chatId: rooms[i]!, isGroup:true }), [time,"test"], time+" test");
+    }
+    expect(replies[0]).toContain("(besok)");
+    expect(replies[1]).not.toContain("(besok)");
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(4001);
+    expect(sent).toEqual([[rooms[1],10000],[rooms[0],13000],[rooms[2],14000]]);
+    await vi.advanceTimersByTimeAsync(14999);
+    expect(sent).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent[3]).toEqual([rooms[2],29000]);
+    await scheduler.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    await scheduler.stop();
+    store.close();
+    vi.useRealTimers();
+  }
+});

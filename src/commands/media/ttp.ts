@@ -1,5 +1,5 @@
 import { sendConfirmed } from "../../core/delivery.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput } from "../../services/health/command-perf.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type { Command } from "../../core/types.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
@@ -19,6 +19,7 @@ export function createTtpCommand(
     async run(ctx, _args, rawArgs) {
       const text = rawArgs.trim() || ctx.quoted?.text?.trim() || "";
       if (!text) {
+        markInvalidInput();
         await ctx.reply(
           [
             "🔤 *Text-to-Sticker Transparan (`.ttp`)*",

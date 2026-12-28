@@ -3,6 +3,7 @@ import { JobCancelledError, replyGuard } from "../../services/command-jobs.js";
 import { markInvalidInput, markCommandFailure } from "../../services/health/command-perf.js";
 import { MEDIA_QUEUE_FULL_MESSAGE, MediaQueueFullError } from "../../services/media-job-queue.js";
 import { draftKey } from "../../core/draft-key.js";
+import { DeliveryError } from "../../core/delivery.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { normalizeYoutubeQualityArg } from "../../services/downloader/providers/youtube.js";
@@ -46,7 +47,10 @@ export function createYtCommand(
       const key = draftKey(ctx);
       const firstArg = args[0]?.trim().toLowerCase();
       const admit = (task: () => Promise<void>) => capacity ? capacity.run(ctx, task) : task();
-      const outdated = () => ctx.reply("Menu YouTube ini sudah tidak aktif. Gunakan menu terbaru di chat ini.");
+      const outdated = () => {
+        markInvalidInput();
+        return ctx.reply("Menu YouTube ini sudah tidak aktif. Gunakan menu terbaru di chat ini.");
+      };
 
       // 1. User memilih nomor dari hasil analisa `.yt <link>` sebelumnya (contoh: `.yt 2` atau `.yt 0`)
       if (firstArg && /^\d+$/.test(firstArg) && args.length === 1) {
@@ -148,7 +152,7 @@ export function createYtCommand(
             current() && ctx.reply(`Pencarian kualitas YouTube #${id} mengantre. Ketik \`${defaultPrefix}batal ${id}\` untuk membatalkan.`),
             signal,
           );
-          if (!current()) return;
+          if (!current()) return markCommandFailure(new JobCancelledError());
           const lines = "unverified" in info ? [
             "*YouTube* • Daftar kualitas belum bisa diperiksa.",
             "Pilih target untuk dicoba dengan bantuan penyedia cadangan. Ketersediaan belum pasti.",
@@ -168,7 +172,8 @@ export function createYtCommand(
             `👉 Balas dengan mengetik \`${defaultPrefix}yt <angka>\` (contoh: \`${defaultPrefix}yt 1\`).`,
           ];
           const menuId = await replyGuard.run(current, () => ctx.reply(lines.join("\n")));
-          if (!menuId || !current()) return;
+          if (!current()) return markCommandFailure(new JobCancelledError());
+          if (!menuId) return markCommandFailure(new DeliveryError("unconfirmed"));
           downloader.setPendingYoutubeChoice(key, {
             menuId, url: targetUrl, title: info.title,
             options: info.options.map(o => ({ key: o.key, label: o.label })),
@@ -176,7 +181,7 @@ export function createYtCommand(
           await ctx.react("unverified" in info ? "📋" : "✅").catch(() => {});
         } catch (err) {
           if (err instanceof JobCancelledError) throw err;
-          if (!current()) return;
+          if (!current()) return markCommandFailure(new JobCancelledError());
           markCommandFailure(err);
           void ctx.react("❌").catch(() => {});
           const msg = err instanceof Error ? err.message : String(err);

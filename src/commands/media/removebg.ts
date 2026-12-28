@@ -1,5 +1,5 @@
 import { sendConfirmed } from "../../core/delivery.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput } from "../../services/health/command-perf.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
@@ -32,12 +32,14 @@ export function createRemoveBgCommand(
     cooldownMs: 5_000,
     async run(ctx, args) {
       if (!ctx.downloadMedia) {
+        markCommandFailure("belum dikonfigurasi");
         await ctx.reply("⚠️ Modul unduh media belum tersedia.");
         return;
       }
 
       const target = pickImageOrSticker(ctx.media, ctx.quoted?.media);
       if (!target) {
+        markInvalidInput();
         await ctx.reply(
           [
             "✂️ *AI Penghapus Background Otomatis*",

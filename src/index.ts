@@ -415,7 +415,7 @@ async function main(): Promise<void> {
   registry.register(createAiModelCommand(aiService, defaultPrefix));
 
   // 5. Personal Productivity & Utility Tools (Slice 4)
-  registry.register(createRemindCommand(store, defaultPrefix));
+  registry.register(createRemindCommand(store, defaultPrefix, scheduler.notifyReminder));
   registry.register(createAntreanCommand(router.jobs, defaultPrefix));
   registry.register(createBatalCommand(router.jobs, defaultPrefix));
   registry.register(createCalcCommand(defaultPrefix));

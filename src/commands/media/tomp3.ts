@@ -1,5 +1,5 @@
 import { sendConfirmed } from "../../core/delivery.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput } from "../../services/health/command-perf.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
@@ -52,6 +52,7 @@ export function createToMp3Command(
     async run(ctx) {
       const target = resolveAudioExtractDescriptor(ctx.media, ctx.quoted?.media);
       if (!target) {
+        markInvalidInput();
         await ctx.reply(
           [
             "🎵 *Konversi ke MP3 (`.tomp3`)*",

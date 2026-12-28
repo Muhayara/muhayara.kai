@@ -1,4 +1,4 @@
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markCommandDenied } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 
@@ -15,6 +15,7 @@ export function createLinkGrupCommand(audit?: AuditService): Command {
     async run(ctx) {
       const isBotAdmin = (await ctx.group?.isBotAdmin()) ?? false;
       if (!isBotAdmin) {
+        markCommandDenied();
         await ctx.reply(
           "⚠️ Bot harus dijadikan *Admin Grup* terlebih dahulu di HP Anda untuk mengambil tautan undangan grup.",
         );

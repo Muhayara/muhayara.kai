@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 import {
@@ -79,12 +80,14 @@ export function createGoodbyeCommand(
       if (sub === "set") {
         const customText = rawArgs.slice(args[0]!.length).trim();
         if (!customText) {
+          markInvalidInput();
           await ctx.reply(
             `⚠️ Masukkan teks perpisahan. Contoh:\n\`${defaultPrefix}goodbye set Selamat tinggal @user, sukses selalu dari keluarga @grup!\``,
           );
           return;
         }
         if (customText.length > 600) {
+          markInvalidInput();
           await ctx.reply("⚠️ Teks perpisahan maksimal 600 karakter.");
           return;
         }
@@ -113,6 +116,7 @@ export function createGoodbyeCommand(
         return;
       }
 
+      markInvalidInput();
       await ctx.reply(
         `❓ Sub-perintah tidak dikenal. Gunakan \`${defaultPrefix}goodbye <on|off|set|reset>\`.`,
       );

@@ -1224,6 +1224,12 @@ export class BotDatabase {
       .all(this.personalOwner(userId)) as unknown as ReminderRow[];
   }
 
+  public nextReminderAfter(nowMs: number): number | undefined {
+    const row = this.sqlite.prepare(`SELECT trigger_at FROM reminders WHERE status='pending'
+      AND trigger_at > ? ORDER BY trigger_at LIMIT 1`).get(nowMs);
+    return row ? Number(row.trigger_at) : undefined;
+  }
+
   public listDuePendingReminders(nowMs: number = Date.now(), limit: number = 25): ReminderRow[] {
     return this.sqlite
       .prepare(

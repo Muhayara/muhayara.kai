@@ -1,4 +1,4 @@
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput, markCommandDenied } from "../../services/health/command-perf.js";
 import type { ParticipatingGroupSummary } from "../../core/connection.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
@@ -173,6 +173,7 @@ export function createAddCommand(
     cooldownMs: 0,
     async run(ctx, _args, rawArgs) {
       if (ctx.isGroup && (rawArgs.trim() || ctx.quoted)) {
+        markCommandDenied();
         if (store.isGroupWhitelisted(ctx.chatId)) await ctx.reply("Tambahkan pengguna atau grup lain melalui DM Owner.");
         return;
       }
@@ -322,6 +323,7 @@ export function createAddCommand(
 
       if (parsed.kind === "group_name") {
         if (!groupProviders?.listParticipatingGroups) {
+          markCommandFailure("belum dikonfigurasi");
           await ctx.reply(
             [
               `⚠️ Pencarian daftar grup untuk *"${parsed.groupQuery}"* belum tersedia saat ini.`,
@@ -345,6 +347,7 @@ export function createAddCommand(
 
         const match = matchParticipatingGroups(groups, parsed.groupQuery);
         if (match.kind === "none") {
+          markInvalidInput();
           await ctx.reply(
             [
               `Tidak ditemukan grup yang diikuti bot dengan nama *"${parsed.groupQuery}"*.`,
@@ -365,6 +368,7 @@ export function createAddCommand(
             candidateLines.push(`…dan ${match.candidates.length - maxShown} grup lainnya.`);
           }
 
+          markInvalidInput();
           await ctx.reply(
             [
               `⚠️ Ditemukan *${match.candidates.length} grup* dengan nama mirip *"${parsed.groupQuery}"*:`,

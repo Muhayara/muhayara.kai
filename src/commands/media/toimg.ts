@@ -1,6 +1,6 @@
 import { sendConfirmed } from "../../core/delivery.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput } from "../../services/health/command-perf.js";
 import type {
   Command,
   DownloadedInboundMedia,
@@ -45,6 +45,7 @@ export function createToImgCommand(
     async run(ctx, args) {
       const quotedMedia = ctx.quoted?.media;
       if (!quotedMedia || quotedMedia.kind !== "sticker") {
+        markInvalidInput();
         await ctx.reply(
           [
             "*Konversi Stiker ke Gambar / GIF / Video / MP3*",
@@ -66,6 +67,7 @@ export function createToImgCommand(
 
       const mode = parseReverseMode(args[0] ?? "", ctx.text);
       if (mode === "mp3" && !quotedMedia.pairedAudioMessage) {
+        markInvalidInput();
         await ctx.reply("⚠️ Stiker yang di-reply tidak memiliki suara (bukan Sound Sticker).");
         return;
       }

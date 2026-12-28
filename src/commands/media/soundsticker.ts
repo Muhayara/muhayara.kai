@@ -1,7 +1,7 @@
 import { accessRevoked, onAccessRevoked } from "../../services/group-access.js";
 import { sendConfirmedSound } from "../../core/delivery.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput, markCommandDenied } from "../../services/health/command-perf.js";
 import { draftKey } from "../../core/draft-key.js";
 import { protectDraft, releaseDraft, waitForMediaPair } from "../../services/active-temp.js";
 import fs from "node:fs";
@@ -148,6 +148,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
     cooldownMs: 3_500,
     async run(ctx, args, rawArgs) {
       if (!enabled) {
+        markCommandDenied();
         await ctx.reply("Fitur *Sound Sticker* sedang dinonaktifkan (`ENABLE_SOUND_STICKER=false`).");
         return;
       }
@@ -173,6 +174,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           drafts.delete(key);
           await ctx.reply("Draft Stiker Sound berhasil dibatalkan.");
         } else {
+          markInvalidInput();
           await ctx.reply("Tidak ada draft Stiker Sound yang aktif.");
         }
         return;
@@ -263,6 +265,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         if (existingDraft.storedKind === "visual" && isAudioLike(pickedMedia)) {
           if (!fs.existsSync(existingDraft.filePath)) {
             drafts.delete(key);
+            markInvalidInput();
             await ctx.reply(
               `⚠️ File draf visual Langkah 1 sudah kedaluwarsa. Silakan kirim/reply ulang visual dengan \`${defaultPrefix}${name}\`.`,
             );
@@ -329,6 +332,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
         if (existingDraft.storedKind === "audio" && isVisualLike(pickedMedia)) {
           if (!fs.existsSync(existingDraft.filePath)) {
             drafts.delete(key);
+            markInvalidInput();
             await ctx.reply(
               `⚠️ File draf audio Langkah 1 sudah kedaluwarsa. Silakan reply ulang audio/VN dengan \`${defaultPrefix}${name}\`.`,
             );
@@ -537,6 +541,7 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
           ? "Auto Crop 1:1 Tengah"
           : "Utuh Tanpa Crop (Rasio Asli)";
 
+      markInvalidInput();
       await ctx.reply(
         [
           `🔊 *WhatsApp Beta Sound Sticker — ${modeBadge}*`,

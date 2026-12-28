@@ -104,7 +104,7 @@ export class CommandRouter {
       : ctx.isGroup && !control ? this.store.grants.capture(ctx.chatId) : undefined;
     const rawArgs = withoutPrefix.slice(parts[0]!.length).trim();
     return groupAccess.run(grant, async () => {
-      const trace = this.incidents || this.wrapped ? new CommandTrace(command.name) : undefined;
+      const trace = this.incidents || this.wrapped || this.history || this.audit ? new CommandTrace(command.name) : undefined;
       // The gate stays closed until all access and throttle checks pass.
       if (trace) trace.outcome = "denied";
       try {
@@ -272,8 +272,9 @@ export class CommandRouter {
             if (cancelYt && !ctx.quoted) this.checkingYoutube.delete(owner);
             let issue: string | undefined;
             try {
-              issue = this.quota.check(command.name, args, !!(ctx.media ?? ctx.quoted?.media), ctx)
-                ?? (this.preflight && await this.preflight(command.name, args, ctx));
+              issue = this.quota.check(command.name, args, !!(ctx.media ?? ctx.quoted?.media), ctx);
+              if (issue && trace) trace.outcome = "limited";
+              issue ??= this.preflight && await this.preflight(command.name, args, ctx);
               if (token && this.checkingYoutube.get(owner) !== token) {
                 if (trace) trace.outcome = "cancelled";
                 return true;
@@ -303,14 +304,15 @@ export class CommandRouter {
       const durationMs = Date.now() - startedAt;
       if (trace) trace.durationMs = durationMs;
       if (!failed) this.store.incrementCommandStat(command.name);
+      const outcome = trace?.result().outcome;
       this.audit?.record({
         actorId: ctx.senderId,
         actorName: ctx.pushName,
         action: "COMMAND",
         target: cmdLabel,
-        status: failed ? "failed" : "ok",
+        status: outcome === "denied" || outcome === "limited" ? outcome : failed ? "failed" : "ok",
         severity: failed ? "warning" : "info",
-        detail: { durationMs, category: command.category, ...(trace && { execution: trace.id, outcome: trace.result().outcome }), ...(auditId ? { auditId } : {}) },
+        detail: { durationMs, category: command.category, ...(trace && { execution: trace.id, outcome }), ...(auditId ? { auditId } : {}) },
       });
       this.logger?.info(
         { cmd: command.name, durationMs },

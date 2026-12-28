@@ -1,4 +1,4 @@
-import { markCommandDenied } from "../../services/health/command-perf.js";
+import { markCommandDenied, markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 import type { BotDatabase } from "../../services/db/store.js";
@@ -87,6 +87,7 @@ export function createWhitelistCommand(
         const parsed = parseAddTargetInput(rawRest);
 
         if (parsed.kind === "empty") {
+          markInvalidInput();
           await ctx.reply(
             `⚠️ Masukkan nomor atau nama grup. Contoh: \`${defaultPrefix}add 6281234567890 Teman\` atau \`${defaultPrefix}add Keluarga Besar\``,
           );
@@ -164,6 +165,7 @@ export function createWhitelistCommand(
         }
 
         if (!groupProviders?.listParticipatingGroups) {
+          markInvalidInput();
           await ctx.reply(
             `⚠️ Gunakan \`${defaultPrefix}add <jid@g.us>\` atau ketik \`${defaultPrefix}add\` langsung di dalam grup.`,
           );
@@ -173,6 +175,7 @@ export function createWhitelistCommand(
         const groups = await groupProviders.listParticipatingGroups();
         const match = matchParticipatingGroups(groups, parsed.groupQuery);
         if (match.kind === "none") {
+          markInvalidInput();
           await ctx.reply(
             `Tidak ditemukan grup yang diikuti bot dengan nama *"${parsed.groupQuery}"*.`,
           );
@@ -182,6 +185,7 @@ export function createWhitelistCommand(
           const lines = match.candidates.slice(0, 10).map((g, idx) => {
             return `${idx + 1}. *${g.subject}* — \`${g.jid}\``;
           });
+          markInvalidInput();
           await ctx.reply(
             `⚠️ Ditemukan *${match.candidates.length} grup* mirip *"${parsed.groupQuery}"*:\n${lines.join("\n")}\n\nKetik nama lebih spesifik atau gunakan JID grup.`,
           );
@@ -213,6 +217,7 @@ export function createWhitelistCommand(
       if (sub === "del" || sub === "rm" || sub === "remove") {
         const rawTarget = args.slice(1).join(" ").trim();
         if (!rawTarget) {
+          markInvalidInput();
           await ctx.reply(
             `⚠️ Masukkan nomor telepon, nama grup, atau JID grup. Contoh: \`${defaultPrefix}wl del 6281234567890\` atau \`${defaultPrefix}wl del Keluarga Besar\``,
           );
@@ -223,6 +228,7 @@ export function createWhitelistCommand(
         if (parsed.kind === "phone" && parsed.note === "") {
           const removed = store.removeWhitelistedUser(parsed.pnJid);
           if (!removed) {
+            markInvalidInput();
             await ctx.reply(`Nomor *${parsed.digits}* tidak ditemukan di daftar whitelist.`);
             return;
           }
@@ -268,6 +274,7 @@ export function createWhitelistCommand(
           const candidateLines = groupRemoval.ambiguous.map(
             (g, idx) => `${idx + 1}. *${g.name}* — \`${g.jid}\``,
           );
+          markInvalidInput();
           await ctx.reply(
             [
               `⚠️ Ada *${groupRemoval.ambiguous.length} grup whitelist* yang cocok dengan *"${rawTarget}"*:`,
@@ -279,12 +286,14 @@ export function createWhitelistCommand(
           return;
         }
 
+        markInvalidInput();
         await ctx.reply(
           `Target *"${rawTarget}"* tidak ditemukan di daftar whitelist user maupun grup.`,
         );
         return;
       }
 
+      markInvalidInput();
       await ctx.reply("❓ Sub-perintah tidak dikenal. Gunakan `add`, `del`, atau `list`.");
     },
   };

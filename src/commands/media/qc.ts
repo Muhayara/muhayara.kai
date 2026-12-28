@@ -1,5 +1,5 @@
 import { sendConfirmed } from "../../core/delivery.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput, markCommandDenied } from "../../services/health/command-perf.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type { BotContext, Command } from "../../core/types.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
@@ -169,6 +169,7 @@ export function createQcCommand(
       const finalText = argText || quotedText;
 
       if (!finalText) {
+        markInvalidInput();
         await ctx.reply(
           [
             "💬 *Quote Chat Bubble Sticker (`.qc`)*",
@@ -184,6 +185,7 @@ export function createQcCommand(
 
       // Cegah bypass menimpa pesan milik owner melalui `.qc Nama | pesan baru`
       if (ctx.quoted && argText.length > 0 && (await isQuotedOwnerMessage(ctx))) {
+        markCommandDenied();
         await ctx.react("🚫").catch(() => {});
         await ctx.reply(OWNER_PROTECTED_MESSAGE);
         return;
@@ -218,6 +220,7 @@ export function createQcTimpaCommand(
       const { theme, rest: replacementText } = parseThemePrefix(rawArgs);
 
       if (!ctx.quoted || !replacementText) {
+        markInvalidInput();
         await ctx.reply(
           [
             "💬 *Quote Chat Timpa Pesan (`.qct` / `.qctimpa`)*",
@@ -230,6 +233,7 @@ export function createQcTimpaCommand(
       }
 
       if (await isQuotedOwnerMessage(ctx)) {
+        markCommandDenied();
         await ctx.react("🚫").catch(() => {});
         await ctx.reply(OWNER_PROTECTED_MESSAGE);
         return;

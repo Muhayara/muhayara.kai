@@ -1,3 +1,4 @@
+import { markInvalidInput, markCommandDenied } from "../../services/health/command-perf.js";
 import type { Command, GroupSettingAction } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 
@@ -31,6 +32,7 @@ export function createGroupSettingCommand(
 
       const isBotAdmin = (await ctx.group?.isBotAdmin()) ?? false;
       if (!isBotAdmin) {
+        markCommandDenied();
         await ctx.reply(
           "⚠️ Bot harus dijadikan *Admin Grup* terlebih dahulu di HP Anda untuk mengubah pengaturan grup.",
         );
@@ -55,6 +57,7 @@ export function createGroupSettingCommand(
       }
 
       if (!action) {
+        markInvalidInput();
         await ctx.reply(
           `❓ Argumen tidak dikenal. Gunakan \`${defaultPrefix}group <admin|semua|open|close|lock|unlock>\`.`,
         );

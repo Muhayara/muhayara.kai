@@ -1,4 +1,4 @@
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput, markCommandLimited } from "../../services/health/command-perf.js";
 import { onAccessRevoked, requireAccess } from "../../services/group-access.js";
 import type { PdfApi } from "../../services/media/ilovepdf.js";
 import { z } from "zod";
@@ -112,7 +112,7 @@ export class PdfBatches {
       return;
     }
     const parsed = action.safeParse(!arg && !photo && valid ? "tambah" : arg);
-    if (!parsed.success) { await ctx.reply(hint); return; }
+    if (!parsed.success) { markInvalidInput(); await ctx.reply(hint); return; }
     const op = parsed.data;
     const key = mode + draftKey(ctx);
     const current = this.drafts.get(key);
@@ -120,19 +120,21 @@ export class PdfBatches {
       await ctx.reply(current ? summary(current, cmd) : `Belum ada draf. Gunakan ${cmd} mulai.`, { linkPreview: false });
       return;
     }
-    if (current?.busy) { await ctx.reply("Draf masih diproses. Tunggu sampai pekerjaan sebelumnya selesai."); return; }
+    if (current?.busy) { markCommandLimited(); await ctx.reply("Draf masih diproses. Tunggu sampai pekerjaan sebelumnya selesai."); return; }
     if (op === "mulai" && current) {
+      markInvalidInput();
       await ctx.reply(`Draf masih aktif. Gunakan ${cmd} status atau ${cmd} batal.`);
       return;
     }
     if (op === "batal" || op === "selesai") {
-      if (!current) { await ctx.reply(`Belum ada draf. Gunakan ${cmd} mulai.`); return; }
+      if (!current) { markInvalidInput(); await ctx.reply(`Belum ada draf. Gunakan ${cmd} mulai.`); return; }
       if (op === "batal") {
         this.discard(key, current);
         await ctx.reply("Draf dibatalkan dan berkas sementara dihapus.");
         return;
       }
       if (current.items.length < (photo ? 1 : 2)) {
+        markInvalidInput();
         await ctx.reply(`Tambahkan minimal ${photo ? "1 foto" : "2 PDF"} dengan ${cmd} tambah.`);
         return;
       }
@@ -149,8 +151,8 @@ export class PdfBatches {
       }
       return;
     }
-    if ((op === "tambah" || input) && !valid) { await ctx.reply(hint); return; }
-    if (!current && this.drafts.size >= 12) { await ctx.reply("Draf PDF sedang penuh. Coba beberapa menit lagi."); return; }
+    if ((op === "tambah" || input) && !valid) { markInvalidInput(); await ctx.reply(hint); return; }
+    if (!current && this.drafts.size >= 12) { markCommandLimited(); await ctx.reply("Draf PDF sedang penuh. Coba beberapa menit lagi."); return; }
     const batch: Batch = current ?? { items: [], busy: false };
     if (!current) batch.detach = onAccessRevoked(() => {
       if (batch.busy) {

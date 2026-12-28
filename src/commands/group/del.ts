@@ -1,4 +1,5 @@
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput, markCommandDenied } from "../../services/health/command-perf.js";
+import { DeliveryError } from "../../core/delivery.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 
@@ -17,6 +18,7 @@ export function createDelCommand(
     cooldownMs: 1_500,
     async run(ctx) {
       if (!ctx.quoted?.stanzaId) {
+        markInvalidInput();
         await ctx.reply(
           `Balas (reply) pesan yang ingin dihapus dengan perintah \`${defaultPrefix}del\`.`,
         );
@@ -29,7 +31,7 @@ export function createDelCommand(
       if (!isOwnBotMsg) {
         const isBotAdmin = (await ctx.group?.isBotAdmin()) ?? false;
         if (!isBotAdmin) {
-          markCommandFailure();
+          markCommandDenied();
           await ctx.reply(
             "⚠️ Bot harus dijadikan *Admin Grup* terlebih dahulu di HP Anda untuk menghapus pesan anggota lain.",
           );
@@ -44,7 +46,7 @@ export function createDelCommand(
         ...(isOwnBotMsg ? {} : { participant: ctx.quoted.senderId }),
       }).catch(() => "unconfirmed" as const) ?? "unconfirmed";
       const accepted = result === "accepted";
-      if (!accepted) markCommandFailure();
+      if (!accepted) markCommandFailure(new DeliveryError(result));
 
       audit?.record({
         actorId: ctx.senderId,

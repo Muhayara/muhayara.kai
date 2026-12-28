@@ -1,10 +1,12 @@
 import { requireAccess, withGroupSignal } from "../group-access.js";
 import { ranked, beginProvider, providerSkipped } from "./provider-metrics.js";
 import { ProviderHealth, retryDelay } from "./provider-health.js";
-import fs from "node:fs";
+import { openAsBlob } from "node:fs";
+import { mkdir, open, rm } from "node:fs/promises";
+import { z } from "zod";
 import path from "node:path";
 import type { Logger } from "pino";
-import { DEFAULT_HTTP_HEADERS, readProviderJson, streamHttpDownload } from "./url-guard.js";
+import { DEFAULT_HTTP_HEADERS, readProviderJson, safeFetchFollowingRedirects, FileTooLargeError } from "./url-guard.js";
 
 const JEREXD_BASE_URL = "https://api.jerexd.my.id";
 const AUTH_QUOTA_COOLDOWN_MS = 10 * 60_000; // 10 menit saat HTTP 401/403 (limit akun habis)
@@ -206,6 +208,75 @@ function extractImageUrlFromJsonPayload(payload: unknown): string | null {
   return null;
 }
 
+const imageJsonLimit = 256 * 1024;
+const imagePayload = z.record(z.string(), z.unknown());
+const imageLimit = () => new FileTooLargeError("Ukuran respons gambar melebihi batas.");
+
+// Direct binary or a small JSON envelope. Never buffer the original upload or
+// a binary response in memory. The byte count also applies after decompression.
+async function receiveImage(res: Response, destination: string, maxBytes: number, allowJson: boolean) {
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error("Respons gambar kosong.");
+  const declared = Number(res.headers.get("content-length") ?? NaN);
+  let json = /json/i.test(res.headers.get("content-type") ?? "");
+  let length = 0;
+  let file: Awaited<ReturnType<typeof open>> | undefined;
+  let complete = false;
+  let header = Buffer.alloc(0);
+  const jsonLimit = Math.min(maxBytes, imageJsonLimit);
+  let envelope: Buffer | undefined;
+  try {
+    if (declared > (json ? jsonLimit : maxBytes)) throw imageLimit();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value.byteLength) continue;
+      requireAccess();
+      if (!length && [9, 10, 13, 32, 123, 91].includes(value[0]!)) json = true;
+      length += value.byteLength;
+      const limit = json ? jsonLimit : maxBytes;
+      if (declared > limit || length > limit) throw imageLimit();
+      if (json) {
+        if (!allowJson) throw new Error("Tautan hasil tidak mengembalikan gambar.");
+        envelope ??= Buffer.allocUnsafe(jsonLimit);
+        envelope.set(value, length - value.byteLength);
+        continue;
+      }
+      if (!file) {
+        await mkdir(path.dirname(destination), { recursive: true });
+        file = await open(destination, "wx", 0o600);
+      }
+      if (header.length < 12) header = Buffer.concat([header, value.subarray(0, 12 - header.length)]);
+      await file.writeFile(value);
+    }
+    if (!length || (!res.headers.has("content-encoding") && Number.isFinite(declared) && length !== declared))
+      throw new Error("Respons gambar kosong atau tidak lengkap.");
+    if (envelope) {
+      let payload: unknown;
+      try { payload = JSON.parse(envelope.toString("utf8", 0, length)); }
+      catch { throw new Error("Respons JSON gambar tidak valid."); }
+      const parsed = imagePayload.safeParse(payload);
+      const url = parsed.success && extractImageUrlFromJsonPayload(parsed.data);
+      if (!url) throw new Error("Respons JereXD tidak berisi URL gambar.");
+      return url;
+    }
+    const magic = header.toString("hex");
+    if (!file || !(magic.startsWith("89504e470d0a1a0a") || magic.startsWith("ffd8ff") ||
+      /^52494646.{8}57454250/.test(magic) || /^47494638(37|39)61/.test(magic)))
+      throw new Error("Format gambar hasil tidak didukung.");
+    await file.close();
+    complete = true;
+    return null;
+  } finally {
+    if (!complete) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+    if (file && !complete) {
+      await file.close().catch(() => {});
+      await rm(destination, { force: true });
+    }
+  }
+}
+
 export class JereXdKeyPool {
   readonly health = new ProviderHealth();
   private readonly keys: readonly string[];
@@ -395,11 +466,11 @@ export class JereXdKeyPool {
       throw new Error("API Key JereXD belum diisi di `.env` (tambahkan `jere_xd1` / `JEREXD_API_KEYS`).");
     }
 
-    const fileBuf = fs.readFileSync(params.inputFilePath);
     const ext = path.extname(params.inputFilePath).toLowerCase();
     const inputMime =
       ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
-    const fileName = `upload${ext || ".jpg"}`;
+    const fileName = "upload." + (inputMime === "image/jpeg" ? "jpg" : inputMime.slice(6));
+    const source = await openAsBlob(params.inputFilePath, { type: inputMime });
     const maxBytes = params.maxBytes ?? 35 * 1024 * 1024;
     const timeoutMs = params.timeoutMs ?? 45_000;
     let lastError: Error | null = null;
@@ -414,7 +485,7 @@ export class JereXdKeyPool {
 
       try {
         const form = new FormData();
-        form.append("file", new Blob([fileBuf], { type: inputMime }), fileName);
+        form.append("file", source, fileName);
 
         requireAccess();
         const res = await fetch(fullUrl, {
@@ -441,6 +512,7 @@ export class JereXdKeyPool {
           continue;
         }
         if (!res.ok) {
+          void res.body?.cancel().catch(() => {});
           lastError = new Error(`JereXD HTTP ${res.status} pada ${params.path}`);
           if (res.status === 502 || res.status === 503 || res.status === 504) {
             continue;
@@ -448,51 +520,22 @@ export class JereXdKeyPool {
           break;
         }
 
-        const rawBytes = Buffer.from(await res.arrayBuffer());
-        const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
-        const isBinaryImage =
-          contentType.startsWith("image/") ||
-          (rawBytes.length > 8 &&
-            ((rawBytes[0] === 0x89 && rawBytes[1] === 0x50 && rawBytes[2] === 0x4e) || // PNG
-              (rawBytes[0] === 0xff && rawBytes[1] === 0xd8))); // JPEG
-
-        if (isBinaryImage) {
-          if (rawBytes.length > maxBytes) {
-            throw new Error("Ukuran gambar hasil AI melebihi batas pengiriman.");
+        const imageUrl = await receiveImage(res, params.destFilePath, maxBytes, true);
+        if (imageUrl) {
+          const { response } = await safeFetchFollowingRedirects(imageUrl, { timeoutMs });
+          if (!response.ok) {
+            await response.body?.cancel().catch(() => {});
+            throw new Error(`HTTP ${response.status} pada tautan hasil gambar.`);
           }
-          fs.mkdirSync(path.dirname(params.destFilePath), { recursive: true });
-          fs.writeFileSync(params.destFilePath, rawBytes);
-          return { filePath: params.destFilePath, meta };
+          await receiveImage(response, params.destFilePath, maxBytes, false);
         }
-
-        const jsonPayload: unknown = JSON.parse(rawBytes.toString("utf8"));
-        const imageUrl = extractImageUrlFromJsonPayload(jsonPayload);
-        if (!imageUrl) {
-          const rec = asRecord(jsonPayload);
-          const errMsg =
-            typeof rec?.error === "string"
-              ? rec.error
-              : typeof rec?.message === "string"
-                ? rec.message
-                : "Respons JereXD tidak berisi URL gambar.";
-          throw new Error(errMsg);
-        }
-
-        const ok = await streamHttpDownload({
-          url: imageUrl,
-          destPath: params.destFilePath,
-          maxBytes,
-          timeoutMs,
-        });
-        if (!ok || !fs.existsSync(params.destFilePath)) {
-          throw new Error("Gagal mengunduh berkas gambar hasil pemrosesan AI.");
-        }
-
         return { filePath: params.destFilePath, meta };
       } catch (err) {
-        lastError = err instanceof Error ? err : new Error(String(err));
+        requireAccess();
+        if (err instanceof FileTooLargeError) throw err;
+        lastError = err instanceof Error ? err : new Error("Transfer gambar gagal.");
         this.logger?.debug(
-          { keySlot: idx + 1, path: params.path, err: lastError.message },
+          { keySlot: idx + 1, path: params.path, type: lastError.name },
           "Upload multipart JereXD gagal",
         );
       }
@@ -528,6 +571,8 @@ export class JereXdKeyPool {
         });
         return { ...res, engine: attempt.engine };
       } catch (err) {
+        requireAccess();
+        if (err instanceof FileTooLargeError) throw err;
         lastErr = err instanceof Error ? err : new Error(String(err));
       }
     }
@@ -556,6 +601,8 @@ export class JereXdKeyPool {
           query: attempt.query,
         });
       } catch (err) {
+        requireAccess();
+        if (err instanceof FileTooLargeError) throw err;
         lastErr = err instanceof Error ? err : new Error(String(err));
       }
     }

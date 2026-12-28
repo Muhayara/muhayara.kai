@@ -1,4 +1,4 @@
-import { markInvalidInput } from "../../services/health/command-perf.js";
+import { markInvalidInput, markCommandLimited } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import { formatJakartaTimestamp } from "../../services/audit/audit-service.js";
 import type { BotDatabase } from "../../services/db/store.js";
@@ -7,7 +7,7 @@ import {
   parseReminderCommandInput,
 } from "../../services/scheduler/scheduler-service.js";
 
-export function createRemindCommand(store: BotDatabase, defaultPrefix: string = "."): Command {
+export function createRemindCommand(store: BotDatabase, defaultPrefix: string = ".", onScheduled?: (at: number) => void): Command {
   return {
     name: "remind",
     aliases: ["ingatkan", "reminder", "alarm"],
@@ -61,6 +61,7 @@ export function createRemindCommand(store: BotDatabase, defaultPrefix: string = 
       if (sub === "del" || sub === "hapus" || sub === "batal" || sub === "cancel") {
         const rawId = Number((args[1] ?? "").replace(/^#/, ""));
         if (!Number.isSafeInteger(rawId) || rawId <= 0) {
+          markInvalidInput();
           await ctx.reply(`⚠️ Masukkan ID pengingat yang ingin dibatalkan. Contoh: \`${defaultPrefix}remind del 1\``);
           return;
         }
@@ -69,6 +70,7 @@ export function createRemindCommand(store: BotDatabase, defaultPrefix: string = 
           group: ctx.isGroup ? ctx.chatId : undefined, owner: ctx.isOwner,
         });
         if (!ok) {
+          markInvalidInput();
           await ctx.reply(`❓ Pengingat \`#${rawId}\` tidak ditemukan atau sudah selesai.`);
           return;
         }
@@ -79,6 +81,7 @@ export function createRemindCommand(store: BotDatabase, defaultPrefix: string = 
 
       const activeCount = store.countPendingRemindersForUser(ctx.senderId);
       if (activeCount >= MAX_ACTIVE_REMINDERS_PER_USER) {
+        markCommandLimited();
         await ctx.reply(
           `⚠️ Anda sudah memiliki *${activeCount}* pengingat aktif (maksimal ${MAX_ACTIVE_REMINDERS_PER_USER}). Hapus salah satu dengan \`${defaultPrefix}remind list\` → \`${defaultPrefix}remind del <id>\`.`,
         );
@@ -86,8 +89,9 @@ export function createRemindCommand(store: BotDatabase, defaultPrefix: string = 
       }
 
       let parsed;
+      const now = Date.now();
       try {
-        parsed = parseReminderCommandInput(rawArgs);
+        parsed = parseReminderCommandInput(rawArgs, now);
       } catch (err) {
         markInvalidInput();
         await ctx.reply(`⚠️ ${err instanceof Error ? err.message : String(err)}`);
@@ -95,6 +99,7 @@ export function createRemindCommand(store: BotDatabase, defaultPrefix: string = 
       }
 
       if (!parsed) {
+        markInvalidInput();
         await ctx.reply(
           [
             "⚠️ Format waktu atau pesan belum tepat.",
@@ -110,11 +115,14 @@ export function createRemindCommand(store: BotDatabase, defaultPrefix: string = 
         message: parsed.message.slice(0, 500),
         triggerAt: parsed.triggerAtMs,
       });
+      onScheduled?.(saved.triggerAt);
+      const wibDay = (ms: number) => Math.floor((ms + 7 * 3600_000) / 86400_000);
+      const tomorrow = wibDay(saved.triggerAt) === wibDay(now) + 1;
 
       await ctx.reply(
         [
           `✅ *Pengingat \`#${saved.id}\` Dijadwalkan!*`,
-          `• *Waktu:* ${formatJakartaTimestamp(saved.triggerAt)} WIB`,
+          `• *Waktu:* ${formatJakartaTimestamp(saved.triggerAt)} WIB${tomorrow ? " (besok)" : ""}`,
           `• *Pesan:* ${saved.message}`,
         ].join("\n"),
       );

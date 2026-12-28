@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Logger } from "pino";
 import { formatJakartaTimestamp, type AuditService } from "../audit/audit-service.js";
 import type { BotDatabase, ReminderRow } from "../db/store.js";
@@ -99,8 +100,11 @@ export function parseReminderCommandInput(
         0,
       ) - WIB_OFFSET_MS;
 
-    if (candidateMs <= nowMs + 5_000) {
+    if (candidateMs <= nowMs) {
       candidateMs += 24 * 60 * 60 * 1000; // Jadwalkan besok pada jam yang sama
+    }
+    if (candidateMs - nowMs < MIN_DURATION_MS) {
+      throw new Error("Waktu pengingat minimal 10 detik dari sekarang. Pilih jam yang lebih lambat.");
     }
 
     return { triggerAtMs: candidateMs, message };
@@ -167,7 +171,8 @@ export interface SchedulerServiceDeps {
 }
 
 export class SchedulerService {
-  private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private tickTimer?: ReturnType<typeof setTimeout>;
+  private wakeAt = Infinity;
   private housekeepingTimer: ReturnType<typeof setInterval> | null = null;
   private stopping = false;
   private idle?: Promise<void>;
@@ -175,16 +180,8 @@ export class SchedulerService {
   constructor(private readonly deps: SchedulerServiceDeps) {}
 
   public start(): void {
-    if (this.tickTimer) return;
+    if (this.housekeepingTimer) return;
     this.stopping = false;
-    const intervalMs = this.deps.tickIntervalMs ?? 15_000;
-
-    void this.processDueReminders();
-
-    this.tickTimer = setInterval(() => {
-      void this.processDueReminders();
-    }, intervalMs);
-    this.tickTimer.unref?.();
 
     // Pembersihan berkala tiap 1 jam: file temp > 1 jam & sesi AI tidak aktif > 7 hari
     this.housekeepingTimer = setInterval(() => {
@@ -196,14 +193,44 @@ export class SchedulerService {
       }
     }, 60 * 60 * 1000);
     this.housekeepingTimer.unref?.();
+    void this.tick();
+  }
+
+  // New reminders can precede the next poll. Keep only the earliest deadline.
+  // Bind outside message processing so the timer never inherits a user's grant or trace.
+  public readonly notifyReminder = AsyncLocalStorage.bind((triggerAt: number): void => {
+    if (this.stopping || !this.housekeepingTimer || triggerAt >= this.wakeAt) return;
+    clearTimeout(this.tickTimer);
+    const now = Date.now();
+    const delay = Math.max(0, Math.min(triggerAt - now, this.deps.tickIntervalMs ?? 15_000));
+    this.wakeAt = now + delay;
+    this.tickTimer = setTimeout(() => {
+      this.wakeAt = Infinity;
+      void this.tick();
+    }, delay);
+    this.tickTimer.unref();
+  });
+
+  private async tick(): Promise<void> {
+    const started = Date.now();
+    try {
+      await this.processDueReminders(started);
+      if (this.stopping) return;
+      // Already-due rows (offline/rejected) must wait for the fallback poll.
+      const next = this.deps.store.nextReminderAfter(started);
+      if (next !== undefined) this.notifyReminder(next);
+    } catch {
+      this.deps.logger.warn("Pemeriksaan pengingat gagal, akan dicoba kembali.");
+    } finally {
+      this.notifyReminder(Date.now() + (this.deps.tickIntervalMs ?? 15_000));
+    }
   }
 
   public stop(): Promise<void> {
     this.stopping = true;
-    if (this.tickTimer) {
-      clearInterval(this.tickTimer);
-      this.tickTimer = null;
-    }
+    clearTimeout(this.tickTimer);
+    this.tickTimer = undefined;
+    this.wakeAt = Infinity;
     if (this.housekeepingTimer) {
       clearInterval(this.housekeepingTimer);
       this.housekeepingTimer = null;

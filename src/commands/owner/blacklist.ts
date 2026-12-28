@@ -1,3 +1,4 @@
+import { markInvalidInput, markCommandDenied } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 import type { BotDatabase } from "../../services/db/store.js";
@@ -120,17 +121,20 @@ export function createBlacklistCommand(params: {
               .slice(0, 8)
               .map((g, i) => `${i + 1}. *${g.subject}* — \`${g.jid}\``)
               .join("\n");
+            markInvalidInput();
             await ctx.reply(
               `⚠️ Ditemukan lebih dari satu grup cocok untuk *"${query}"*. Pakai JID persisnya:\n${list}`,
             );
             return;
           } else {
+            markInvalidInput();
             await ctx.reply(
               `❌ Grup *"${query}"* tidak ditemukan. Ketik \`${prefix}bl\` langsung di dalam grup atau masukkan JID \`...@g.us\`.`,
             );
             return;
           }
         } else {
+          markInvalidInput();
           await ctx.reply(
             `Gunakan \`${prefix}bl\` di dalam grup, atau \`${prefix}bl add <nama_grup | jid@g.us>\` dari DM.`,
           );
@@ -170,6 +174,7 @@ export function createBlacklistCommand(params: {
       }
 
       if (!targetQuery) {
+        markInvalidInput();
         await ctx.reply(
           `Masukkan nomor/nama/JID grup yang ingin dibuka dari blacklist, contoh: \`${prefix}bl del 1\` atau cek \`${prefix}bl list\`.`,
         );
@@ -181,17 +186,20 @@ export function createBlacklistCommand(params: {
         const list = ambiguous
           .map((g, i) => `${i + 1}. *${g.name}* — \`${g.jid}\``)
           .join("\n");
+        markInvalidInput();
         await ctx.reply(`⚠️ Lebih dari satu grup cocok. Pilih JID yang spesifik:\n${list}`);
         return;
       }
 
       if (!removed) {
         if (isGroupJid(targetQuery) && envSet.has(targetQuery)) {
+          markCommandDenied();
           await ctx.reply(
             `⚠️ Grup \`${targetQuery}\` diblacklist permanen lewat \`BLACKLISTED_GROUPS\` di \`.env.self\`. Hapus dari \`.env.self\` untuk membukanya.`,
           );
           return;
         }
+        markInvalidInput();
         await ctx.reply(`❌ Grup *"${targetQuery}"* tidak ada di daftar blacklist.`);
         return;
       }

@@ -17,7 +17,7 @@ import { type MediaFireParts, UnsafeResumeError, resumeMediaFire, mediaFirePart,
 import { fetchSticker, renderSticker, stickerType, telegramPack, tikTokPack,
   type Pack, type StickerSource } from "../../services/downloader/sticker-packs.js";
 import { FileTooLargeError } from "../../services/downloader/url-guard.js";
-import { markCommandFailure, markInvalidInput } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput, markCommandLimited } from "../../services/health/command-perf.js";
 import { LocalMediaError } from "../../services/media/local-media.js";
 import { readMediaInfo } from "../../services/media/media-info.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
@@ -221,7 +221,7 @@ export function packCommand(name: PackCmd, dl: PublicDownloads, tools: StickerTo
     description: tg ? "Pilih stiker paket Telegram. Opsi api memakai JereXD." : "Pilih stiker dari komentar video TikTok publik.",
     async run(ctx, args) {
       const key = draftKey(ctx);
-      if (busy.has(key)) { await ctx.reply("Permintaan paket sebelumnya masih berjalan."); return; }
+      if (busy.has(key)) { markCommandLimited(); await ctx.reply("Permintaan paket sebelumnya masih berjalan."); return; }
       const api = tg && args[0] === "api";
       const raw = args[api ? 1 : 0];
       if (!raw) { markInvalidInput(); await ctx.reply("Gunakan " + prefix + usage); return; }
