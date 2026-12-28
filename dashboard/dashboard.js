@@ -293,7 +293,8 @@ const transitions={start:"Proses dimulai",online:"WhatsApp terhubung",offline:"K
 const version=v=>v==="unknown"?"Tidak diketahui":esc(v);
 function deploymentRows(events) {
   return events.map(e=>`<div class="backupEvent"><span><b>${version(e.from)} → ${version(e.to)}</b><small>${date(e.at)} WIB</small></span>
-    <span>${e.result==="success"?chip("Terpasang","teal"):chip("Gagal","red")+`<small>${releaseSteps[e.step]}</small>`}</span></div>`).join("");
+    <span>${e.result==="success"?chip("Terpasang","teal"):chip("Gagal","red")+`<small>${releaseSteps[e.step]}</small>`+
+      (e.rollback==="restored"?chip("Versi lama pulih","teal"):e.rollback==="failed"?chip("Periksa rollback","red"):"")}</span></div>`).join("");
 }
 function processRows(events) {
   return events.map(e=>row(`${transitions[e.state]}<small>${date(e.at)} WIB</small>`,version(e.build))).join("");

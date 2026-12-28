@@ -25,7 +25,7 @@ const output = (command, ...args) => run(command, args, {
   stdio: ["inherit", "pipe", "inherit"], encoding: "utf8",
 });
 const git = (...args) => output("git", ...args).trim();
-const active = unit => spawnSync("systemctl", ["is-active", "--quiet", unit]).status === 0;
+const active = unit => spawnSync("systemctl", ["is-active", "--quiet", unit], {timeout: 3000}).status === 0;
 const property = name => output("systemctl", "show", "-p", name, "--value", bot).trim();
 
 async function setupShortcut() {
@@ -88,10 +88,10 @@ async function backup() {
   const { status } = spawnSync("bash", ["scripts/backup-db.sh"], { env, stdio: "inherit" });
   if (status === 2) console.warn("Drive gagal. Update lanjut karena arsip lokal sudah terverifikasi.");
   else check(status === 0, status === 75 ? "Backup lain sedang berjalan. Coba lagi nanti." : "Backup lokal gagal.");
+  return join(dirname(config.DB_PATH?.trim() || "data/bot.db"), "wa-health.json");
 }
 
-// Record only attempts with a known target. A checkout may already have advanced
-// after a failed validation, so never infer the previous installed build from HEAD.
+// A manual checkout may differ from the installed build. Capture both separately.
 let attempt;
 function previousBuild() {
   try {
@@ -124,6 +124,77 @@ async function recordUpdate(result) {
   finally { try { if (temp) rmSync(temp,{recursive:true,force:true}); } catch { /* best effort */ } }
 }
 
+function heartbeat(file, build, since) {
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > 1024 * 1024) return;
+    const { monitoring, updatedAtMs, state, connected } = JSON.parse(readFileSync(file, "utf8"));
+    // queueEpoch is the process start time, even when the new and old SHA coincide.
+    if (monitoring?.build === build && Number.isSafeInteger(monitoring.queueEpoch)
+      && monitoring.queueEpoch >= since && Number.isSafeInteger(updatedAtMs)
+      && updatedAtMs >= monitoring.queueEpoch && updatedAtMs <= Date.now()
+      && ((state === "open" && connected === true) || (state === "reconnecting" && connected === false))) {
+      return { connected };
+    }
+  } catch { /* The process may still be starting. */ }
+}
+
+async function dashboardReady() {
+  try {
+    // Fixed loopback address, no credentials and no redirects.
+    const res = await fetch("http://127.0.0.1:3847/", {
+      redirect: "error", signal: AbortSignal.timeout(1500), cache: "no-store",
+    });
+    await res.body?.cancel();
+    return res.status === 200 && res.headers.get("content-type")?.startsWith("text/html");
+  } catch { return false; }
+}
+
+function mainPid(unit) {
+  const result = spawnSync("systemctl", ["show", "-p", "MainPID", "--value", unit],
+    { encoding: "utf8", timeout: 3000 });
+  const pid = result.stdout?.trim();
+  check(result.status === 0 && /^[1-9]\d*$/.test(pid), `${unit} tidak memiliki proses aktif.`);
+  return pid;
+}
+
+let interrupted = false;
+async function restartAndVerify(units, file, build, recovering = false) {
+  const since = Date.now();
+  run("sudo", ["systemctl", "restart", ...units]);
+  const pids = units.map(mainPid);
+  const deadline = performance.now() + 30_000;
+  let readySince;
+  let reason;
+  do {
+    check(recovering || !interrupted, "Update diinterupsi.");
+    check(units.every((unit, i) => mainPid(unit) === pids[i]), "Proses berubah selama pemeriksaan.");
+    const beat = heartbeat(file, build, since);
+    if (!beat || (units.includes(dashboard) && !await dashboardReady())) {
+      readySince = undefined;
+      reason = !beat ? "Heartbeat baru untuk rilis ini belum diterima." : "Dashboard lokal tidak merespons.";
+    } else {
+      readySince ??= performance.now();
+      if (performance.now() - readySince >= 5000) {
+        check(units.every((unit, i) => active(unit) && mainPid(unit) === pids[i]), "Layanan tidak stabil.");
+        if (!beat.connected) console.warn("Proses siap, koneksi WhatsApp masih menunggu. Periksa .ping di DM Owner.");
+        return;
+      }
+      reason = "Layanan belum stabil selama lima detik.";
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  } while (performance.now() < deadline);
+  throw Error(reason);
+}
+
+function restoreCheckout(head, target) {
+  const current = git("rev-parse", "HEAD");
+  check(git("branch", "--show-current") === "main" && !git("status", "--porcelain")
+    && (current === target || current === head), "Checkout berubah saat update. Perubahan lokal dipertahankan.");
+  if (current !== head) run("git", ["reset", "--keep", head]);
+  check(git("rev-parse", "HEAD") === head, "Checkout lama tidak terkonfirmasi.");
+}
+
 async function update() {
   check(process.argv.length === (setup ? 3 : 2), "Gunakan ~/update-wa atau ~/update-wa --setup.");
   console.log("[1/5] Memastikan akun, folder dan layanan Bot 1 sesuai.");
@@ -141,8 +212,13 @@ async function update() {
   attempt = {from:previousBuild(),to:target.slice(0,10),step:"check"};
   check(spawnSync("git", ["merge-base", "--is-ancestor", head, target]).status === 0,
     "Riwayat Git berbeda. Update otomatis dihentikan.");
-  const changes = git("diff", "--name-only", head, target, "--", ".env.example", "requirements-pdf.txt", "deploy/systemd");
+  const changes = git("diff", "--name-only", head, target, "--", ".env.example", "requirements-pdf.txt",
+    "requirements-redact.txt", "deploy/systemd");
   check(!changes, `Periksa perubahan konfigurasi atau dependensi melalui DEPLOY.md sebelum rilis.\n${changes}`);
+  check(!git("diff", "--name-only", head, target, "--", "deploy/rollback-generation"),
+    "Generasi data berubah (deploy/rollback-generation). Perlu migrasi manual sesuai DEPLOY.md.");
+  check(!git("ls-tree", "--name-only", target, "--", ".env", ".env.self", "data", "data-self", "dist", "node_modules"),
+    "Rilis menyertakan jalur privat atau hasil pemasangan. Update dibatalkan.");
   const marker = "dist/.wa-bot-deployed";
   const built = "dist/build-info.json";
   const label = target.slice(0, 7);
@@ -159,46 +235,85 @@ async function update() {
   const gitDir = git("rev-parse", "--absolute-git-dir");
   const deps = git("diff", "--name-only", head, target, "--", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml");
   check(!deps, "Dependensi berubah. Minta AI menyiapkan dependensi rilis sebelum update. VPS tidak menjalankan pnpm.");
+  check(lstatSync("dist", {throwIfNoEntry:false})?.isDirectory() && entriesReady() && attempt.from !== "unknown",
+    "Build sebelumnya tidak lengkap. Periksa dist dan build-info.json sebelum update.");
   console.log("[3/5] Membuat backup terverifikasi dan memakai pengaturan Google Drive yang sudah ada.");
   attempt.step = "backup";
-  await backup();
+  const healthFile = await backup();
   console.log(`[4/5] Memasang rilis ${label} dari laptop tanpa kompilasi di VPS.`);
-  attempt.step = "merge";
-  run("git", ["merge", "--quiet", "--ff-only", "--no-overwrite-ignore", target]);
-  check(git("rev-parse", "HEAD") === target, "Versi checkout tidak sesuai.");
-  const stage = mkdtempSync(join(gitDir, "wa-bot-stage-"));
-  let installed = false;
-  const old = join(gitDir, "wa-bot-previous-dist");
+  const units = withDashboard ? [bot, dashboard] : [bot];
+  check(git("branch", "--show-current") === "main" && git("rev-parse", "HEAD") === head && !git("status","--porcelain"),
+    "Checkout berubah saat backup. Perubahan lokal dipertahankan.");
+  const work = mkdtempSync(join(gitDir, "wa-bot-stage-"));
+  const stage = join(work, "candidate");
+  const old = join(work, "previous");
+  let moved = false, installed = false;
+  const interrupt = () => { interrupted = true; };
+  const signals = ["SIGHUP", "SIGINT", "SIGTERM"];
+  for (const signal of signals) process.on(signal, interrupt);
   try {
+    attempt.step = "merge";
+    run("git", ["merge", "--quiet", "--ff-only", "--no-overwrite-ignore", target]);
+    check(git("rev-parse", "HEAD") === target, "Versi checkout tidak sesuai.");
     attempt.step = "validate";
     const info = unpack("release.json", stage, target);
     check(existsSync(join(stage, "index.js")) && (!withDashboard || existsSync(join(stage, "dashboard/server.js"))),
       "Paket belum lengkap.");
     check(spawnSync(process.execPath, ["--input-type=module", "-e",
       "const {parseEnv} = await import(process.argv[1]); parseEnv();", join(stage, "config/env.js")],
-      { stdio: "ignore" }).status === 0, "Konfigurasi Bot 1 gagal divalidasi. Periksa .env sebelum restart.");
-    const units = withDashboard ? [bot, dashboard] : [bot];
+      { stdio: "ignore", timeout: 15_000 }).status === 0, "Konfigurasi Bot 1 gagal divalidasi. Periksa .env sebelum restart.");
+    check(spawnSync(process.execPath, ["scripts/verify-rollback.mjs", stage],
+      { stdio: "ignore", timeout: 15_000 }).status === 0,
+      "Uji kompatibilitas SQLite dengan build lama gagal. Periksa migrasi sebelum rilis.");
+    check(!interrupted && git("rev-parse", "HEAD") === target && !git("status","--porcelain"),
+      "Update diinterupsi atau checkout berubah saat validasi.");
     console.log(`[5/5] Memuat kode baru dengan restart ${withDashboard ? "Bot 1 dan dashboard aktif" : "Bot 1"}.`);
     attempt.step = "install";
-    if (existsSync("dist")) {
-      rmSync(old, { recursive: true, force: true });
-      renameSync("dist", old);
-    }
-    try { renameSync(stage, "dist"); installed = true; }
-    catch (err) {
-      if (existsSync(old)) renameSync(old, "dist");
-      throw err;
-    }
+    renameSync("dist", old);
+    moved = true;
+    renameSync(stage, "dist");
+    installed = true;
     attempt.step = "restart";
-    run("sudo", ["systemctl", "restart", ...units]);
-    for (const unit of units) check(active(unit), `${unit} belum aktif. Periksa status layanan.`);
-    writeFileSync(marker, target + "\n" + info);
+    await restartAndVerify(units, healthFile, attempt.to);
+    check(!interrupted, "Update diinterupsi.");
+    writeFileSync(marker, target + "\n" + info, { flag: "wx" });
+    // Retaining an extra copy is best effort and outside the activation decision.
+    try {
+      const archive = join(gitDir, "wa-bot-previous-dist");
+      rmSync(archive, {recursive:true,force:true});
+      renameSync(old, archive);
+      moved = false;
+    } catch { console.warn("Build lama tetap tersimpan di", old); }
+  } catch (error) {
+    console.warn("Rilis gagal. Memeriksa pemulihan versi sebelumnya.");
+    try {
+      if (installed) renameSync("dist", stage);
+      if (moved) {
+        renameSync(old, "dist");
+        moved = false;
+      }
+      restoreCheckout(head, target);
+      if (installed) await restartAndVerify(units, healthFile, attempt.from, true);
+      attempt.rollback = "restored";
+      console.warn(`Versi sebelumnya ${attempt.from} dipulihkan. Update tetap berstatus gagal.`);
+    } catch (recoveryError) {
+      attempt.rollback = "failed";
+      console.error("Rollback tidak terkonfirmasi. Periksa layanan dan DEPLOY.md.", recoveryError.message);
+      if (moved) console.error("Build lama dipertahankan di", old);
+    }
+    throw error;
   } finally {
-    if (!installed) rmSync(stage, { recursive: true, force: true });
+    for (const signal of signals) process.off(signal, interrupt);
+    if (!moved) {
+      try { rmSync(work, { recursive:true, force:true }); }
+      catch { console.warn("Folder staging belum dibersihkan."); }
+    }
   }
-  if (existsSync(maintenance) && !readFileSync(maintenance).equals(readFileSync("scripts/maintain-server.sh"))) {
-    console.warn("Skrip maintenance berubah. Tinjau salinan root sesuai DEPLOY.md sebelum memperbaruinya.");
-  }
+  try {
+    if (existsSync(maintenance) && !readFileSync(maintenance).equals(readFileSync("scripts/maintain-server.sh"))) {
+      console.warn("Skrip maintenance berubah. Tinjau salinan root sesuai DEPLOY.md sebelum memperbaruinya.");
+    }
+  } catch { console.warn("Salinan maintenance tidak dapat dibandingkan."); }
   console.log(`Selesai. Rilis ${label} aktif di systemd. Cek koneksi WhatsApp dengan .ping dari DM Owner.`);
 }
 

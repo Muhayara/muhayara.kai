@@ -20,6 +20,7 @@ export const build = z.string().check(z.regex(/^(?:[0-9a-f]{10}|dev|unknown)$/))
 const releases = z.array(z.object({
   at:uint, from:build, to:z.string().check(z.regex(/^[0-9a-f]{10}$/)),
   result:z.enum(["failed","success"]), step:z.enum(["check","backup","merge","validate","install","restart"]),
+  rollback:z.optional(z.enum(["restored","failed"])),
 })).check(z.maxLength(64));
 const monitor = z.object({
   build:z.optional(build), historyMissed:z.optional(uint),

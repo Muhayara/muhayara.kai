@@ -38,11 +38,11 @@ it("keeps peaks, empty intervals and weighted latency across restart, outages an
     expect(snapshot(root,false,1,"all",now,30).history?.trend?.points.at(-1)?.total).toBe(102);
     expect(read(1).history?.trend?.points.at(-1)).toMatchObject({rss:100,cpu:15,total:1});
     const file = join(root,"diagnostics","deployments.json");
-    const releases = [{at:now,from:"0123456789",to:"abcde12345",result:"failed",step:"restart",raw:"privateString"}];
+    const releases = [{at:now,from:"0123456789",to:"abcde12345",result:"failed",step:"restart",rollback:"restored",raw:"privateString"}];
     writeFileSync(file,JSON.stringify(releases));
     writeFileSync(join(root,"wa-health.json"),JSON.stringify({connected:true,updatedAtMs:now,
       monitoring:{profile:"web",uptime:9,rss:91,providers:[],categories:{},build:"0123456789"}}));
-    expect(read(1).service).toMatchObject({build:"0123456789",releases:[{step:"restart",result:"failed"}]});
+    expect(read(1).service).toMatchObject({build:"0123456789",releases:[{step:"restart",result:"failed",rollback:"restored"}]});
     expect(JSON.stringify(read(1))).not.toContain("privateString");
     expect(snapshot(root,false,1,"all",now+4*minute).service.build).toBeNull();
     writeFileSync(file,JSON.stringify([{...releases[0],to:"privateString"}]));

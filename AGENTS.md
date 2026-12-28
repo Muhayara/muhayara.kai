@@ -50,6 +50,7 @@
   5. `git status --short` *(pastikan `.env` dan `data/` tidak ikut ter-stage)*
 - **Wajib Saran Commit:** Di akhir respons yang mengubah file, selalu sertakan saran perintah `git add` & `git commit` berformat **Conventional Commits** (jangan commit/push otomatis tanpa diminta).
 - **Update Bot 1.** AI menjalankan seluruh proses pnpm di laptop, termasuk build akhir sesudah perubahan sumber. Sertakan `release.json` dalam saran git add jika berubah. Dilarang mengandalkan build di VPS. Jika dependensi runtime berubah, siapkan rencana penyelarasan paket saat mengerjakan fitur dan laporkan jika belum terselesaikan. Operator cukup add, commit, push, `ssh muhayara-vm` dan `update wa-bot`. Izin tulis VPS berlaku hanya untuk permintaan yang secara eksplisit memberikannya.
+- **Kompatibilitas rollback.** Bila rilis membuat data atau sesi tidak bisa dipakai build lama, naikkan angka di [deploy/rollback-generation](deploy/rollback-generation) dan dokumentasikan migrasi serta pemulihan manual di [DEPLOY.md](DEPLOY.md#rollback-otomatis). Uji SQLite sintetis tidak menjamin semua perubahan data kompatibel. Pertahankan aturan persetujuan untuk perubahan skema yang memutus kompatibilitas.
 - **Perintah VPS:** Berikan perintah **satu baris** untuk terminal SSH user (paste multi-baris sering kehilangan newline).
 - **Kolaborasi Human-in-the-Loop:** Untuk langkah manual (scan QR WhatsApp, angkat admin grup, ekspor cookie browser, buat API key, pengaturan OAuth Google), langsung beri langkah praktis yang ringkas.
 
