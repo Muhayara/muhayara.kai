@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Menu ringkas dengan sapaan WIB dan pilihan kategori, 560 tes lulus | [2026-12.md](2026-12.md#menu-whatsapp) |
 | 2026-12-28 | Privasi dokumen di DM, 10 simulasi lokal dan 548 tes lulus | [2026-12.md](2026-12.md#privasi-dokumen) |
 | 2026-12-28 | Struk di DM dengan Gemini, tiga foto sintetis berhasil dan 538 tes lulus | [2026-12.md](2026-12.md#struk-di-dm) |
 | 2026-12-28 | Wrapped dan Analitik, pembatalan penyimpanan pribadi, 530 tes lulus | [2026-12.md](2026-12.md#wrapped-dan-analitik) |

@@ -58,6 +58,12 @@ Ada **82 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 
 **Contoh dokumen.** Balas satu foto dengan `.pdf`. Untuk beberapa halaman, mulai dengan `.pdf mulai`, balas setiap foto dengan `.pdf tambah`, cek `.pdf status`, lalu `.pdf selesai` atau `.pdf selesai api`. Alur `.mergepdf` memakai berkas PDF sebagai masukan. Gunakan `batal` pada perintah yang sama untuk menghapus draf. Draf bersifat sementara dan terpisah per pengirim serta chat.
 
+### Menu WhatsApp
+
+`.menu` menampilkan nama bot, sapaan sesuai WIB, nama pengguna dan jumlah perintah terdaftar yang terlihat tanpa menghitung alias ganda. Pagi mulai pukul 04.00, siang 11.00, sore 15.00 dan malam 18.00. Label Group Chat dan Personal Chat menunjukkan dua jenis chat yang didukung. Batas akses tiap perintah tetap berlaku.
+
+Buka satu kategori dengan `.menu media`, `.menu downloader`, `.menu ai`, `.menu utilities`, `.menu group`, `.menu general` atau `.menu owner` (khusus Owner). Nama lengkap kategori juga diterima. Ketik `.menu` untuk kembali. Gunakan `.help ai` atau `.help group` untuk detail perintah dengan nama yang sama. Menu memakai alias ringkas `.sa` dan `.sac` serta menempatkan `.mystats`, `.antrean` dan `.batal` di General tanpa mengubah kategori statistik.
+
 ### Menyamarkan data pribadi
 
 Gunakan di DM dengan akses aktif. Grup, media sekali lihat dan mode self tidak didukung. Bot memeriksa salinan yang diterima lewat WhatsApp. Untuk menilai metadata foto asli, kirim sebagai dokumen. Batas masukan 15 MiB, JPEG atau PNG statis hingga 12 megapiksel dan 16.000 piksel per sisi, PDF tanpa enkripsi 1–6 halaman. Keluaran maksimal 30 MiB.

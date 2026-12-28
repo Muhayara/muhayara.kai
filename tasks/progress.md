@@ -41,6 +41,10 @@ Owner mengonfirmasi [login tunggal Cloudflare Access](../DEPLOY.md#login-owner-m
 
 [Dashboard hanya baca](../DEPLOY.md#dashboard-web-opsional) tersedia di Bot 1 dan Bot 2. Menu `pnpm dev` menyediakan dashboard lokal Bot 2 di 3848 (pilihan 3) dan tunnel SSH Bot 1 di 3847 (pilihan 4) dalam dua terminal. Mode demo dihapus. [Hasil uji](../docs/history/2026-12.md#dua-dashboard-bersamaan).
 
+## Menu WhatsApp
+
+[Menu ringkas](../PRD.md#menu-whatsapp) dengan sapaan WIB dan pilihan kategori tersedia di build lokal. [Simulasi DM dan grup](../docs/history/2026-12.md#menu-whatsapp).
+
 ## Privasi dokumen
 
 [`.redact`](../PRD.md#menyamarkan-data-pribadi) tersedia di Bot 2 untuk JPEG, PNG dan PDF di DM. Pemeriksaan, OCR dan verifikasi hasil berjalan lokal. [Uji sintetis](../docs/history/2026-12.md#privasi-dokumen). Belum diterapkan ke VPS. Siapkan [paket Python dan Tesseract](../DEPLOY.md) sebelum pemakaian di Bot 1.
