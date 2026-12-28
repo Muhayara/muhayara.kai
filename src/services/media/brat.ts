@@ -8,22 +8,41 @@ const canvas = { width: 512, height: 512, channels: 3, background: "white" } as 
 const schema = z.string().max(600).transform(s => s.replace(/[\p{Cc}\s]+/gu, " ").trim())
   .refine(s => /[^\p{C}\s]/u.test(s) && [...s].length <= 200);
 
+const minSize = 32;
+const maxSize = 152;
 const margin = 32;
 const area = canvas.width - 2 * margin;
 
 function lettering(phrase: string, size: number) {
   const escaped = phrase.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-  // Let Pango wrap long words without adding a hyphen at the line break.
-  const text = `<span insert_hyphens="false">${escaped}</span>`;
+  // Allow breaks at spaces only, including for words with punctuation.
+  const text = escaped.split(" ").map(word =>
+    `<span allow_breaks="false" insert_hyphens="false">${word}</span>`
+  ).join(" ");
   return sharp({ text: {
-    text, width: area, font: `sans ${size}`, wrap: "word-char", align: "left", rgba: true,
+    text, width: area, font: `sans ${size}`, wrap: "word", align: "left", rgba: true,
   } });
+}
+
+async function fitSize(phrase: string) {
+  // Pango reports an over-wide unbreakable word instead of splitting it.
+  let low = minSize, high = maxSize;
+  while (low <= high) {
+    const size = Math.floor((low + high) / 2);
+    const { width, height } = await lettering(phrase, size).metadata();
+    if (width <= area && height <= area) low = size + 1;
+    else high = size - 1;
+  }
+  if (high < minSize) {
+    throw new LocalMediaError("Teks tidak muat tanpa memotong kata. Persingkat teks atau tambahkan spasi pada kata yang panjang.");
+  }
+  return high;
 }
 
 async function renderFrame(phrase: string, size: number, anchor?: number) {
   const { data, info } = await lettering(phrase, size)
-    .resize({ width: area, height: area, fit: "inside", withoutEnlargement: true })
     .grayscale().png().toBuffer({ resolveWithObject: true });
+  if (info.width > area || info.height > area) throw new LocalMediaError("Teks tidak muat. Coba teks lebih pendek.");
   const top = Math.min(anchor ?? Math.floor((canvas.height - info.height) / 2), canvas.height - margin - info.height);
   const webp = await sharp({ create: canvas }).composite([{ input: data, left: margin, top }])
     .removeAlpha().webp({ lossless: true }).toBuffer();
@@ -60,15 +79,18 @@ export async function makeBrat(raw: string, animated: boolean, path: string, met
   const words = parsed.data.split(" ");
   if (animated && words.length > 24) throw new LocalMediaError("Brat animasi dibatasi 24 kata.");
   // Lay out the complete phrase first so adding a word cannot recenter earlier lines.
-  const initial = Math.min(152, Math.max(30, Math.round(440 / Math.sqrt([...parsed.data].length))));
-  const { height } = await lettering(parsed.data, initial).metadata();
-  const size = Math.max(1, Math.floor(initial * Math.min(1, area / height)));
+  const size = await fitSize(parsed.data);
   const last = await renderFrame(parsed.data, size);
   let webp: Buffer = last.webp;
   if (animated) {
     const frames: Buffer[] = [];
     // Always animate even a single word. Render sequentially to bound peak memory.
-    if (words.length === 1) frames.push((await renderFrame(parsed.data, Math.max(1, Math.floor(size * 0.72)))).webp);
+    if (words.length === 1) {
+      const intro = Math.max(minSize, Math.floor(size * 0.72));
+      // At the minimum size, animate the position instead of shrinking the text.
+      const top = intro === size ? Math.max(margin, last.top - 12) : undefined;
+      frames.push((await renderFrame(parsed.data, intro, top)).webp);
+    }
     for (let i = 1; i < words.length; i++) {
       frames.push((await renderFrame(words.slice(0, i).join(" "), size, last.top)).webp);
     }

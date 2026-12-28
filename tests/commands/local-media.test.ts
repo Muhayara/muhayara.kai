@@ -146,6 +146,33 @@ it.each([false, true])("left aligns every wrapped Brat line and frame, animated=
   }
 });
 
+it.each([false, true])("keeps Brat words intact and readable, animated=%s", async animated => {
+  const f = fixture();
+  const cmd = (animated ? createBratVidCommand : createBratCommand)(f.service);
+  for (const text of ["aku admin", "admin", "memerdekakan", "BULLSHIT"]) {
+    await cmd.run(f.ctx, [], text);
+    const frames = animated ? extractAnimatedWebpFrames(f.bytes()).frames.map(frame => frame.webpBytes) : [f.bytes()];
+    expect(frames).toHaveLength(animated ? 2 : 1);
+    for (const [i, frame] of frames.entries()) {
+      const pixels = await sharp(frame).removeAlpha().greyscale().raw().toBuffer();
+      const bands: number[] = [];
+      let gap = 512;
+      for (let y = 0; y < 512; y++) {
+        const row = pixels.subarray(y * 512, (y + 1) * 512);
+        if (!row.some(value => value < 128)) { gap++; continue; }
+        // Ignore small gaps such as the dot on the i in admin.
+        if (gap > 6) bands.push(y);
+        gap = 0;
+      }
+      expect(bands.length, text).toBe(text === "aku admin" && i === frames.length - 1 ? 2 : 1);
+    }
+  }
+  expect(f.sendMedia).toHaveBeenCalledTimes(4);
+  await cmd.run(f.ctx, [], "W".repeat(50));
+  expect(f.reply).toHaveBeenCalledWith(expect.stringContaining("tambahkan spasi"));
+  expect(f.sendMedia).toHaveBeenCalledTimes(4);
+});
+
 it.each([false, true])("only draws hyphens typed by the user in every Brat frame, animated=%s", async animated => {
   const f = fixture();
   const cmd = (animated ? createBratVidCommand : createBratCommand)(f.service);

@@ -41,6 +41,10 @@ Owner mengonfirmasi [login tunggal Cloudflare Access](../DEPLOY.md#login-owner-m
 
 [Dashboard hanya baca](../DEPLOY.md#dashboard-web-opsional) tersedia di Bot 1 dan Bot 2. Menu `pnpm dev` menyediakan dashboard lokal Bot 2 di 3848 (pilihan 3) dan tunnel SSH Bot 1 di 3847 (pilihan 4) dalam dua terminal. Mode demo dihapus. [Hasil uji](../docs/history/2026-12.md#dua-dashboard-bersamaan).
 
+## Stiker Brat
+
+Tata letak kata utuh untuk Brat statis dan animasi sudah diuji lokal. [Hasil render](../docs/history/2026-12.md#kata-utuh-pada-stiker-brat).
+
 ## Menu WhatsApp
 
 [Menu ringkas](../PRD.md#menu-whatsapp) dengan sapaan WIB, kutipan informasi, judul monospace dan spasi lebar antarperintah tersedia di build lokal. [Simulasi DM dan grup](../docs/history/2026-12.md#menu-whatsapp).
