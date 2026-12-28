@@ -68,7 +68,7 @@ const parseBoolFlag = (defaultVal: "true" | "false") =>
     .transform((v) => !["false", "0", "no", "off"].includes(v.trim().toLowerCase()));
 
 const RawEnvSchema = z.object({
-  BOT_NAME: z.string().trim().min(1).default("SoraBot"),
+  BOT_NAME: z.string().trim().min(1).default("Muhayara.Kai"),
   PREFIXES: z.string().default(".,!,/"),
   OWNER_NUMBERS: z.string().optional().default(""),
   PAIRING_NUMBER: z.string().optional().default(""),

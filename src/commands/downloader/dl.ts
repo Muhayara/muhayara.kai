@@ -20,7 +20,7 @@ export function createDlCommand(downloader: DownloaderService): Command {
         markInvalidInput();
         await ctx.reply(
           [
-            "*Auto Multi-Platform Downloader (11 Platform)*",
+            "*Auto Multi-Platform Downloader*",
             "Kirim `.dl <link>` atau reply pesan berisi link dari:",
             "• TikTok, Instagram, YouTube, X/Twitter, Reddit",
             "• Facebook, Threads, Pinterest, CapCut, Spotify, SoundCloud",

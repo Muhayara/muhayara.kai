@@ -18,7 +18,7 @@ const CATEGORY_ORDER: readonly Category[] = [
 
 const CATEGORY_LABELS: Record<Category, string> = {
   media: "Media & Stiker",
-  downloader: "Downloader (11 Platform)",
+  downloader: "Downloader",
   group: "Moderasi & Utilitas Grup",
   tools: "Utilitas Produktivitas",
   ai: "AI Assistant",
@@ -30,7 +30,7 @@ export function createHelpCommand(
   registry: CommandRegistry,
   options: HelpCommandOptions = {},
 ): Command {
-  const botName = options.botName ?? "SoraBot";
+  const botName = options.botName ?? "Muhayara.Kai";
   const prefix = options.defaultPrefix ?? "!";
 
   return {

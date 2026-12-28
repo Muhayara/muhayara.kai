@@ -7,7 +7,7 @@ describe("parseEnv", () => {
       OWNER_NUMBERS: "+62 812-3456-7890, 6289876543210",
     });
 
-    expect(env.botName).toBe("SoraBot");
+    expect(env.botName).toBe("Muhayara.Kai");
     expect(env.ownerNumbers).toEqual(["6281234567890", "6289876543210"]);
     expect(env.prefixes).toEqual([".", "!", "/"]);
     expect(env.accessMode).toBe("whitelist");
