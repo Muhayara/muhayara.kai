@@ -182,6 +182,12 @@ export class BotDatabase {
 
     try {
       this.migrate();
+      // Older builds could leave a whitelist alias pointing at another number.
+      const conflicts = this.sqlite.prepare(`SELECT w.lid FROM whitelisted_users w
+        JOIN jid_mappings m ON m.lid=w.lid WHERE w.pn<>m.pn`).all();
+      if (conflicts.length) this.identityTransaction(() => {
+        for (const row of conflicts) this.detachOldLid(String(row.lid));
+      });
       // Older builds left already-mapped LIDs in both tables. Only visit affected owners.
       const legacy = this.sqlite.prepare(`
         SELECT lid, pn FROM jid_mappings WHERE lid IN (
@@ -321,6 +327,15 @@ export class BotDatabase {
       CREATE INDEX IF NOT EXISTS idx_reminders_user_status ON reminders(user_id, status);
     `);
 
+    // Additive migration. Old builds continue using the original trigger_at.
+    const reminderCols = this.sqlite.prepare("PRAGMA table_info(reminders)").all();
+    for (const col of ["retry_at", "retry_count"]) {
+      if (!reminderCols.some(c => c.name === col))
+        this.sqlite.exec(`ALTER TABLE reminders ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0`);
+    }
+    this.sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_reminders_due
+      ON reminders(max(trigger_at, retry_at), id) WHERE status='pending'`);
+
     const groupCols = this.sqlite
       .prepare(`PRAGMA table_info(whitelisted_groups)`)
       .all() as Array<{ name?: string }>;
@@ -430,6 +445,15 @@ export class BotDatabase {
     return isLidJid(id) ? this.getPnForLid(id) ?? id : id;
   }
 
+  private detachOldLid(lid: string) {
+    // Retain the original phone's whitelist entry. A DM to the old alias may
+    // now reach a different recipient, even if both numbers are authorized.
+    this.sqlite.prepare("UPDATE whitelisted_users SET lid=NULL WHERE lid=?").run(lid);
+    this.sqlite.prepare("UPDATE reminders SET status='cancelled' WHERE chat_id=? AND status IN ('pending','unconfirmed')").run(lid);
+    this.clearAiSession(lid);
+    this.sqlite.prepare("DELETE FROM profile_names WHERE jid=?").run(lid);
+  }
+
   public upsertJidMapping(rawLid: string, rawPn: string): void {
     const lid = normalizeUserJid(rawLid);
     const pn = rawPn.includes("@") ? normalizeUserJid(rawPn) : toPnJid(rawPn);
@@ -448,7 +472,10 @@ export class BotDatabase {
       this.wrapped?.link(lid, pn);
       return;
     }
+    const priorPn = existing?.pn ?? this.sqlite.prepare("SELECT pn FROM whitelisted_users WHERE lid=?").get(lid)?.pn;
+    const previous = typeof priorPn === "string" && priorPn !== pn ? priorPn : null;
     this.identityTransaction(() => {
+      if (previous) this.detachOldLid(lid);
       this.sqlite.prepare(`INSERT INTO jid_mappings (lid, pn, updated_at) VALUES (?, ?, ?)
         ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn, updated_at = excluded.updated_at`)
         .run(lid, pn, Date.now());
@@ -457,6 +484,10 @@ export class BotDatabase {
         .run(lid, pn, lid);
       this.wrapped?.link(lid, pn);
     });
+    if (previous) {
+      this.grants.revoke(lid);
+      this.grants.revoke(previous);
+    }
   }
 
   public getPnForLid(rawLid: string): string | null {
@@ -489,6 +520,8 @@ export class BotDatabase {
     }
     const normalizedLid = params.lid ? normalizeUserJid(params.lid) : this.getLidForPn(pn);
     const lid = isLidJid(normalizedLid) ? normalizedLid : null;
+    const current = lid && this.getPnForLid(lid);
+    if (current && current !== pn) throw new Error("Pemetaan identitas berubah. Periksa nomor sebelum menambahkan akses.");
     const note = (params.note ?? "").trim();
     const now = Date.now();
 
@@ -572,29 +605,10 @@ export class BotDatabase {
     const pn = identifiers.pn ? toPnJid(identifiers.pn) : null;
     const lid = identifiers.lid ? normalizeUserJid(identifiers.lid) : null;
 
-    if (pn) {
-      const byPn = this.sqlite
-        .prepare(`SELECT 1 AS ok FROM whitelisted_users WHERE pn = ? LIMIT 1`)
-        .get(pn) as { ok?: number } | undefined;
-      if (byPn?.ok === 1) return true;
-    }
-
-    if (lid) {
-      const byLid = this.sqlite
-        .prepare(`SELECT 1 AS ok FROM whitelisted_users WHERE lid = ? LIMIT 1`)
-        .get(lid) as { ok?: number } | undefined;
-      if (byLid?.ok === 1) return true;
-
-      const mappedPn = this.getPnForLid(lid);
-      if (mappedPn) {
-        const byMapped = this.sqlite
-          .prepare(`SELECT 1 AS ok FROM whitelisted_users WHERE pn = ? LIMIT 1`)
-          .get(mappedPn) as { ok?: number } | undefined;
-        if (byMapped?.ok === 1) return true;
-      }
-    }
-
-    return false;
+    const mapped = lid && this.getPnForLid(lid);
+    if (pn && mapped && mapped !== pn) return false;
+    const owner = pn ?? mapped;
+    return !!owner && !!this.sqlite.prepare("SELECT 1 FROM whitelisted_users WHERE pn=?").get(owner);
   }
 
   // --- Group Whitelist (Slice 2) ---
@@ -1229,8 +1243,8 @@ export class BotDatabase {
   }
 
   public nextReminderAfter(nowMs: number): number | undefined {
-    const row = this.sqlite.prepare(`SELECT trigger_at FROM reminders WHERE status='pending'
-      AND trigger_at > ? ORDER BY trigger_at LIMIT 1`).get(nowMs);
+    const row = this.sqlite.prepare(`SELECT max(trigger_at,retry_at) trigger_at FROM reminders WHERE status='pending'
+      AND max(trigger_at,retry_at) > ? ORDER BY max(trigger_at,retry_at), id LIMIT 1`).get(nowMs);
     return row ? Number(row.trigger_at) : undefined;
   }
 
@@ -1246,8 +1260,8 @@ export class BotDatabase {
            status,
            created_at AS createdAt
          FROM reminders
-         WHERE status = 'pending' AND trigger_at <= ?
-         ORDER BY trigger_at ASC, id ASC
+         WHERE status = 'pending' AND max(trigger_at,retry_at) <= ?
+         ORDER BY max(trigger_at,retry_at), id
          LIMIT ?`,
       )
       .all(Math.floor(nowMs), limit) as unknown as ReminderRow[];
@@ -1262,6 +1276,15 @@ export class BotDatabase {
       .prepare(`UPDATE reminders SET status = ? WHERE id = ? AND status = 'pending'`)
       .run(status, id);
     return Number(res.changes) > 0;
+  }
+
+  // Only an explicit negative ACK may schedule another attempt. Never move
+  // trigger_at, which controls the original deadline and the late notice.
+  public retryRejectedReminder(id: number, now: number, expiresAt: number): boolean {
+    return this.sqlite.prepare(`UPDATE reminders SET status='pending',
+      retry_at=min(?, ? + CASE retry_count WHEN 0 THEN 15000 WHEN 1 THEN 30000 ELSE 60000 END),
+      retry_count=retry_count+1 WHERE id=? AND status='unconfirmed'`)
+      .run(expiresAt, now, id).changes === 1;
   }
 
   public settleReminder(id: number, status: "done" | "pending" | "cancelled"): boolean {

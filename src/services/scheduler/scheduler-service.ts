@@ -249,6 +249,8 @@ export class SchedulerService {
     let resolveIdle!: () => void;
     this.idle = new Promise(resolve => { resolveIdle = resolve; });
 
+    const started = Date.now();
+    const clock = () => nowMs + Math.max(0, Date.now() - started);
     let sent = 0;
     let missed = 0;
 
@@ -273,17 +275,19 @@ export class SchedulerService {
           return true;
         };
         if (!canSend()) continue;
-        const delayMs = nowMs - row.triggerAt;
-        if (delayMs >= MISSED_GRACE_WINDOW_MS) {
-          this.deps.store.updateReminderStatus(row.id, "missed");
-          missed += 1;
-          this.deps.logger.info(
-            { reminderId: row.id, delayMinutes: Math.round(delayMs / 60_000) },
-            "Pengingat ditandai missed karena terlewat >= 15 menit saat bot offline",
-          );
-          continue;
-        }
-
+        const expiresAt = row.triggerAt + MISSED_GRACE_WINDOW_MS;
+        const expired = () => {
+          const now = clock();
+          if (now < expiresAt) return false;
+          if (this.deps.store.updateReminderStatus(row.id, "missed")) {
+            missed++;
+            this.deps.logger.info({ reminderId: row.id, delayMinutes: Math.round((now - row.triggerAt) / 60_000) },
+              "Pengingat melewati toleransi 15 menit");
+          }
+          return true;
+        };
+        if (expired()) continue;
+        const delayMs = clock() - row.triggerAt;
         const isLate = delayMs >= 90_000;
         const lateBadge = isLate ? " _(terlambat)_" : "";
         const userTagPart = row.userId.split("@")[0] ?? (jidToDigits(row.userId) || "User");
@@ -303,13 +307,14 @@ export class SchedulerService {
             text: body,
             // Persist before handing the message to WhatsApp. A crash or a lost
             // ACK must never cause an automatic duplicate after restart.
-            claim: () => canSend() && this.deps.store.updateReminderStatus(row.id, "unconfirmed"),
+            claim: () => !this.stopping && canSend() && !expired() && this.deps.store.updateReminderStatus(row.id, "unconfirmed"),
             ...(isGroup ? { mentions: [row.userId] } : {}),
           });
           if (result === "skipped") continue;
           if (result !== "accepted") {
             if (result === "rejected") {
-              this.deps.store.settleReminder(row.id, hasAccess() ? "pending" : "cancelled");
+              if (hasAccess()) this.deps.store.retryRejectedReminder(row.id, clock(), expiresAt);
+              else this.deps.store.settleReminder(row.id, "cancelled");
             }
             this.deps.logger.warn({ reminderId: row.id, result }, "Pengingat belum dikonfirmasi WhatsApp");
             this.deps.audit?.record({

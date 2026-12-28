@@ -61,7 +61,7 @@ it("continues maintenance after a Drive failure only if the local snapshot succe
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wa-backup-maintenance-"));
   try {
     fs.mkdirSync(path.join(root, "scripts"));
-    for (const script of ["backup-db.sh", "maintain-server.sh", "verify-backup.mjs", "backup-status.mjs"]) {
+    for (const script of ["backup-db.sh", "maintain-server.sh", "verify-backup.mjs", "backup-paths.mjs", "backup-status.mjs"]) {
       fs.copyFileSync(`scripts/${script}`, path.join(root, "scripts", script));
     }
 
@@ -300,7 +300,7 @@ it("Bot 2: weekly OAuth refresh and manual .backup share account, config and des
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(config, "initial", { mode: 0o600 });
     fs.mkdirSync(path.join(root, "scripts"));
-    for (const name of ["backup-db.sh","backup-status.mjs","verify-backup.mjs"]) {
+    for (const name of ["backup-db.sh","backup-paths.mjs", "backup-status.mjs","verify-backup.mjs"]) {
       fs.copyFileSync("scripts/" + name, path.join(root, "scripts", name));
     }
     new BotDatabase(dbPath).close();
@@ -450,3 +450,46 @@ head -c "$3" "$REMOTE"
     expect(fs.readFileSync(db).equals(before)).toBe(true);
   } finally {fs.rmSync(root,{recursive:true,force:true});}
 });
+
+it("isolates default archives, rotation and Drive restore by database on one host", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wa-backup-paths-"));
+  try {
+    fs.mkdirSync(path.join(root, "scripts"));
+    for (const script of ["backup-db.sh", "verify-backup.mjs", "backup-paths.mjs", "backup-status.mjs", "check-drive-backup.mjs"]) {
+      fs.copyFileSync("scripts/" + script, path.join(root, "scripts", script));
+    }
+    fs.writeFileSync(path.join(root, "rclone"), `#!/bin/sh
+set -eu
+case "$1" in
+  listremotes) echo gdrive: ;;
+  copy) echo "$3" > "$DB_PATH.dest"; mkdir -p "$DRIVE/$3"; cp "$2" "$DRIVE/$3/" ;;
+  delete) echo "$2 $3 $4" > "$DB_PATH.rotation" ;;
+  cat) head -c "$3" "$DRIVE/$5" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+    const destinations = new Set<string>();
+    const runs = [];
+    for (const file of ["data/bot.db", "data/dev/bot.db", "data/custom.db"]) {
+      const dbPath = path.join(root, file);
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+      new BotDatabase(dbPath).close();
+      const env = { PATH: root + ":" + process.env.PATH, DB_PATH: dbPath, BACKUP_KEEP_COUNT: "1", DRIVE: root + "/mock" };
+      const result = spawnSync("bash", ["scripts/backup-db.sh"], { cwd: root, env, encoding: "utf8" });
+      expect(result.status, result.stderr).toBe(0);
+      const dest = fs.readFileSync(dbPath + ".dest", "utf8").trim();
+      if (file === "data/bot.db") expect(dest).toBe("gdrive:Backup-wabot/" + os.hostname().split(".")[0]);
+      expect(fs.readFileSync(dbPath + ".rotation", "utf8").trim()).toBe(dest + " --max-depth 1");
+      destinations.add(dest);
+      runs.push(env);
+    }
+    expect(destinations.size).toBe(3);
+    for (const env of runs) {
+      const report = await backupReport({ dbPath: env.DB_PATH });
+      expect(report).toContain("ukuran sesuai catatan");
+      const check = spawnSync(process.execPath, ["scripts/check-drive-backup.mjs"], { cwd: root, env, encoding: "utf8" });
+      expect(check.status, check.stderr).toBe(0);
+      expect(check.stdout).toContain("pemulihan sementara lulus");
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}, 15000);

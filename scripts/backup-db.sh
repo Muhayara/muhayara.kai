@@ -2,7 +2,7 @@
 # ==============================================================================
 # Atomic Weekly SQLite Backup untuk bot.db (whitelist, grup, pengingat, profil)
 # Aman dijalankan SAAT bot sedang aktif 24/7 (menggunakan VACUUM INTO atomik).
-# Menyimpan 4 arsip terbaru di ./data/backups/ agar disk tetap hemat.
+# Menyimpan 4 arsip terbaru di folder backup database agar disk tetap hemat.
 # ==============================================================================
 set -euo pipefail
 # Reserve exit 2 for offsite failures after the local snapshot is ready.
@@ -18,7 +18,7 @@ umask 077
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DB_FILE="${DB_PATH:-${REPO_DIR}/data/bot.db}"
-BACKUP_DIR="${BACKUP_DIR:-${REPO_DIR}/data/backups}"
+BACKUP_DIR="${BACKUP_DIR:-$(node "$SCRIPT_DIR/backup-paths.mjs" "$DB_FILE" dir)}"
 KEEP_COUNT="${BACKUP_KEEP_COUNT-4}"
 # Validate before creating a snapshot or touching any existing archive. Avoid
 # Bash arithmetic on arbitrary input, octal literals and overflowing integers.
@@ -120,10 +120,7 @@ echo "✅ [backup] Lokal selesai: ${GZ_OUT} (${SIZE_KB} KB, total tersimpan: $(l
 trap - ERR
 drive_status=failed
 
-# Upload otomatis ke Google Drive (dipisahkan per hostname agar backup PC & Azure tidak bercampur)
-HOST_TAG="$(hostname -s 2>/dev/null | tr -cd 'a-zA-Z0-9._-' || echo 'host')"
-[ -n "${HOST_TAG}" ] || HOST_TAG="host"
-RCLONE_DEST="${BACKUP_RCLONE_REMOTE:-gdrive:Backup-wabot/${HOST_TAG}}"
+RCLONE_DEST="${BACKUP_RCLONE_REMOTE:-$(node "$SCRIPT_DIR/backup-paths.mjs" "$DB_FILE" remote)}" || exit 2
 RCLONE_REMOTE_NAME="${RCLONE_DEST%%:*}"
 RCLONE_CFG_ARGS=()
 if [ -n "${RCLONE_CONFIG:-}" ]; then
@@ -180,5 +177,5 @@ fi
 
 drive_status=uploaded
 # Bersihkan arsip Google Drive pada folder host ini yang lebih lama dari 35 hari
-timeout --foreground -k 2s 6s rclone "${RCLONE_CFG_ARGS[@]}" delete "${RCLONE_DEST}" --include "bot-*.db.gz" --min-age 35d >/dev/null 2>&1 || true
+timeout --foreground -k 2s 6s rclone "${RCLONE_CFG_ARGS[@]}" delete "${RCLONE_DEST}" --max-depth 1 --include "bot-*.db.gz" --min-age 35d >/dev/null 2>&1 || true
 echo "✅ [backup] Google Drive: Berhasil diunggah ke ${RCLONE_DEST}"

@@ -93,3 +93,57 @@ it("repairs legacy owners once across restarts and rolls back an interrupted lin
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+it("revokes reassigned aliases atomically while preserving PN and group grants, even after restart", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wa-reassign-"));
+  const file = join(dir, "bot.db"), next = "87654321@s.whatsapp.net";
+  try {
+    const db = new BotDatabase(file);
+    try {
+      db.addWhitelistedUser({ pn, lid, addedBy: "fixture" });
+      db.upsertAiSession({ chatId: lid, lastInteractionId: "first", model: "test" });
+      db.upsertProfileName(lid, "Old display name");
+      const previous = db.grants.capture(pn), alias = db.grants.capture(lid);
+      const groups = rooms.map(room => db.grants.capture(room));
+      for (const chatId of [lid, pn, ...rooms]) {
+        db.createReminder({ userId: pn, chatId, triggerAt: 1, message: "fixture" });
+      }
+      const raw = new DatabaseSync(file);
+      try {
+        raw.exec("CREATE TRIGGER fail BEFORE UPDATE ON jid_mappings BEGIN SELECT RAISE(ABORT,'test'); END");
+        expect(() => db.upsertJidMapping(lid, next)).toThrow("test");
+        expect(db.isUserWhitelisted({ lid })).toBe(true);
+        expect(db.listDuePendingReminders(2)).toHaveLength(5);
+        expect(previous.signal.aborted || alias.signal.aborted).toBe(false);
+        raw.exec("DROP TRIGGER fail");
+      } finally { raw.close(); }
+      db.upsertJidMapping(lid, next);
+      expect(db.getAiSession(lid)).toBeNull();
+      expect(db.getProfileName(lid)).toBeNull();
+      expect(db.canSendDm(lid)).toBe(false);
+      expect(db.canSendDm(pn)).toBe(true);
+      expect(previous.signal.aborted && alias.signal.aborted).toBe(true);
+      expect(groups.every(g => !g.signal.aborted)).toBe(true);
+      expect(db.listWhitelistedUsers()[0]?.lid).toBeNull();
+      expect(db.isUserWhitelisted({ pn })).toBe(true);
+      expect(db.isUserWhitelisted({ lid })).toBe(false);
+      expect(db.isUserWhitelisted({ lid, pn })).toBe(false);
+      expect(db.listDuePendingReminders(2).map(r => r.chatId)).toEqual([pn, ...rooms]);
+      expect(() => db.addWhitelistedUser({ pn, lid, addedBy: "test" })).toThrow(/identitas/);
+      db.addWhitelistedUser({ pn: next, addedBy: "test" });
+      expect(db.isUserWhitelisted({ lid })).toBe(true);
+    } finally { db.close(); }
+    // Simulate an older database with a stale whitelist alias.
+    const legacy = new DatabaseSync(file);
+    try {
+      legacy.prepare("DELETE FROM whitelisted_users WHERE pn=?").run(next);
+      legacy.prepare("UPDATE whitelisted_users SET lid=? WHERE pn=?").run(lid, pn);
+    } finally { legacy.close(); }
+    const reopened = new BotDatabase(file);
+    try {
+      expect(reopened.listWhitelistedUsers()[0]?.lid).toBeNull();
+      expect(reopened.isUserWhitelisted({ lid })).toBe(false);
+      expect(reopened.isUserWhitelisted({ pn })).toBe(true);
+    } finally { reopened.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

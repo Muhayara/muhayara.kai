@@ -192,7 +192,6 @@ export interface NormalizeMessageParams {
   readonly receivedAtMonotonicMs?: number;
   readonly msg: RawInboundMessage;
   readonly ownerNumbers: readonly string[];
-  readonly ownerLids?: ReadonlySet<string>;
   readonly botSelfJid?: string | null;
   readonly botSelfLid?: string | null;
   readonly botSelfName?: string | null;
@@ -271,8 +270,7 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
   const senderDigits = senderPn ? jidToDigits(senderPn) : "";
 
   const isOwnerByPn = senderDigits.length > 0 && params.ownerNumbers.includes(senderDigits);
-  const isOwnerByLid = Boolean(senderLid && params.ownerLids?.has(senderLid));
-  const isOwner = isFromMe || isOwnerByPn || isOwnerByLid;
+  const isOwner = isFromMe || isOwnerByPn;
   const isWhitelistedGroup = isGroup && params.store.isGroupWhitelisted(chatId);
   const isWhitelisted =
     isOwner ||
@@ -335,17 +333,11 @@ export function normalizeInboundMessage(params: NormalizeMessageParams): BotCont
     const qDigits =
       qResolvedSenderId && isPnJid(qResolvedSenderId) ? jidToDigits(qResolvedSenderId) : "";
     const qIsOwnerByPn = qDigits.length > 0 && params.ownerNumbers.includes(qDigits);
-    const qIsOwnerByLid = Boolean(
-      (qParticipant && isLidJid(qParticipant) && params.ownerLids?.has(qParticipant)) ||
-        (qResolvedSenderId &&
-          isLidJid(qResolvedSenderId) &&
-          params.ownerLids?.has(qResolvedSenderId)),
-    );
     quoted = {
       stanzaId,
       senderId: qResolvedSenderId,
       senderName: qProfileName,
-      isOwner: qIsOwnerByPn || qIsOwnerByLid,
+      isOwner: qIsOwnerByPn,
       text: quotedExtracted.text,
       rawMessage: rawQuoted ?? {},
       media: quotedMedia,

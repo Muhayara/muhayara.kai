@@ -682,7 +682,6 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
           },
         },
         ownerNumbers: ["12025550110"],
-        ownerLids: useAsyncOwnerLookup ? new Set<string>() : new Set<string>([ownerLid]),
         store: db,
         ...(useAsyncOwnerLookup
           ? { isOwnerJid: async (jid: string) => jid === ownerLid || jid === ownerPn }
@@ -712,6 +711,11 @@ describe("IntakeFilter & normalizeInboundMessage (Slice 1 DM-Only)", () => {
     await qctCmd.run(ownerLidAsyncCtx, ["pesan", "palsu"], "pesan palsu");
     expect(rendered).toHaveLength(0);
     expect(replies.at(-1)).toContain("dilindungi");
+
+    db.upsertJidMapping(ownerLid, ownerPn);
+    expect(makeReplyCtx(ownerLid).quoted?.isOwner).toBe(true);
+    db.upsertJidMapping(ownerLid, friendPn);
+    expect(makeReplyCtx(ownerLid).quoted?.isOwner).toBe(false);
 
     // 3. Bypass via `.qc Nama | pesan palsu` pada pesan owner -> JUGA DITOLAK
     await qcCmd.run(ownerPnCtx, ["$nurhafizh", "|", "pesan", "palsu"], "$nurhafizh | pesan palsu");

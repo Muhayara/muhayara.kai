@@ -29,6 +29,7 @@ Pengguna ingin menyelesaikan pekerjaan singkat langsung di WhatsApp. Satu grup b
 
 - Bot 1 melayani produksi. Bot 2 menggunakan nomor dan data uji yang terpisah. Bot 3 adalah instans pribadi.
 - Dalam mode whitelist, grup yang belum didaftarkan diabaikan, dengan pengecualian pendaftaran lewat `.add` oleh Owner. `DM_ONLY=true` tetap menerima grup whitelist. `false` tidak otomatis memberi akses ke grup lain.
+- Izin pribadi mengikuti nomor WhatsApp (PN). Jika identitas alternatif (LID) berpindah ke nomor lain, nomor lama tetap terdaftar dan pemegang baru perlu izin sendiri. Bot membatalkan pengingat ke LID yang berpindah agar isi pesan tidak sampai ke orang lain.
 - Pencabutan akses grup harus menghentikan pemakaian baru, membatalkan pekerjaan terkait yang masih dapat dibatalkan, mencegah pengingat baru terkirim dan menghapus memori AI grup. Data yang sudah dikirim ke pihak lain tidak dapat ditarik kembali.
 - Contoh memakai prefiks titik. Prefiks, `ENABLED_COMMANDS`, izin, status koneksi dan konfigurasi provider menentukan apa yang benar-benar dapat digunakan. Lihat [registrasi](src/index.ts), [registry](src/core/registry.ts) dan [router](src/core/router.ts).
 
@@ -45,7 +46,7 @@ Ada **82 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 | `.wrapped off`, `.wrapped on`, `.wrapped hapus` | Jeda, lanjutkan, atau hapus riwayat Wrapped sendiri sekaligus jeda. Dapat dipakai di DM atau grup yang diizinkan. Tidak mengubah `.mystats`, audit atau arsip backup lama. |
 | `.help` (alias `.menu`), `.ping`, `.info` | Bantuan, waktu lokal dan ringkasan kondisi bot. Sisa kapasitas disk server tidak ditampilkan di `.info`. |
 | `.antrean`, `.batal <id>` | Melihat tiket sendiri di chat asal dan membatalkan yang masih menunggu. Unduhan menampilkan tahap dan jumlah bagian yang sudah dikonfirmasi. Estimasi MediaFire muncul setelah dua bagian selesai dalam percobaan ini. Pekerjaan aktif tidak dijanjikan dapat dihentikan. |
-| `.remind` | Pengingat sekali jalan, mendukung jeda atau waktu WIB, `list` dan `del <id>`. Rentang 10 detik hingga 365 hari, maksimal 10 aktif per pengguna. Jam tanpa tanggal yang sudah tiba atau lewat berlaku besok. Jika masih tersisa kurang dari 10 detik, pilih waktu yang lebih lambat. |
+| `.remind` | Pengingat sekali jalan, mendukung jeda atau waktu WIB, `list` dan `del <id>`. Rentang 10 detik hingga 365 hari, maksimal 10 aktif per pengguna. Jam tanpa tanggal yang sudah tiba atau lewat berlaku besok. Jika masih tersisa kurang dari 10 detik, pilih waktu yang lebih lambat. Saat WhatsApp menolak pengiriman secara tegas, bot mencoba lagi setelah 15, 30 lalu 60 detik selama akses masih berlaku. Batasnya 15 menit dari jadwal asli. Tanpa kepastian hasil, bot tidak mengirim ulang otomatis. |
 | `.calc`, `.tr` | Hitung ekspresi atau terjemahkan teks langsung maupun pesan kutipan. |
 | `.qr`, `.scanqr` | Buat atau baca QR secara lokal. Hasil pemindaian berupa teks tanpa membuka tautan. |
 | `.redact cek`, `.redact metadata` | Di DM, periksa JPEG, PNG atau PDF secara lokal atau buat salinan tanpa metadata utama. |
@@ -170,6 +171,8 @@ Batas acuan stiker animasi bisu 180 detik dan stiker bersuara 30 detik, dengan t
 Untuk `.addmember`, `.kick`, `.promote` dan `.demote`, bot hanya melaporkan sukses jika WhatsApp mengonfirmasi peserta yang dituju. Saat hasilnya belum pasti, periksa daftar anggota dan admin sebelum mencoba lagi. Bot tidak mengulangi tindakan secara otomatis.
 
 ### Operasi Owner
+
+Kirim perintah administrasi pribadi dari akun Owner ke DM bot. Bot mengabaikan perintah tersebut bila diketik dari akun bot ke DM orang lain. Pendaftaran grup dengan `.add` dan kontrol `.bl` mode self tetap berlaku.
 
 | Perintah | Lingkup |
 |---|---|

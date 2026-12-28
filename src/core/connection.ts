@@ -155,7 +155,6 @@ export class ConnectionManager {
   private healthTimer: ReturnType<typeof setInterval> | null = null;
   private readonly healthFilePath: string;
 
-  private readonly ownerLids = new Set<string>();
   private readonly msgRetryCounterCache = createLruCacheStore(2_000, 1000 * 60 * 15);
   private readonly usernameLookupCache = new LRUCache<string, string>({
     max: 500,
@@ -182,7 +181,6 @@ export class ConnectionManager {
   ) {
     this.sender = createSender(() => this.activeSocket);
     this.healthFilePath = path.join(path.dirname(path.resolve(deps.env.dbPath)), "wa-health.json");
-    this.seedKnownOwnerLidsFromStore();
   }
 
   private writeHealthStatus(state: string, statusCode: number | null = null): void {
@@ -217,21 +215,14 @@ export class ConnectionManager {
     this.healthTimer.unref();
   }
 
-  private seedKnownOwnerLidsFromStore(): void {
-    for (const digits of this.deps.env.ownerNumbers) {
-      const pnJid = toPnJid(digits);
-      if (!pnJid) continue;
-      const lid = this.deps.store.getLidForPn(pnJid);
-      if (lid) {
-        this.ownerLids.add(lid);
-      }
-    }
+  private configuredOwner(jid: string): boolean {
+    const pn = isLidJid(jid) ? this.deps.store.getPnForLid(jid) : jid;
+    return isPnJid(pn) && this.deps.env.ownerNumbers.includes(jidToDigits(pn));
   }
 
   public isOwnerPeer(jid: string): boolean {
     const self = this.getBotSelfIdentifiers();
-    return jid === self.pn || jid === self.lid || this.ownerLids.has(jid) ||
-      (isPnJid(jid) && this.deps.env.ownerNumbers.includes(jidToDigits(jid)));
+    return jid === self.pn || jid === self.lid || this.configuredOwner(jid);
   }
 
   public getActiveSocket(): WASocket | null {
@@ -397,7 +388,6 @@ export class ConnectionManager {
           this.deps.store.upsertJidMapping(rawLid, rawPn);
         }
       }
-      this.seedKnownOwnerLidsFromStore();
     }
   }
 
@@ -612,7 +602,7 @@ export class ConnectionManager {
         const pnDigits = matched.pn ? jidToDigits(matched.pn) : "";
         const isOwner = Boolean(
           (pnDigits && this.deps.env.ownerNumbers.includes(pnDigits)) ||
-            (matched.lid && this.ownerLids.has(matched.lid)),
+            (!matched.pn && matched.lid && this.configuredOwner(matched.lid)),
         );
 
         const tagUserPart = matched.id.split("@")[0] ?? (pnDigits || matched.id);
@@ -844,23 +834,8 @@ export class ConnectionManager {
         .map((c) => normalizeUserJid(c))
         .filter(Boolean) as string[];
 
-      for (const cand of candidates) {
-        if (isPnJid(cand) && this.deps.env.ownerNumbers.includes(jidToDigits(cand))) {
-          senderIsOwner = true;
-          break;
-        }
-        if (isLidJid(cand)) {
-          if (this.ownerLids.has(cand)) {
-            senderIsOwner = true;
-            break;
-          }
-          const mappedPn = this.deps.store.getPnForLid(cand);
-          if (mappedPn && this.deps.env.ownerNumbers.includes(jidToDigits(mappedPn))) {
-            senderIsOwner = true;
-            break;
-          }
-        }
-      }
+      const sender = candidates.find(isPnJid) ?? candidates.find(isLidJid);
+      senderIsOwner = !!sender && this.configuredOwner(sender);
     }
 
     if (!senderIsOwner) return false;
@@ -929,7 +904,6 @@ export class ConnectionManager {
         const cleanPn = resolvedPn ? toPnJid(resolvedPn) : null;
         if (cleanPn) {
           this.deps.store.upsertJidMapping(normalized, cleanPn);
-          this.seedKnownOwnerLidsFromStore();
         }
       } catch {
         // Ignore live lookup errors; store fallback will still run
@@ -977,8 +951,6 @@ export class ConnectionManager {
         }
       }
     }
-
-    this.seedKnownOwnerLidsFromStore();
   }
 
   private formatWhatsAppUsername(raw: unknown): string | null {
@@ -998,7 +970,7 @@ export class ConnectionManager {
     // Simpan juga mapping LID <-> PN secara pasif dari pesan masuk (termasuk di mode self)
     const pairCandidates = isGroup
       ? [key?.participant, key?.participantAlt, key?.senderPn]
-      : [key?.remoteJid, key?.remoteJidAlt, key?.participant, key?.participantAlt, key?.senderPn];
+      : [key?.remoteJid, key?.remoteJidAlt, key?.fromMe ? undefined : key?.senderPn];
     const normPairs = pairCandidates
       .filter((v): v is string => typeof v === "string")
       .map((v) => (v.includes("@") ? normalizeUserJid(v) : toPnJid(v)))
@@ -1187,28 +1159,13 @@ export class ConnectionManager {
     const targetJid = normalizeUserJid(rawTargetJid);
     if (!targetJid) return false;
 
-    const matchesOwner = (jid: string): boolean => {
-      if (isPnJid(jid)) {
-        return this.deps.env.ownerNumbers.includes(jidToDigits(jid));
-      }
-      if (isLidJid(jid)) {
-        if (this.ownerLids.has(jid)) return true;
-        const mappedPn = this.deps.store.getPnForLid(jid);
-        if (mappedPn && this.deps.env.ownerNumbers.includes(jidToDigits(mappedPn))) {
-          this.ownerLids.add(jid);
-          return true;
-        }
-      }
-      return false;
-    };
-
-    if (matchesOwner(targetJid)) return true;
+    if (this.configuredOwner(targetJid)) return true;
 
     // Jika target masih LID tanpa mapping PN, coba hidrasi dari metadata grup atau lidMappingStore
     if (isLidJid(targetJid) && !this.deps.store.getPnForLid(targetJid)) {
       if (chatId && isGroupJid(chatId)) {
         await this.getGroupMetadataSnapshot(chatId, false).catch(() => null);
-        if (matchesOwner(targetJid)) return true;
+        if (this.configuredOwner(targetJid)) return true;
       }
 
       const lidStore = getLidMappingStore(this.activeSocket);
@@ -1218,8 +1175,7 @@ export class ConnectionManager {
           const cleanPn = resolvedPn ? toPnJid(resolvedPn) : null;
           if (cleanPn) {
             this.deps.store.upsertJidMapping(targetJid, cleanPn);
-            this.seedKnownOwnerLidsFromStore();
-            if (matchesOwner(targetJid)) return true;
+            if (this.configuredOwner(targetJid)) return true;
           }
         } catch {
           // Abaikan error lookup live
@@ -1748,7 +1704,6 @@ export class ConnectionManager {
               receivedAtMonotonicMs,
               msg: rawMsg,
               ownerNumbers: this.deps.env.ownerNumbers,
-              ownerLids: this.ownerLids,
               botSelfJid: botSelf.pn,
               botSelfLid: botSelf.lid,
               botSelfName: this.botSelfName,

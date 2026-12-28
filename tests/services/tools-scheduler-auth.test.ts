@@ -169,6 +169,10 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
       const run = async (first: boolean) => {
         const store = new BotDatabase(file);
         try {
+          if (!first && mode === "rejected") {
+            expect(store.listDuePendingReminders(now + 14999)).toEqual([]);
+            expect(store.nextReminderAfter(now)).toBe(now + 15000);
+          }
           if (first) store.createReminder({ userId, chatId: userId, triggerAt: now, message: "fixture" });
           const scheduler = new SchedulerService({
             store, tmpRoot: dir, logger: silentLogger, sendReminder: params => sender.sendReminder(params),
@@ -225,6 +229,55 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
     expect((await tick).sent).toBe(1);
     expect((await scheduler.processDueReminders(2)).sent).toBe(0);
     expect(db.listDuePendingReminders(2)).toHaveLength(1);
+  });
+
+  it("Bot 2: a full rejected batch in two groups leaves room for the third group, with bounded retries", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now(), groups = ["11@g.us", "12@g.us", "13@g.us"];
+      for (const jid of groups) db.addWhitelistedGroup({ jid, name: "fixture", addedBy: "test" });
+      for (let i = 0; i < 21; i++) {
+        db.createReminder({ userId: String(i), chatId: groups[Math.floor(i / 10)]!, triggerAt: now, message: "test" });
+      }
+      const attempts: string[] = [];
+      const scheduler = new SchedulerService({
+        store: db, tmpRoot: os.tmpdir(), logger: silentLogger,
+        sendReminder: async ({ chatId, claim }) => {
+          if (!claim()) return "skipped";
+          attempts.push(chatId);
+          return chatId === groups[2] ? "accepted" : "rejected";
+        },
+      });
+      expect((await scheduler.processDueReminders(now)).sent).toBe(0);
+      expect(attempts).toHaveLength(20);
+      expect(db.listDuePendingReminders(now + 14999).map(r => r.chatId)).toEqual([groups[2]]);
+      expect(db.nextReminderAfter(now)).toBe(now + 15000);
+      expect((await scheduler.processDueReminders(now + 15000)).sent).toBe(1);
+      expect(attempts[20]).toBe(groups[2]);
+      await scheduler.processDueReminders(now + 15000);
+      expect(db.nextReminderAfter(now + 15000)).toBe(now + 45000);
+      await scheduler.processDueReminders(now + 45000);
+      expect(db.nextReminderAfter(now + 45000)).toBe(now + 105000);
+      expect((await scheduler.processDueReminders(now + 900000)).missed).toBe(20);
+      expect(attempts).toHaveLength(61);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("rechecks the original deadline when the Sender queue finally releases the claim", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      db.createReminder({ userId: "fixture", chatId: "fixture", triggerAt: now, message: "test" });
+      const scheduler = new SchedulerService({
+        store: db, tmpRoot: os.tmpdir(), logger: silentLogger,
+        sendReminder: async ({ claim }) => {
+          vi.advanceTimersByTime(900000);
+          return claim() ? "accepted" : "skipped";
+        },
+      });
+      expect(await scheduler.processDueReminders(now)).toEqual({ sent: 0, missed: 1 });
+      expect(db.listDuePendingReminders(now + 900000)).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it("does not requeue a rejected submission if its group was revoked and re-added", async () => {

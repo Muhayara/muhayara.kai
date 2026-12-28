@@ -1,3 +1,4 @@
+import { isLidJid, isPnJid, normalizeUserJid } from "../utils/jid.js";
 import type { PerformanceHistory } from "../services/health/history.js";
 import { accessRevoked, groupAccess, requireAccess } from "../services/group-access.js";
 import type { IncidentJournal } from "../services/health/incidents.js";
@@ -100,7 +101,21 @@ export class CommandRouter {
       if (accessRevoked()) return;
       if (self ? this.store.isGroupBlacklisted(ctx.chatId) : !this.store.isGroupWhitelisted(ctx.chatId)) return;
     }
-    const managedDm = !ctx.isGroup && !ctx.isOwner && ctx.isWhitelisted && this.accessMode === "whitelist";
+    // A mapping may have changed while a passive hook was awaiting I/O.
+    const mappedPn = ctx.senderLid && !ctx.raw.key?.fromMe ? this.store.getPnForLid(ctx.senderLid) : null;
+    if (mappedPn && ctx.senderPn && mappedPn !== ctx.senderPn) return;
+    // An outgoing DM has the bot as actor but the other person as destination.
+    // Check the recipient before preflight, even for aliases and destructive actions.
+    if (!ctx.isGroup && ctx.isOwner && command.permission === "owner" && command.name !== "bl") {
+      const peer = normalizeUserJid(ctx.chatId);
+      const ownChat = isPnJid(peer) ? peer === ctx.senderPn
+        : isLidJid(peer) && peer === ctx.senderLid && (self || (!!mappedPn && mappedPn === ctx.senderPn));
+      if (!ownChat || (ctx.raw.key?.fromMe && !self)) {
+        this.audit?.logAccessDenied({ actorId: ctx.senderId, target: matchedPrefix + command.name, reason: "owner_dm_required" });
+        return;
+      }
+    }
+    const managedDm = !ctx.isGroup && (ctx.isOwner || (ctx.isWhitelisted && this.accessMode === "whitelist"));
     const grant = managedDm ? this.store.grants.capture(ctx.senderId)
       : ctx.isGroup && !control ? this.store.grants.capture(ctx.chatId) : undefined;
     const rawArgs = withoutPrefix.slice(parts[0]!.length).trim();

@@ -44,7 +44,9 @@ export async function backupReport(env: Pick<AppEnv, "dbPath" | "backupDir">, no
       ? "Percobaan lokal terakhir gagal • " + age(now - updatedAt) + " lalu"
       : "Snapshot lokal lolos verifikasi saat dibuat."];
     if (!snapshot) return [...lines, "Belum ada snapshot terverifikasi yang tercatat."].join("\n");
-    const archive = await lstat(path.resolve(env.backupDir ?? "./data/backups", snapshot.name)).catch(() => null);
+    const db = path.resolve(env.dbPath);
+    const dir = env.backupDir || (path.basename(db) === "bot.db" ? path.join(path.dirname(db), "backups") : db + ".backups");
+    const archive = await lstat(path.resolve(dir, snapshot.name)).catch(() => null);
     lines.push("Verifikasi terakhir • " + age(now - snapshot.verifiedAt) + " lalu",
       archive?.isFile() && archive.size === snapshot.size
         ? "Arsip lokal tersedia • ukuran sesuai catatan"

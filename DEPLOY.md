@@ -376,7 +376,8 @@ Gunakan [update Bot 1](#4-memperbarui-bot-1) biasa. Tidak ada paket, layanan ata
 
 1. Sebagai pengguna layanan, jalankan `rclone config` untuk menyiapkan remote bernama `gdrive`. Untuk Azure tanpa browser, ikuti [otorisasi rclone dari mesin lain](https://rclone.org/remote_setup/). Jaga token tetap privat. Cek lokasi dengan `rclone config file` dan batasi izin file ke pemilik.
 2. Jalankan `backup-db.sh` sebagai pengguna layanan. Skrip menolak root. Gunakan `RCLONE_CONFIG` absolut untuk path khusus. Tanpa override, skrip memeriksa `$XDG_CONFIG_HOME/rclone/rclone.conf` (bawaan `$HOME/.config/rclone/rclone.conf`), lalu menyerahkan pencarian ke rclone bila file tidak ada. [Pembaruan token oleh rclone](https://rclone.org/docs/#config-config-file) membutuhkan akses tulis. Pastikan akun layanan memiliki file (600) dan direktori rclone (700) serta bisa menelusuri induknya. Hindari `sudo rclone`.
-3. Tujuan bawaan adalah `gdrive:Backup-wabot/<hostname-pendek>`. Beberapa instans di satu host harus memakai subfolder berbeda lewat `BACKUP_RCLONE_REMOTE`. Contoh berikut memakai `gdrive:Backup-wabot/bot1`. Samakan konfigurasi DM, shell dan cron agar pemeriksaan mengarah ke folder yang sama.
+3. Bot 1 dengan `data/bot.db` tetap memakai `data/backups` dan `gdrive:Backup-wabot/<hostname-pendek>`. Untuk `data/dev/bot.db`, lokasi lokal menjadi `data/dev/backups`. Nama database lain seperti `uji.db` memakai folder `uji.db.backups` di sebelahnya. Di Drive, database selain yang utama memakai folder sejajar dengan akhiran `-db-<16 digit heksadesimal>` dari SHA-256 jalur absolut database.
+4. Nilai eksplisit `BACKUP_DIR` dan `BACKUP_RCLONE_REMOTE` tetap diutamakan. Gunakan folder berbeda untuk tiap instans dan samakan pengaturan DM, shell dan cron masing-masing. Contoh di bawah memakai tujuan khusus Bot 1. Arsip lama tidak dipindahkan otomatis. Setelah lokasi berubah, buat backup baru sebelum memeriksa status dan simpan arsip lama yang masih diperlukan di luar rotasi.
 
 ```bash
 rclone --config "$HOME/.config/rclone/rclone.conf" listremotes
@@ -495,7 +496,7 @@ Periksa hasil gzip, integritas SQLite, foreign key, skema, query baca, jumlah wh
 
 Pada rilis terpasang, pastikan muncul `Uji inisialisasi database dan Wrapped OK.` Skrip mandiri tanpa build melewati langkah tersebut dan memberi tahu operator. Gunakan salinan proyek dengan build yang sesuai untuk pengujian lengkap. Arsip lama tanpa tabel Wrapped tetap dapat dipulihkan. Jika tabel Wrapped hanya ada sebagian, verifikasi gagal sebelum rotasi dan unggahan.
 
-Simpan backup terverifikasi sebelum memperbarui bot. Saat database dibuka, bot otomatis menyatukan statistik unduhan dan kepemilikan pengingat aktif untuk pasangan PN dan LID yang sudah diketahui. Tujuan pengiriman tetap sama. Tidak diperlukan migrasi manual, paket atau variabel lingkungan baru.
+Simpan backup terverifikasi sebelum memperbarui bot. Saat database dibuka, bot otomatis menyatukan statistik unduhan dan kepemilikan pengingat aktif untuk pasangan PN dan LID yang sudah diketahui. Jika alias whitelist bertentangan dengan pemetaan nomor, startup melepas alias lama dan membatalkan pengingat aktif ke alias itu. Migrasi otomatis menambahkan `retry_at`, `retry_count` dan indeks jadwal pengingat. Versi lama masih bisa membaca tabel tetapi mengabaikan jeda percobaan ulang. Tidak diperlukan migrasi manual, paket atau variabel lingkungan baru.
 
 ### Mengganti database Bot 1 hanya saat pemulihan disetujui
 

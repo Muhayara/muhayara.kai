@@ -82,6 +82,40 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     return ctx;
   }
 
+  it("rejects outgoing Owner commands to other DMs before preflight and accepts an incoming Owner LID", async () => {
+    const backupReport = vi.fn(async () => "private report");
+    registry.register(createHealthCommand({ backupReport } as unknown as HealthService, undefined, ".", router.perf));
+    const run = vi.fn(async () => {});
+    for (const name of ["logs", "logexport", "backup", "errors"]) {
+      registry.register({ ...pingCommand, aliases: [], name, permission: "owner", run });
+    }
+    for (const text of [".hc backup", ".logs", ".logexport", ".backup", ".errors", ".wl list", ".add 123456789"]) {
+      const outgoing = normalizeInboundMessage({
+        msg: { key: { id: "outgoing", remoteJid: "111@lid", fromMe: true }, message: { conversation: text } },
+        botSelfJid: "22222222@s.whatsapp.net", ownerNumbers: [ownerNumber], store: db,
+        responder: {
+          reply: async (chatId, value) => { replies.push({ chatId, text: value }); return "id"; },
+          react: async () => {},
+        },
+      })!;
+      expect(outgoing.isOwner).toBe(true);
+      await router.dispatch(outgoing);
+    }
+    expect(replies).toEqual([]);
+    expect(db.listWhitelistedUsers()).toEqual([]);
+    expect(run).not.toHaveBeenCalled();
+    expect(backupReport).not.toHaveBeenCalled();
+    db.upsertJidMapping("111@lid", ownerNumber);
+    const stale = makeCtx("111@lid", ".hc backup");
+    db.upsertJidMapping("111@lid", "33333333");
+    expect(makeCtx("111@lid", ".hc backup").isOwner).toBe(false);
+    await router.dispatch(stale);
+    expect(backupReport).not.toHaveBeenCalled();
+    db.upsertJidMapping("444@lid", ownerNumber);
+    await router.dispatch(makeCtx("444@lid", ".hc backup"));
+    expect(replies).toEqual([{ chatId: "444@lid", text: "private report" }]);
+  });
+
   it("guards resources for owners and blocks unavailable tools before command I/O", async () => {
     const resourceReport = vi.fn(async () => "RAM layanan");
     const backupReport = vi.fn(async () => "Backup lokal");

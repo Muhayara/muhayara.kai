@@ -4,13 +4,14 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { backupPaths } from "./backup-paths.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const db = path.resolve(process.env.DB_PATH || path.join(root, "data/bot.db"));
 const status = db + ".backup-status.json";
 const target = db + ".backup-check.json";
-const host = os.hostname().split(".")[0].replace(/[^a-zA-Z0-9._-]/g, "") || "host";
-const remote = process.env.BACKUP_RCLONE_REMOTE || "gdrive:Backup-wabot/" + host;
+const defaults = backupPaths(db);
+const remote = process.env.BACKUP_RCLONE_REMOTE || defaults.remote;
 const validTime = n => Number.isSafeInteger(n) && n > 0 && n <= Date.now();
 
 function latest() {
@@ -31,7 +32,7 @@ async function checksum(file) {
 
 async function check() {
   const { at, name, size } = latest();
-  const local = path.join(process.env.BACKUP_DIR || path.join(root,"data/backups"),name);
+  const local = path.join(process.env.BACKUP_DIR || defaults.dir,name);
   const stat = fs.lstatSync(local);
   if (!stat.isFile() || stat.size !== size) throw Error();
   const expected = await checksum(local);
