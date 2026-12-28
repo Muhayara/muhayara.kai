@@ -141,12 +141,21 @@ function heartbeat(file, build, since) {
 
 async function dashboardReady() {
   try {
-    // Fixed loopback address, no credentials and no redirects.
-    const res = await fetch("http://127.0.0.1:3847/", {
-      redirect: "error", signal: AbortSignal.timeout(1500), cache: "no-store",
-    });
-    await res.body?.cancel();
-    return res.status === 200 && res.headers.get("content-type")?.startsWith("text/html");
+    // Loopback only. Never read the dashboard token or send a real Access assertion.
+    const signal = AbortSignal.timeout(1500);
+    const probe = async (path, headers = {}) => {
+      const res = await fetch("http://127.0.0.1:3847" + path, {
+        redirect: "error", signal, cache: "no-store", headers,
+      });
+      await res.body?.cancel();
+      return res;
+    };
+    const home = await probe("/");
+    if (home.status !== 200 || !home.headers.get("content-type")?.startsWith("text/html")) return false;
+    const local = await probe("/api/queues", { "x-wa-probe": "auth" });
+    if (local.status !== 401 || local.headers.get("x-wa-auth-ready") !== "1") return false;
+    const tunnel = await probe("/api/queues", { "cf-ray": "readiness" });
+    return tunnel.status === 403;
   } catch { return false; }
 }
 
@@ -172,7 +181,7 @@ async function restartAndVerify(units, file, build, recovering = false) {
     const beat = heartbeat(file, build, since);
     if (!beat || (units.includes(dashboard) && !await dashboardReady())) {
       readySince = undefined;
-      reason = !beat ? "Heartbeat baru untuk rilis ini belum diterima." : "Dashboard lokal tidak merespons.";
+      reason = !beat ? "Heartbeat baru untuk rilis ini belum diterima." : "Dashboard belum siap. Periksa autentikasi, cache kunci dan layanan.";
     } else {
       readySince ??= performance.now();
       if (performance.now() - readySince >= 5000) {
@@ -227,6 +236,7 @@ async function update() {
   if (head === target && existsSync(marker) && existsSync(built) && entriesReady()
     && readFileSync(marker, "utf8") === target + "\n" + readFileSync(built, "utf8")) {
     attempt = undefined;
+    check(!withDashboard || await dashboardReady(), "Dashboard belum siap. Periksa autentikasi, cache kunci dan layanan.");
     console.log(`Bot 1 sudah memakai rilis ${label}. Tidak perlu build atau restart lagi.`);
     return;
   }

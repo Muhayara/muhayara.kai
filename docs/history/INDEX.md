@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Antrean sebelum transfer, cakupan Guard, autentikasi produksi dan uji rollback dashboard, 630 tes lulus | [2026-12.md](2026-12.md#antrean-pemeriksaan-media-dan-autentikasi-dashboard) |
 | 2026-12-28 | Keamanan draf dan audit, pembatalan YouTube, diagnostik DM Owner, Resource Guard PDF dan hitungan unduhan | [2026-12.md](2026-12.md#keamanan-draf-diagnostik-dan-unduhan) |
 | 2026-12-28 | Adaptive Resource Guard, pemantauan Owner dan uji tiga grup dalam 768 MiB | [2026-12.md](2026-12.md#adaptive-resource-guard) |
 | 2026-12-28 | Rollback otomatis Bot 1, uji SQLite dua versi dan status pemulihan di dashboard | [2026-12.md](2026-12.md#rollback-otomatis-bot-1) |

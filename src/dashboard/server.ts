@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { accessConfig, accessVerifier, type AccessVerifier } from "./access.js";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as z from "zod/mini";
@@ -34,7 +34,20 @@ const headers = {
   "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin",
 };
 
-export function dashboard(options: { root: string; production?: boolean; token?: string; access?: AccessVerifier }) {
+type DashboardOptions = {
+  root: string;
+  production?: boolean;
+  token?: string;
+  access?: AccessVerifier;
+  sshOnly?: boolean;
+};
+
+export function dashboard(options: DashboardOptions) {
+  if (options.token !== undefined && !/^[!-~]{16,256}$/.test(options.token))
+    throw Error("DASHBOARD_TOKEN harus 16–256 karakter ASCII tanpa spasi.");
+  if (options.production && !options.token) throw Error("DASHBOARD_TOKEN wajib untuk Bot 1.");
+  if (options.production && !!options.access === !!options.sshOnly)
+    throw Error("Pilih Cloudflare Access atau mode khusus SSH.");
   const auth = options.token ? digest("Bearer " + options.token) : null;
   const cache = new Map<string, { until: number; body: string; scope: IssueScope }>();
   let reset = 0, requests = 0;
@@ -56,8 +69,7 @@ export function dashboard(options: { root: string; production?: boolean; token?:
       const viaTunnel = assertion !== undefined || ["cf-ray","cf-connecting-ip","x-forwarded-proto","cf-access-authenticated-user-email"]
         .some(name => req.headers[name] !== undefined);
       const sso = viaTunnel && !!options.access;
-      if (sso && (typeof assertion !== "string" || !options.access?.(assertion))) return reply(403);
-      if (viaTunnel && !sso && !auth) return reply(403);
+      if (viaTunnel && (typeof assertion !== "string" || !options.access?.verify(assertion))) return reply(403);
       const navigation = sso && url === "/" && req.headers["sec-fetch-mode"] === "navigate"
         && req.headers["sec-fetch-dest"] === "document";
       if (!navigation && ((req.headers.origin && req.headers.origin !== (sso ? "https://bot.muhayara.my.id" : "http://" + host))
@@ -67,7 +79,12 @@ export function dashboard(options: { root: string; production?: boolean; token?:
       }
       const [path, search, extra] = url.split("?");
       if (path !== "/api/queues" && path !== "/api/snapshot" && path !== "/api/issues" && path !== "/api/issue") return reply(404);
-      if (!sso && auth && !timingSafeEqual(auth, digest(req.headers.authorization ?? ""))) return reply(401);
+      if (!sso && auth && !timingSafeEqual(auth, digest(req.headers.authorization ?? ""))) {
+        // Local updater checks the actual authentication gate without reading credentials.
+        if (options.production && url === "/api/queues" && req.headers["x-wa-probe"] === "auth" &&
+            (options.sshOnly || options.access?.ready())) res.setHeader("X-WA-Auth-Ready", "1");
+        return reply(401);
+      }
       if (path === "/api/queues") {
         if (search !== undefined) return reply(400);
         return reply(200,"application/json",JSON.stringify(readQueues(options.root,now)));
@@ -125,16 +142,22 @@ function main(args: string[]) {
   const production = args[0] === "--production";
   const port = dashboardPort(production, process.env.DASHBOARD_PORT);
   if (port === null) return fail("DASHBOARD_PORT harus 1024–65535. Port 3847 khusus Bot 1.");
-  const token = process.env.DASHBOARD_TOKEN;
-  if (token !== undefined && !/^[!-~]{16,256}$/.test(token)) return fail("DASHBOARD_TOKEN harus 16–256 karakter ASCII tanpa spasi.");
-
+  const mode = process.env.DASHBOARD_ACCESS_MODE ?? "cloudflare";
+  if (production && mode !== "cloudflare" && mode !== "ssh-only")
+    return fail("DASHBOARD_ACCESS_MODE harus cloudflare atau ssh-only.");
+  const sshOnly = production && mode === "ssh-only";
   let access: AccessVerifier | undefined;
-  if (production && existsSync(accessConfig)) {
-    if (!token) return fail("DASHBOARD_TOKEN tetap diperlukan untuk jalur SSH.");
+  if (production && !sshOnly) {
     try { access = accessVerifier(accessConfig); }
-    catch { return fail("Konfigurasi Cloudflare Access tidak valid."); }
+    catch { return fail("Konfigurasi Cloudflare Access tidak ada atau tidak valid."); }
   }
-  const server = dashboard({ access, root: resolve(production ? "data" : "data/dev"), production, token });
+  let server: ReturnType<typeof dashboard>;
+  try {
+    server = dashboard({ access, sshOnly, root: resolve(production ? "data" : "data/dev"),
+      production, token:process.env.DASHBOARD_TOKEN });
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : "Konfigurasi dashboard tidak valid.");
+  }
   const url = "http://127.0.0.1:" + port;
   const label = production ? "Bot 1" : "Bot 2";
   server.on("error", (error: NodeJS.ErrnoException) => {

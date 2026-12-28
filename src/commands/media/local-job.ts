@@ -14,19 +14,17 @@ import type { StickerService } from "../../services/media/sticker-service.js";
 
 export type LocalMedia = Pick<StickerService, "queueLocalMedia" | "defaultPackMeta">;
 
-export function mediaKind(media: InboundMediaDescriptor) {
-  if (media.kind !== "document") return media.kind;
-  if (/^image\//i.test(media.mimetype)) return "image";
-  if (/^video\//i.test(media.mimetype)) return "video";
-  return null;
-}
+export { mediaKind } from "../../services/media/input-kind.js";
 
 export async function withInput<T>(ctx: BotContext, media: InboundMediaDescriptor,
   process: (input: string) => Promise<T>): Promise<T> {
   if (!ctx.downloadMedia || (media.fileLengthBytes ?? 0) > limit) {
     throw new LocalMediaError(`Media tidak dapat diunduh. Batas ${limit / 1024 / 1024} MB.`);
   }
-  const file = await ctx.downloadMedia(media, limit).catch(() => undefined);
+  const file = await ctx.downloadMedia(media, limit).catch(error => {
+    if (error instanceof JobCancelledError) throw error;
+    return undefined;
+  });
   if (!file) throw new LocalMediaError("Unduhan gagal. Pastikan media masih tersedia dan maksimal 35 MB.");
   try {
     return await process(file.filePath);
@@ -37,7 +35,7 @@ export async function withInput<T>(ctx: BotContext, media: InboundMediaDescripto
 
 // Callers with a draft can discard it only after a successful submission.
 export async function runLocalJob(
-  ctx: BotContext, service: LocalMedia, lane: Parameters<LocalMedia["queueLocalMedia"]>[0],
+  ctx: BotContext, service: Pick<LocalMedia, "queueLocalMedia">, lane: Parameters<LocalMedia["queueLocalMedia"]>[0],
   process: (output: (ext: string) => string) => Promise<OutboundMediaPayload | string>,
 ): Promise<boolean> {
   const files: string[] = [];

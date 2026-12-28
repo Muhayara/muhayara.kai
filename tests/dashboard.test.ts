@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { dashboard, dashboardPort } from "../src/dashboard/server.js";
@@ -132,6 +132,30 @@ it("serves only allowlisted GET routes on loopback with optional bearer authenti
   } finally { app.closeAllConnections(); app.close(); rmSync(root,{recursive:true,force:true}); }
 });
 
+it("requires a production token and an explicit SSH-only choice without Access", async () => {
+  const root=temp(), token=crypto.randomUUID();
+  const opts={root,production:true};
+  expect(()=>dashboard(opts)).toThrow(/DASHBOARD_TOKEN/);
+  expect(()=>dashboard({...opts, token})).toThrow(/Access/);
+  expect(()=>dashboard({...opts, sshOnly:true, token:"short"})).toThrow(/DASHBOARD_TOKEN/);
+  const app=dashboard({...opts,sshOnly:true,token});
+  try {
+    app.listen(0,"127.0.0.1");
+    await once(app,"listening");
+    const addr=app.address();
+    if (!addr || typeof addr==="string") throw Error();
+    const api="http://127.0.0.1:"+addr.port+"/api/queues";
+    const headers={authorization:"Bearer "+token};
+    const res=await fetch(api,{headers:{"x-wa-probe":"auth"}});
+    expect(res.status).toBe(401);
+    expect(res.headers.get("x-wa-auth-ready")).toBe("1");
+    expect(await res.text()).toBe("");
+    expect((await fetch(api,{headers})).status).toBe(200);
+    expect((await fetch(api,{headers:{...headers,"cf-ray":"test"}})).status).toBe(403);
+    expect((await fetch(api,{headers:{...headers,"cf-access-jwt-assertion":"bad"}})).status).toBe(403);
+  } finally { app.closeAllConnections(); app.close(); rmSync(root,{recursive:true,force:true}); }
+});
+
 it("reserves 3847 for the production tunnel and validates the local override", () => {
   expect(dashboardPort(true)).toBe(3847);
   expect(dashboardPort(true, "3850")).toBe(3847);
@@ -179,7 +203,8 @@ it("Bot 2 accepts signed Owner navigation from Access, isolates SSH and denies f
   writeFileSync(cfg,JSON.stringify({team:"test",email,aud}));
   writeFileSync(keys,JSON.stringify({issuer:iss,at:Date.now(),jwks}));
   const token=crypto.randomUUID();
-  const server=dashboard({root,token,access:accessVerifier(cfg,keys)});
+  const access=accessVerifier(cfg,keys);
+  const server=dashboard({root,token,production:true,access});
   try {
     server.listen(0,"127.0.0.1");
     await once(server,"listening");
@@ -210,8 +235,33 @@ it("Bot 2 accepts signed Owner navigation from Access, isolates SSH and denies f
       jwt({nbf:now+100}),jwt({exp:now-1}),jwt({type:"org"}),jwt({},"none"),jwt()+"x","bad"]) {
       expect(await call(api,{[field]:bad})).toBe(403);
     }
-    writeFileSync(keys,JSON.stringify({issuer:iss,at:0,jwks}));
+    const readiness=async()=>{
+      const result=await fetch(base+"/api/queues",{headers:{"x-wa-probe":"auth"}});
+      expect(result.status).toBe(401);
+      return result.headers.get("x-wa-auth-ready");
+    };
+    expect(await readiness()).toBe("1");
+    for (const data of [{issuer:iss,at:0,jwks},{issuer:iss,at:Date.now()+60000,jwks},
+      {issuer:"other",at:Date.now(),jwks},{issuer:iss,at:Date.now(),jwks:{keys:[]}}]) {
+      writeFileSync(keys,JSON.stringify(data));
+      expect(await call(api,remote)).toBe(403);
+      expect(await readiness()).toBeNull();
+    }
+    const rotated = {keys:jwks.keys.map(key=>({...key,kid:"rotated"}))};
+    writeFileSync(keys+".temp",JSON.stringify({issuer:iss,at:Date.now(),jwks:rotated}));
+    renameSync(keys+".temp",keys);
+    expect(await readiness()).toBe("1");
     expect(await call(api,remote)).toBe(403);
+    rmSync(keys);
+    expect(await readiness()).toBeNull();
+    expect(await call(api,{authorization:"Bearer "+token})).toBe(200);
+    writeFileSync(keys,JSON.stringify({issuer:iss,at:Date.now(),jwks}));
+    expect(await readiness()).toBe("1");
+    expect(await call(api,remote)).toBe(200);
+    rmSync(cfg);
+    expect(await readiness()).toBeNull();
+    expect(await call(api,remote)).toBe(403);
+    expect(()=>accessVerifier(cfg,keys)).toThrow();
   } finally { server.closeAllConnections(); server.close(); rmSync(root,{recursive:true,force:true}); }
 });
 

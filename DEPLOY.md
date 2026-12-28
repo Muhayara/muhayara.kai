@@ -170,6 +170,8 @@ update wa-bot
 
 Perintah ini menjalankan `~/update-wa`. [Updater](scripts/update-bot.mjs) memeriksa layanan aktif, akun dan branch main bersih, mengambil versi GitHub, melewati rilis yang sama dan membuat backup sebelum maju ke commit baru. Backup lokal wajib berhasil. Gangguan Drive menghasilkan peringatan. Setelah memeriksa paket dan konfigurasi, updater me-restart Bot 1 dan dashboard jika aktif. Cek `.ping` di DM Owner. Bot 3 tidak direstart. Perhatikan [checkout bersama](#1-pemeriksaan-awal).
 
+**Saat pertama memasang pemeriksaan autentikasi.** Proses update memakai skrip yang dimuat sebelum Git diperbarui. Jalankan `update wa-bot` sekali lagi setelah pemasangan pertama untuk memeriksa dashboard aktif dengan skrip baru. Pada rilis yang sama pemeriksaan ini tidak membuat backup, memasang ulang atau me-restart layanan. Jika gagal, ikuti [pemeriksaan Access](#login-owner-melalui-cloudflare-access). Rilis berikutnya memeriksa autentikasi langsung saat aktivasi.
+
 Tidak ada pnpm dalam update rutin. Perubahan manifest, lockfile, workspace, `.env.example`, kebutuhan Python, unit systemd atau [generasi data](deploy/rollback-generation) menghentikan updater sebelum merge. Build lama harus mempunyai `dist/build-info.json` yang memuat SHA dan berkas masuk untuk layanan aktif.
 
 ### Rollback otomatis
@@ -177,7 +179,7 @@ Tidak ada pnpm dalam update rutin. Perubahan manifest, lockfile, workspace, `.en
 **Transisi pertama.** Perintah yang memasang fitur ini masih menjalankan updater lama yang dimuat sebelum Git mengambil kode baru. Periksa hasil pemasangan pertama lewat langkah di bawah. Perlindungan otomatis berlaku mulai pemanggilan berikutnya. Tidak perlu memasang unit, cron atau variabel lingkungan baru.
 
 1. Biarkan sesi SSH terbuka sampai proses selesai. Setelah backup, updater memeriksa paket, konfigurasi dan kompatibilitas dasar SQLite pada database sintetis. Bila validasi gagal setelah merge, checkout dikembalikan tanpa restart.
-2. Setelah restart, updater memberi waktu sekitar 30 detik untuk mendapat heartbeat baru dengan versi yang sesuai dan memeriksa PID layanan. Kondisi siap harus bertahan minimal lima detik. Jika dashboard semula aktif, halaman lokal `http://127.0.0.1:3847/` juga harus merespons. Status WhatsApp yang masih menyambung menghasilkan peringatan. Periksa `.ping` melalui DM.
+2. Setelah restart, updater memberi waktu sekitar 30 detik untuk mendapat heartbeat baru dengan versi yang sesuai dan memeriksa PID layanan. Kondisi siap harus bertahan minimal lima detik. Jika dashboard semula aktif, halaman lokal `http://127.0.0.1:3847/` harus memberi HTML 200. Updater juga memeriksa penolakan anonim 401, kesiapan autentikasi dan penolakan 403 untuk permintaan bertanda tunnel tanpa JWT. Kegagalan berkelanjutan memicu rollback. Pemeriksaan lokal tidak menguji DNS, OTP atau kebijakan Cloudflare di internet. Status WhatsApp yang masih menyambung menghasilkan peringatan. Periksa `.ping` melalui DM.
 3. Bila aktivasi gagal, updater mencoba mengembalikan `dist/` beserta penanda aslinya dan HEAD lokal sebelum update. Setelah kandidat terpasang, updater me-restart layanan yang sama dan memverifikasi versi lama sekali. Kode keluar tetap 1. Pada **Layanan → Riwayat rilis**, lihat tahap gagal dan label pemulihan. Setelah **Versi lama pulih**, perbaiki rilis di laptop dan push sebelum mengulangi `update wa-bot`. Target yang gagal tetap ada di GitHub.
 4. Jika muncul **Periksa rollback**, hentikan percobaan update. Cek `git status --short --branch`, bandingkan HEAD dengan build dan periksa layanan sesuai [pemeriksaan sesudah rilis](#pemeriksaan-sesudah-rilis). Pertahankan perubahan lokal dan lokasi build lama yang dilaporkan. Gunakan [pemulihan manual](#mengembalikan-versi-aplikasi) bila perlu.
 
@@ -290,15 +292,15 @@ Lihat [pemeriksaan Drive opsional](#bukti-salinan-drive-dan-uji-pemulihan) jika 
 
 **Bot 1, langkah operator bila ingin mengaktifkan.** Periksa ruang memori host saat ramai sebelum menambah unit. Sesuaikan `User`, direktori dan jalur Node pada [template](deploy/systemd/wa-bot-dashboard.service). Mode `--production` mengasumsikan `/opt/wa-bot/data/bot.db` dan membaca jumlah restart `wa-bot.service`. Akun perlu izin baca termasuk WAL dan SHM. Unit membatasi memori ke 96 MiB dan CPU ke 30% satu inti. Jangan membuka port publik. Pembaruan bot diperlukan untuk metrik heartbeat tambahan.
 
-1. Bila ada pengguna lain di host, aktifkan token tambahan. Buat file khusus dengan `sudo install -m 600 -o root -g root /dev/null /etc/wa-bot-dashboard.conf` hanya jika belum ada. Gunakan `sudoedit /etc/wa-bot-dashboard.conf` dan isi `DASHBOARD_TOKEN` dengan nilai acak 32 karakter alfanumerik atau lebih, maksimal 256. Tanpa file ini, proses lokal yang dapat mengakses loopback bisa membaca statistik. Jangan gunakan token bot atau URL sebagai tempat menyimpan token.
+1. Token API lokal wajib di produksi. Buat file khusus dengan `sudo install -m 600 -o root -g root /dev/null /etc/wa-bot-dashboard.conf` hanya jika belum ada. Gunakan `sudoedit /etc/wa-bot-dashboard.conf` dan isi `DASHBOARD_TOKEN` dengan nilai acak 32 karakter alfanumerik atau lebih, maksimal 256. Tanpa token valid, server produksi tidak dapat dimulai. Mode bawaan `DASHBOARD_ACCESS_MODE=cloudflare` memerlukan konfigurasi [Access](#login-owner-melalui-cloudflare-access). Untuk instalasi khusus SSH, tambahkan `DASHBOARD_ACCESS_MODE=ssh-only` dalam file yang sama. Pengaturan ini hanya untuk layanan dashboard. Jangan gunakan token bot atau URL sebagai tempat menyimpan token.
 2. Sesudah build, pasang unit dari root proyek dengan `sudo install -m 644 deploy/systemd/wa-bot-dashboard.service /etc/systemd/system/wa-bot-dashboard.service && sudo systemctl daemon-reload`.
-3. Jalankan saat perlu melalui `sudo systemctl start wa-bot-dashboard.service`. Periksa `systemctl show wa-bot-dashboard.service -p ActiveState -p MemoryCurrent -p MemoryPeak -p NRestarts`. Setelah pembaruan kode atau token, gunakan `sudo systemctl restart wa-bot-dashboard.service`.
+3. Untuk mode Cloudflare, selesaikan setup Access di bawah sebelum menjalankan layanan. Jalankan saat perlu melalui `sudo systemctl start wa-bot-dashboard.service`. Periksa `systemctl show wa-bot-dashboard.service -p ActiveState -p MemoryCurrent -p MemoryPeak -p NRestarts`. Setelah pembaruan kode atau token, gunakan `sudo systemctl restart wa-bot-dashboard.service`.
 4. Di terminal laptop lain, pilih 4 di `pnpm dev` atau jalankan `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:3847:127.0.0.1:3847 muhayara-vm`. Buka [alamat lokal](http://127.0.0.1:3847) dan masukkan token jika diminta. Cocokkan label Bot 1, heartbeat, `.errors` dan `.health quota`. Tampilan diperbarui setiap 30 detik dan dapat dijeda.
 5. Tutup tunnel dengan Ctrl+C. Untuk menghentikan dashboard saja, jalankan `sudo systemctl stop wa-bot-dashboard.service`. Tidak perlu me-restart WhatsApp.
 
 ### Login Owner melalui Cloudflare Access
 
-Untuk `https://bot.muhayara.my.id` gunakan aplikasi Access yang mencakup seluruh hostname termasuk API, satu kebijakan Allow untuk alamat email Owner yang persis sama, One-time PIN, tanpa Bypass. Pertahankan `Protect with Access`, Team name, AUD aplikasi dan HTTP Host Header `127.0.0.1:3847` pada route tunnel yang menuju `http://127.0.0.1:3847`. Jangan membuka port publik. Pertahankan `DASHBOARD_TOKEN` untuk SSH dan akses langsung. Tanpa konfigurasi Access lokal, alur token lama tetap dipakai.
+Untuk `https://bot.muhayara.my.id` gunakan aplikasi Access yang mencakup seluruh hostname termasuk API, satu kebijakan Allow untuk alamat email Owner yang persis sama, One-time PIN, tanpa Bypass. Pertahankan `Protect with Access`, Team name, AUD aplikasi dan HTTP Host Header `127.0.0.1:3847` pada route tunnel yang menuju `http://127.0.0.1:3847`. Jangan membuka port publik. Pertahankan `DASHBOARD_TOKEN` untuk SSH dan akses langsung. Jika token SSH dan Access sudah terpasang serta berfungsi, pertahankan keduanya tanpa menambah variabel. Untuk beralih dari mode khusus SSH, hapus baris `DASHBOARD_ACCESS_MODE=ssh-only` di `/etc/wa-bot-dashboard.conf` sebelum setup.
 
 1. Sesudah push dan `update wa-bot`, jalankan sekali sebagai `muhayara` di VPS.
 
@@ -314,10 +316,12 @@ bash /opt/wa-bot/scripts/setup-dashboard-access.sh
 systemctl is-active wa-bot-access-keys.timer wa-bot-dashboard.service && systemctl show wa-bot-access-keys.service -p Result -p ExecMainStatus
 ```
 
-5. Di jendela privat, uji login Owner dari awal. Setelah OTP, tab Layanan harus langsung terlihat ketika dipilih tanpa permintaan token. Cek bahwa permintaan anonim ke `/` dan `/api/snapshot` tetap diarahkan ke Access. Menu 4 tetap harus meminta token. Bila perlu kembali ke mode token, pindahkan konfigurasi keluar dari path aktif tanpa menimpa salinan lama.
+5. Di jendela privat, uji login Owner dari awal. Setelah OTP, tab Layanan harus langsung terlihat ketika dipilih tanpa permintaan token. Cek bahwa permintaan anonim ke `/` dan `/api/snapshot` tetap diarahkan ke Access. Menu 4 tetap harus meminta token. Jika updater melaporkan dashboard belum siap, periksa token SSH, izin konfigurasi, hasil timer dan usia cache. Jalankan kembali penyegar bila perlu. Restart dashboard setelah mengubah konfigurasi. Selama kunci belum siap, akses domain ditolak dan SSH tetap dapat dipakai bila proses aktif.
+
+6. Untuk menonaktifkan akses domain, nonaktifkan route di Cloudflare dan tambahkan `DASHBOARD_ACCESS_MODE=ssh-only` melalui `sudoedit /etc/wa-bot-dashboard.conf`. Pertahankan token dan konfigurasi Access untuk pemulihan. Terapkan dengan perintah berikut.
 
 ```bash
-sudo mv -n /etc/wa-bot-access.json /etc/wa-bot-access.json.disabled && sudo systemctl disable --now wa-bot-access-keys.timer && sudo systemctl restart wa-bot-dashboard.service
+sudo systemctl restart wa-bot-dashboard.service && sudo systemctl disable --now wa-bot-access-keys.timer
 ```
 
 ### Memperbaiki EXPKEYSIG MySQL pada Ubuntu Noble

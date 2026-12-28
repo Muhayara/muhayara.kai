@@ -50,11 +50,17 @@ function fixture() {
     Object.defineProperty(performance, "now", {value: () => now});
     globalThis.setTimeout = (fn, ms) => { now += ms; queueMicrotask(fn); };
     globalThis.fetch = async (url, options) => {
-      if (url !== "http://127.0.0.1:3847/" || options.redirect !== "error") throw Error("unexpected request");
+      if (options.redirect !== "error" || options.headers.authorization) throw Error("unsafe probe");
       const home = process.env.HOME;
       const mode = read(home + "/mode", "utf8").trim();
       fs.appendFileSync(home + "/checks", "http\\n");
-      return new Response("test", {status:mode==="dashboard"?503:200,headers:{"content-type":"text/html"}});
+      if (url === "http://127.0.0.1:3847/")
+        return new Response("test", {status:mode==="dashboard"?503:200,headers:{"content-type":"text/html"}});
+      if (url !== "http://127.0.0.1:3847/api/queues") throw Error("unexpected request");
+      if (options.headers["cf-ray"]) return new Response(null,{status:mode==="tunnel"?401:403});
+      if (options.headers["x-wa-probe"] !== "auth") throw Error("missing probe");
+      return new Response(null,{status:mode==="anonymous"?200:401,
+        headers:mode==="keys"?{}:{"x-wa-auth-ready":"1"}});
     };
   `);
   write("installed", "maintenance");
@@ -140,6 +146,9 @@ it("installs a shortcut, migrates one approved cron path, fetches Git and skips 
   expect(read("cron")).toBe(old.replace(/\/[^ ]+\/scripts\/maintain-server\.sh/, "/usr/local/sbin/wa-bot-maintain"));
   expect(read("log")).toBe("backup data/test.db\nsystemctl restart wa-bot.service wa-bot-dashboard.service\n");
   write("log", "");
+  write("mode", "anonymous");
+  expect(run().stderr).toContain("Dashboard belum siap");
+  write("mode", "");
   expect(run(["--setup"]).status).toBe(0);
   expect(read("log")).toBe("");
   const target = publish("new.txt", "new release");
@@ -209,7 +218,7 @@ it("stops on unsafe releases or failure, and retries failed validation without r
   expect(read("log")).toBe("");
 }, 15000);
 
-it.each(["restart","crash","wrong","stale","dashboard","marker"])(
+it.each(["restart","crash","wrong","stale","dashboard","anonymous","tunnel","keys","marker"])(
   "Bot 2: restores Git, build and active services once after %s failure", mode => {
     const { run, read, write, publish, head } = fixture();
     const before = head();

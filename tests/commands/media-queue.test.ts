@@ -1,4 +1,8 @@
 import { AdaptiveResourceGuard } from "../../src/services/health/resource-guard.js";
+import { createMediaInfoCommand } from "../../src/commands/media/mediainfo.js";
+import { createImgPromptCommand } from "../../src/commands/ai/imgprompt.js";
+import { createScanQrCommand } from "../../src/commands/tools/scanqr.js";
+import { createReceiptCommand } from "../../src/commands/tools/receipt.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
 import { QueueMonitor } from "../../src/services/health/queue-monitor.js";
 import { readQueues } from "../../src/dashboard/status.js";
@@ -671,6 +675,92 @@ describe("Chat isolation and temp cleanup", () => {
     const ctx = makeCtx(kind);
     return { ...ctx, quoted: { ...ctx.quoted, stanzaId: "reply" }, chatId, isGroup: chatId.endsWith("@g.us"), senderId, senderPn: senderId };
   }
+
+  it("Bot 2 reserves inspection before transfer across twelve groups and keeps text responsive", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-probe-"));
+    const store = groupStore(), registry = new CommandRegistry(), guard = new AdaptiveResourceGuard();
+    const mediaCapacity = new MediaCapacity(undefined,6,undefined,guard);
+    const router = new CommandRouter({ prefixes:["."], accessMode:"whitelist", registry, store, mediaCapacity });
+    let unlock!: () => void;
+    const hold = new Promise<void>(resolve => { unlock = resolve; });
+    const requests: Promise<void>[] = [];
+    try {
+      const service = new StickerService(parseEnv({ OWNER_NUMBERS:"10000001", DB_PATH:path.join(root,"bot.db") }),pino({level:"silent"}));
+      registry.register(createMediaInfoCommand(service));
+      registry.register(pingCommand);
+      const file = path.join(root,"fixture.ogg");
+      execFileSync("ffmpeg",["-v","error","-f","lavfi","-i","anullsrc=r=48000","-t","0.1","-c:a","libopus",file]);
+      let active=0, peak=0;
+      const cleanup = vi.fn(()=>{active--;});
+      const downloadMedia = vi.fn(async () => {
+        peak = Math.max(peak, ++active);
+        await hold;
+        return { filePath:file, cleanup };
+      });
+      const groups = Array.from({length:13},(_,i)=>{
+        const jid = "sim-"+i+"@g.us";
+        store.addWhitelistedGroup({jid,name:jid,addedBy:"test"});
+        return {...chat(jid),text:".mediainfo",msgId:String(i),downloadMedia};
+      });
+      for (const ctx of groups.slice(0,12)) requests.push(router.dispatch(ctx));
+      await vi.waitFor(()=>expect(mediaCapacity.snapshot().waiting).toBe(6));
+      expect(downloadMedia).toHaveBeenCalledTimes(1);
+      expect(service.getQueueStats()).toContainEqual(expect.objectContaining({name:"Sticker (ringan)",running:1,queued:5}));
+      await router.dispatch(groups[12]!);
+      expect(groups[12]!.reply).toHaveBeenCalledWith(expect.stringContaining("Antrean penuh"));
+      const ping=chat(b);
+      await router.dispatch({...ping,text:".ping"});
+      expect(ping.reply).toHaveBeenCalledWith(expect.stringContaining("Pong"));
+      unlock();
+      await Promise.all(requests);
+      expect(peak).toBe(1);
+      expect(cleanup).toHaveBeenCalledTimes(12);
+      expect(active).toBe(0);
+      expect(guard.running).toBe(0);
+      for (const ctx of groups.slice(0,12))
+        expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("OPUS"),{linkPreview:false});
+    } finally {
+      unlock();
+      await Promise.allSettled(requests);
+      store.close();
+      fs.rmSync(root,{recursive:true,force:true});
+    }
+  });
+
+  it("Bot 2 blocks image workers and inspection before probes at critical RAM, preserving controls", async () => {
+    const store = groupStore(), registry = new CommandRegistry(), guard = new AdaptiveResourceGuard();
+    const mediaCapacity = new MediaCapacity(undefined,6,undefined,guard);
+    const preflight = vi.fn(async () => undefined);
+    const router = new CommandRouter({ prefixes:["."], accessMode:"whitelist", registry, store, mediaCapacity, preflight });
+    const service = {queueLocalMedia:vi.fn(),defaultPackMeta:{packName:"test",publisher:"test"}};
+    const ai = {isConfigured:true,analyzeStateless:vi.fn()};
+    registry.register(createMediaInfoCommand(service));
+    registry.register(createScanQrCommand(service));
+    registry.register(createReceiptCommand(service,ai));
+    registry.register(createImgPromptCommand(service,ai));
+    guard.observe({host:90,service:0,cpu:0,lag:0});
+    try {
+      const dm=chat(user), qr=chat(a), prompt=chat(b);
+      for (const ctx of [dm,qr,prompt]) {
+        ctx.quoted.media = {...ctx.quoted.media,kind:"document",mimetype:"image/png"};
+      }
+      for (const [ctx,text] of [[chat(a),".mediainfo"],[qr,".scanqr"],[prompt,".imgprompt"],[dm,".receipt api"]] as const) {
+        await router.dispatch({...ctx,text});
+        expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("Memori"));
+        expect(ctx.downloadMedia).not.toHaveBeenCalled();
+      }
+      expect(preflight).not.toHaveBeenCalled();
+      expect(guard.limited).toBe(4);
+      await router.dispatch({...dm,text:".receipt batal"});
+      expect(dm.reply).toHaveBeenLastCalledWith(expect.stringContaining("Draf kosong"),{linkPreview:false});
+      await router.dispatch({...qr,text:".receipt api"});
+      expect(qr.reply).toHaveBeenLastCalledWith(expect.stringContaining("DM pribadi"),{linkPreview:false});
+      await router.dispatch({...prompt,quoted:null,text:".mediainfo"});
+      expect(prompt.reply).toHaveBeenLastCalledWith(expect.stringContaining("Balas video"));
+      expect(service.queueLocalMedia).not.toHaveBeenCalled();
+      expect(ai.analyzeStateless).not.toHaveBeenCalled();
+    } finally { store.close(); }
+  });
 
   it("keeps ping and light stickers live, cancels paused work and never revives a revoked group", async () => {
     const store = groupStore(), registry = new CommandRegistry(), guard = new AdaptiveResourceGuard();

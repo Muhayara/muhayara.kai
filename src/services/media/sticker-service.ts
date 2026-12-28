@@ -1,5 +1,4 @@
 import { computeQueue, checkVideoSize, smallHost } from "./resources.js";
-import { inspectMediaFile } from "./media-info.js";
 import { JobCancelledError } from "../command-jobs.js";
 import { tempPath, waitForMediaPair } from "../active-temp.js";
 import { spawn } from "node:child_process";
@@ -688,10 +687,6 @@ export class StickerService {
     fs.mkdirSync(this.tmpRoot, { recursive: true });
   }
 
-  public get isLightQueueFull(): boolean {
-    return this.lightQueue.isFull;
-  }
-
   public queueLocalMedia<T>(
     lane: "light" | "heavy" | "analysis" | "cloudconvert" | "speech",
     task: (tmpRoot: string) => Promise<T>,
@@ -702,10 +697,6 @@ export class StickerService {
       analysis: this.analysisQueue, cloudconvert: this.compressionQueue, speech: this.speechQueue,
     }[lane];
     return queue.add(() => task(this.tmpRoot), onQueued);
-  }
-
-  public inspectMedia(filePath: string, onQueued?: QueueWaitListener): Promise<string> {
-    return this.lightQueue.add(() => inspectMediaFile(filePath), onQueued);
   }
 
   public get isQueueFull(): boolean {

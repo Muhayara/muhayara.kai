@@ -1,5 +1,5 @@
 import { createPublicKey, verify } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import * as z from "zod/mini";
 
 const team = z.string().check(z.regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/));
@@ -21,27 +21,58 @@ export const accessConfig = "/etc/wa-bot-access.json";
 export const accessKeys = "/var/cache/wa-bot-access/keys.json";
 export const readConfig = (file: string) => config.parse(JSON.parse(readFileSync(file, "utf8")));
 export const issuer = (name: string) => "https://" + team.parse(name) + ".cloudflareaccess.com";
-export type AccessVerifier = (jwt: string) => boolean;
+export type AccessVerifier = {
+  ready(): boolean;
+  verify(jwt: string): boolean;
+};
 
-// No outbound network in the dashboard unit. Only trust the configured team's keys.
+// Refresh atomically replaced key sets without re-importing RSA keys per request.
+// Never keep accepting a cached key after deletion, a failed read or expiry.
 export function accessVerifier(file: string, keysFile = accessKeys): AccessVerifier {
+  const versionOf = (path: string) => {
+    const stat = statSync(path, { bigint:true });
+    return [stat.dev,stat.ino,stat.ctimeNs,stat.mtimeNs,stat.size].join("/");
+  };
+  const configVersion = versionOf(file);
   const cfg = readConfig(file);
   const expected = issuer(cfg.team);
-  return jwt => {
+  const load = () => {
+    const store = cache.parse(JSON.parse(readFileSync(keysFile,"utf8")));
+    if (store.issuer !== expected) throw Error("Issuer berbeda.");
+    const keys = new Map<string, ReturnType<typeof createPublicKey>>();
+    for (const jwk of store.jwks.keys) {
+      const key = createPublicKey({key:jwk,format:"jwk"});
+      if (keys.has(jwk.kid) || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048)
+        throw Error("Kunci Access tidak valid.");
+      keys.set(jwk.kid, key);
+    }
+    return { keys, at:store.at };
+  };
+  let saved: (ReturnType<typeof load> & { version: string }) | undefined;
+  const current = () => {
+    if (versionOf(file) !== configVersion) throw Error("Konfigurasi Access berubah. Restart dashboard.");
+    const version = versionOf(keysFile);
+    if (!saved || saved.version !== version) saved = { ...load(), version };
+    const age = Date.now() - saved.at;
+    if (age < 0 || age > 6*3600000) throw Error("Cache Access kedaluwarsa.");
+    return saved.keys;
+  };
+  const ready = () => {
+    try { return current().size > 0; } catch { return false; }
+  };
+  const verifyToken = (jwt: string) => {
     try {
       if (jwt.length > 12288 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(jwt)) return false;
       const [h,p,s] = jwt.split(".") as [string,string,string];
       const meta = header.parse(JSON.parse(Buffer.from(h,"base64url").toString()));
-      const store = cache.parse(JSON.parse(readFileSync(keysFile,"utf8")));
-      const now = Date.now();
-      if (store.issuer !== expected || store.at > now || now - store.at > 6*3600000) return false;
-      const jwk = store.jwks.keys.find(k => k.kid === meta.kid);
-      if (!jwk || !verify("RSA-SHA256", Buffer.from(h+"."+p), createPublicKey({key:jwk,format:"jwk"}), Buffer.from(s,"base64url"))) return false;
+      const key = current().get(meta.kid);
+      if (!key || !verify("RSA-SHA256", Buffer.from(h+"."+p), key, Buffer.from(s,"base64url"))) return false;
       const body = claims.parse(JSON.parse(Buffer.from(p,"base64url").toString()));
-      const seconds = Math.floor(now/1000);
+      const seconds = Math.floor(Date.now()/1000);
       return body.iss === expected && [body.aud].flat().includes(cfg.aud)
         && body.email.toLowerCase() === cfg.email.toLowerCase()
         && body.exp > seconds && body.iat <= seconds + 30 && (body.nbf ?? 0) <= seconds;
     } catch { return false; }
   };
+  return { ready, verify:verifyToken };
 }

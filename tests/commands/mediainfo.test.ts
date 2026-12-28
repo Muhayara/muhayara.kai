@@ -6,7 +6,8 @@ import { expect, it, vi } from "vitest";
 import { createMediaInfoCommand } from "../../src/commands/media/mediainfo.js";
 import { DEFAULT_MAX_INBOUND_MEDIA_BYTES, type BotContext } from "../../src/core/types.js";
 import { CommandJobs, JobCancelledError } from "../../src/services/command-jobs.js";
-import { MediaJobQueue } from "../../src/services/media-job-queue.js";
+import * as mediaInfo from "../../src/services/media/media-info.js";
+import { MediaJobQueue, MediaQueueFullError } from "../../src/services/media-job-queue.js";
 import { formatMediaInfo, inspectMediaFile } from "../../src/services/media/media-info.js";
 
 it("reads vertical, rotated silent and audio-only fixtures without exposing tags or paths", async () => {
@@ -79,7 +80,7 @@ function fixture() {
 
 it("rejects invalid replies, oversized media and a full queue before downloading", async () => {
   const { ctx, quoted, downloadMedia, reply } = fixture();
-  const service = { isLightQueueFull: false, inspectMedia: vi.fn() };
+  const service = { queueLocalMedia: vi.fn().mockRejectedValue(new MediaQueueFullError()) };
   const cmd = createMediaInfoCommand(service);
   await cmd.run({ ...ctx, quoted: null }, [], "");
   expect(reply).toHaveBeenLastCalledWith(expect.stringContaining(".mediainfo"));
@@ -90,7 +91,7 @@ it("rejects invalid replies, oversized media and a full queue before downloading
   await cmd.run(ctx, [], "");
   expect(reply).toHaveBeenLastCalledWith(expect.stringContaining("35 MB"));
   quoted.media.fileLengthBytes = 42;
-  service.isLightQueueFull = true;
+  expect(service.queueLocalMedia).not.toHaveBeenCalled();
   await cmd.run(ctx, [], "");
   expect(reply).toHaveBeenLastCalledWith(expect.stringContaining("Antrean penuh"));
   expect(downloadMedia).not.toHaveBeenCalled();
@@ -98,24 +99,37 @@ it("rejects invalid replies, oversized media and a full queue before downloading
 
 it("cleans up on success and failure without leaking ffprobe errors", async () => {
   const { ctx, cleanup, reply } = fixture();
-  const inspectMedia = vi.fn().mockResolvedValueOnce("report").mockRejectedValueOnce(new Error("/private/file"));
-  const cmd = createMediaInfoCommand({ isLightQueueFull: false, inspectMedia });
-  await cmd.run(ctx, [], "");
-  expect(reply).toHaveBeenLastCalledWith("report");
-  await cmd.run(ctx, [], "");
-  expect(reply).toHaveBeenLastCalledWith(expect.stringContaining("tidak dapat dibaca"));
-  expect(JSON.stringify(reply.mock.calls)).not.toContain("private");
-  expect(cleanup).toHaveBeenCalledTimes(2);
+  const inspect = vi.spyOn(mediaInfo, "inspectMediaFile").mockResolvedValueOnce("report").mockRejectedValueOnce(new Error("/private/file"));
+  const cmd = createMediaInfoCommand({ queueLocalMedia: (_lane, task) => task("") });
+  try {
+    await cmd.run(ctx, [], "");
+    expect(reply).toHaveBeenLastCalledWith("report",{linkPreview:false});
+    await cmd.run(ctx, [], "");
+    expect(reply).toHaveBeenLastCalledWith(expect.stringContaining("tidak dapat dibaca"));
+    expect(JSON.stringify(reply.mock.calls)).not.toContain("private");
+    expect(cleanup).toHaveBeenCalledTimes(2);
+  } finally { inspect.mockRestore(); }
 });
 
-it("releases the download when the user cancels a waiting inspection", async () => {
-  const { ctx, cleanup, reply } = fixture();
+it("preserves cancellation and hides raw transfer errors before inspection", async () => {
+  const { ctx, downloadMedia, cleanup, reply } = fixture();
+  const cmd = createMediaInfoCommand({ queueLocalMedia: (_lane, task) => task("") });
+  downloadMedia.mockRejectedValueOnce(new JobCancelledError()).mockRejectedValueOnce(new Error("/private/file"));
+  await expect(cmd.run(ctx, [], "")).rejects.toBeInstanceOf(JobCancelledError);
+  expect(reply).not.toHaveBeenCalled();
+  await cmd.run(ctx, [], "");
+  expect(reply).toHaveBeenCalledWith(expect.stringContaining("Unduhan gagal"));
+  expect(JSON.stringify(reply.mock.calls)).not.toContain("private");
+  expect(cleanup).not.toHaveBeenCalled();
+});
+
+it("cancels a waiting inspection without starting a download", async () => {
+  const { ctx, cleanup, reply, downloadMedia } = fixture();
   const jobs = new CommandJobs();
   const queue = new MediaJobQueue(1);
   let release!: () => void;
   const running = queue.add(() => new Promise<void>(resolve => { release = resolve; }));
-  const inspect = vi.fn(async () => "report");
-  const cmd = createMediaInfoCommand({ isLightQueueFull: false, inspectMedia: (_, wait) => queue.add(inspect, wait) });
+  const cmd = createMediaInfoCommand({ queueLocalMedia: (_, task, wait) => queue.add(() => task(""), wait) });
   const job = jobs.run("owner", ".mediainfo", () => cmd.run(ctx, [], ""));
   try {
     await new Promise(resolve => setImmediate(resolve));
@@ -123,8 +137,8 @@ it("releases the download when the user cancels a waiting inspection", async () 
     expect(reply).toHaveBeenCalledWith(expect.stringContaining(ticket.id));
     expect(jobs.cancel("owner", ticket.id)).toBe("cancelled");
     await expect(job).rejects.toBeInstanceOf(JobCancelledError);
-    expect(cleanup).toHaveBeenCalledOnce();
-    expect(inspect).not.toHaveBeenCalled();
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(downloadMedia).not.toHaveBeenCalled();
   } finally {
     release();
     await running;

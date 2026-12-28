@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
 import type { BotContext, Command } from "../core/types.js";
+import { inspectable, mediaKind } from "./media/input-kind.js";
 import { CommandJobs } from "./command-jobs.js";
 import { markCommandLimited } from "./health/command-perf.js";
 import type { AdaptiveResourceGuard } from "./health/resource-guard.js";
@@ -30,6 +31,13 @@ function heavyMedia(command: Command, args: string[], ctx: BotContext, producer:
       return producer || (!!media && (first === "mulai" || first === "tambah" || !first));
     case "redact": return !ctx.isGroup && (first === "konfirmasi" ||
       (!!media && ["cek", "pilih", "metadata"].includes(first ?? "")));
+    case "mediainfo": return !!ctx.quoted?.media && inspectable(ctx.quoted.media);
+    case "receipt":
+      return !ctx.isGroup && !ctx.raw.key?.fromMe && first === "api" && args.length === 1 &&
+        !!media && mediaKind(media) === "image" && !ctx.viewOnceMedia && !ctx.quoted?.viewOnceMedia &&
+        !media.rawMediaMessage?.viewOnce;
+    // Even a small compressed image may require a large decode and a QR worker.
+    case "scanqr": case "imgprompt": return !!media && mediaKind(media) === "image";
     case "transcribe": return !!media;
     case "ytsummary": return (first === "transcript" ? args[1]?.toLowerCase() : first) === "audio";
     case "s": case "wm": case "toimg":
