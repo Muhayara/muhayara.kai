@@ -2,7 +2,7 @@
 
 **Untuk pengembang dan peninjau kode.** Dokumen ini menjelaskan alur satu pesan, letak data, batas sumber daya, dan dampak perubahan pada tiga instans. Acuan awal adalah kode di `3c27fee`. Periksa kembali berkas yang ditautkan ketika implementasi berubah.
 
-[Perilaku produk](PRD.md) · [Operasi Azure](DEPLOY.md) · [Panduan kontribusi](AGENTS.md) · [Usulan pengembangan](tasks/rencana-pengembangan-muhayara-kai.md)
+[Perilaku produk](PRD.md) · [Operasi Azure](DEPLOY.md) · [Panduan kontribusi](AGENTS.md) · [Rencana aktif](tasks/PLAN.md)
 
 ## 1. Bentuk sistem
 

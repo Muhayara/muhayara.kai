@@ -2,7 +2,7 @@
 
 **Status** — Spesifikasi perilaku yang dituju untuk fitur yang sudah ada pada revisi `3c27fee`. Dokumen ini dipakai Owner untuk menentukan prioritas dan pengembang untuk menilai perubahan sebelum rilis. Kriteria penerimaan di bawah adalah hal yang harus diuji pada setiap perubahan terkait.
 
-[Arsitektur](ARCHITECTURE.md) · [Deploy dan pemulihan](DEPLOY.md) · [Rencana pengembangan](tasks/rencana-pengembangan-muhayara-kai.md) · [Backlog](tasks/backlog.md)
+[Arsitektur](ARCHITECTURE.md) · [Deploy dan pemulihan](DEPLOY.md) · [Rencana aktif](tasks/PLAN.md) · [Backlog](tasks/backlog.md)
 
 ## 1. Masalah dan tujuan
 
@@ -137,6 +137,6 @@ Untuk perubahan berat, simulasikan beberapa grup pada batas **768 MiB dan dua CP
 
 Pembukaan akses publik tanpa kontrol, broadcast massal, eksekusi shell dari chat dan pengelakan verifikasi layanan tidak termasuk tujuan produk. Bot tidak menjamin ketersediaan semua URL, ketepatan semua jawaban AI atau pemulihan setiap pekerjaan setelah restart.
 
-Kotak masuk kegagalan `.errors`, Muhayara Radar, Downloader generasi berikutnya, Sticker Universe, `.receipt`, `.redact`, `.wrapped` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana](tasks/rencana-pengembangan-muhayara-kai.md) sebelum mengubahnya menjadi persyaratan rilis.
+Kotak masuk kegagalan `.errors`, dashboard, `.drive`, `.vault`, Muhayara Radar, Downloader generasi berikutnya, Sticker Universe, `.receipt`, `.redact`, `.wrapped` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
 
 Penyusunan tujuan, pengguna, ukuran keberhasilan dan batas lingkup mengacu pada [panduan PRD Atlassian](https://www.atlassian.com/agile/product-management/requirements). Rincian fitur mengikuti repositori ini.

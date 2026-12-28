@@ -1,8 +1,8 @@
-# Rencana pengembangan Muhayara.Kai
+# Rencana pengembangan aktif Muhayara.Kai
 
-Gabungan dari `diskusi-pengembangan.md` dan `plan-drive-vault-dashboard-antigravity.md`, 27 Desember 2026. Dicek terhadap `main` di commit `f32e7bd`.
+**Acuan perencanaan untuk semua agen AI.** Dokumen ini menggabungkan dua rancangan pada 27 Desember 2026. Lihat [progres](progress.md) untuk pekerjaan berjalan, [PRD](../PRD.md) untuk fitur aktif dan [backlog](backlog.md) untuk ide yang ditunda.
 
-**Status:** semua masih usulan. Implementasi menunggu instruksi. Urutan bab bukan urutan prioritas, karena prioritas belum ditentukan.
+Semua fitur baru di sini masih berupa usulan. Implementasi menunggu persetujuan pengguna. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum menentukan prioritas.
 
 ## 0. Keputusan dan batasan
 
@@ -13,9 +13,7 @@ Gabungan dari `diskusi-pengembangan.md` dan `plan-drive-vault-dashboard-antigrav
 | Cara mengecek bot | DM WhatsApp dan SSH dari laptop ke VPS |
 | VPS (dari rencana Antigravity) | 2 vCPU, RAM 887 MiB, swap 4 GiB, disk 29 GB |
 
-Aturan proyek di `AGENTS.md` tetap berlaku: satu command satu file, tanya dulu sebelum menambah dependensi npm atau mengubah skema secara *breaking*, tanpa eksekusi shell bebas dari chat, dan uji dengan data sintetis.
-
-Catatan: `diskusi-pengembangan.md` mengacu ke commit `0d079df`, yang tidak ada di GitHub. Kalau ada commit lokal yang belum di-push, cek ulang bagian yang menyebut kondisi kode.
+Ikuti [aturan proyek](../AGENTS.md), termasuk izin untuk dependensi atau perubahan skema yang tidak kompatibel, isolasi Bot 2 dan pengujian dengan data sintetis. Cocokkan kondisi kode dengan [arsitektur](../ARCHITECTURE.md) dan implementasi saat mulai bekerja.
 
 ### Peta fitur
 
@@ -31,9 +29,9 @@ Catatan: `diskusi-pengembangan.md` mengacu ke commit `0d079df`, yang tidak ada d
 
 Berlaku juga untuk backup yang sudah berjalan.
 
-1. **Client ID rclone.** Client ID Google Drive bawaan rclone [diumumkan akan berhenti berfungsi selama 2026](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005). Sampai postingan 20 Oktober 2026 yang dibaca, tanggal pastinya belum ada. Cek dengan user layanan: `rclone config redacted gdrive:`. Jika `client_id` kosong, [buat sendiri](https://rclone.org/drive/#making-your-own-client-id), lalu jalankan `rclone config reconnect gdrive:`.
-2. **Izin `rclone.conf`.** `tasks/notes.md` mencatat file ini pernah milik `root` (izin 600) sehingga layanan bot tidak bisa membacanya. Pastikan sudah dibereskan.
-3. **Uji.** Jalankan `.backup` dari DM, lalu cek `.health backup`.
+1. **Izin konfigurasi.** [Riwayat pengujian](../docs/history/2026-12.md#hasil-implementasi-dan-pengujian-4143) mencatat bahwa akun layanan pernah gagal membaca `rclone.conf`. Periksa akun dan path yang benar sebelum menyimpulkan penyebab kegagalan baru.
+2. **Client ID rclone.** Untuk OAuth pengguna, periksa apakah remote masih memakai ID bersama. rclone [menyarankan Client ID sendiri](https://rclone.org/drive/#making-your-own-client-id). Jangan menyalin isi konfigurasi ke chat atau riwayat.
+3. **Uji oleh operator.** Ikuti [panduan backup](../DEPLOY.md#5-backup-dan-pemantauan). Pastikan arsip baru terlihat di Drive, lalu [verifikasi salinan yang diunduh](../DEPLOY.md#memeriksa-satu-arsip-tanpa-mengubah-produksi). Status lokal saja belum membuktikan bahwa salinan di Drive dapat dipulihkan.
 
 ## 2. Fondasi bersama
 

@@ -1,6 +1,8 @@
 # Muhayara.Kai (`wa-bot`)
 
-Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7** (`7.1.0`) yang dirancang ringan, aman, dan hemat RAM untuk berjalan 24/7 di Linux VPS (Ubuntu Server / Azure `B2ats_v2`), Linux PC, maupun HP Android root (Linux ARM64 / chroot, tanpa Docker dan tanpa Termux).
+Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7** (`7.1.0`). Bot utama berjalan di Ubuntu Server pada Azure VM. Pengembangan dan pengujian memakai Bot 2 di PC. Rencana server Android ARM64 ditunda.
+
+[Fitur dan izin](PRD.md) · [Arsitektur](ARCHITECTURE.md) · [Deploy dan pemulihan](DEPLOY.md) · [Rencana aktif](tasks/PLAN.md) · [Progres](tasks/progress.md) · [Panduan agen](AGENTS.md)
 
 ## Antrean dan reset AI
 
@@ -57,7 +59,7 @@ Log operasional Pino menyamarkan identitas WhatsApp, alamat media sementara dan 
   - **Kalkulator Ilmiah Aman (`.calc`)** tanpa `eval`, dan **Penerjemah Instan (`.tr`)**.
 - **Hardening Server 24/7 (`AUTH_STORAGE=sqlite`, Anti Restart-Loop, Backup Google Drive & Zero-Reboot Maintenance):**
   - Penyimpanan sesi Baileys & Signal keys atomik di SQLite WAL terpisah (`./data/auth.db` via `pnpm auth:migrate`).
-  - Keluar bersih dengan **exit code `42`** + `RestartPreventExitStatus=42` saat `401 Logged Out` agar `systemd` maupun supervisor chroot tidak restart-loop.
+  - Logout sesi tertaut (401) atau koneksi digantikan (440) dapat menghentikan proses dengan kode `42`. Unit systemd memakai `RestartPreventExitStatus=42` untuk mencegah restart berulang.
   - Skrip operasional siap pakai:
     - `./scripts/update-bot.sh` — sinkronisasi 1 perintah (`git pull`, `pnpm install`, `pnpm build`, restart `systemd`).
     - `./scripts/backup-db.sh` — snapshot atomik `bot.db` (`VACUUM INTO`, aman saat bot hidup), verifikasi arsip sebelum rotasi 4 arsip lokal dan upload otomatis ke Google Drive via `rclone` (`gdrive:Backup-wabot/<hostname>`).
@@ -206,7 +208,7 @@ Skrip membaca satu arsip gzip, membuka salinan SQLite sementara dalam mode baca 
 - **pnpm** (atau `npm`)
 - **System binaries:** `ffmpeg` (dengan `libwebp`, `libopus`, `libvpx-vp9`, `libx264`, `libmp3lame`, `drawtext`), `ffprobe` dan `yt-dlp`
 - **Font sistem (untuk `.smeme`, `.ttp`, `.qc`, `.brat`, `.bratvid`):** `fonts-dejavu-core` & `fonts-liberation` (Ubuntu/Debian) atau `noto-fonts` & `ttf-liberation` (Arch Linux)
-- **Opsional:** `rclone` (untuk auto-backup ke Google Drive) dan GNU coreutils (`stdbuf`, `head`) bila memakai supervisor chroot.
+- **Opsional:** `rclone` untuk unggahan backup ke Google Drive. Lihat [prasyarat Azure](DEPLOY.md#2-instalasi-baru).
 
 - **PDF** membutuhkan Python 3.11+ di Linux, pikepdf dan Pillow. Pasang di `.venv` pada root proyek sesuai petunjuk berikut.
 - [Gold untuk WhatsApp](gold/README.md) opsional. Pemantau Threads dan Bluesky memakai Python 3.11+ di Linux, dependensi dari `requirements.txt`, serta Chromium Playwright untuk Threads. Dependensi bot Node.js ada di `package.json` dan `pnpm-lock.yaml`.
@@ -219,15 +221,16 @@ Skrip membaca satu arsip gzip, membuka salinan SQLite sementara dalam mode baca 
    .venv/bin/python -m pip install -r requirements-pdf.txt
    ```
    Jalankan langkah Python untuk fitur dan tes PDF pada tiap host. Sertakan `scripts/pdf-worker.py` saat menjalankan hasil build. Lingkungan `gold/.venv` tetap terpisah.
-2. Salin konfigurasi contoh lalu sesuaikan:
+2. Untuk instalasi baru, salin konfigurasi contoh bila file tujuan belum ada.
    ```bash
-   cp .env.example .env
+   umask 077 && test ! -e .env && cp .env.example .env
    ```
-   Isi `OWNER_NUMBERS` dengan nomor WhatsApp Owner (format internasional tanpa `+`, misal `62812xxxxxxx`).
+   Isi `OWNER_NUMBERS` dengan nomor WhatsApp Owner dalam format internasional tanpa `+`. Untuk Bot 2, gunakan [jalur data dan sesi khusus PC](DEPLOY.md#identitas-serta-penyimpanan).
 3. Verifikasi & jalankan:
    ```bash
    pnpm typecheck
    pnpm test
+   pnpm build
    pnpm dev
    ```
 

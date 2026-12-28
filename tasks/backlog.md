@@ -1,7 +1,7 @@
 # Backlog, Ditunda & Blueprint Opsional (`tasks/backlog.md`)
 
 > Berisi item yang sengaja ditunda atau ide opsional yang belum masuk rencana aktif.  
-> Untuk rencana pengembangan aktif yang sudah dirangkum, lihat [`rencana-pengembangan-muhayara-kai.md`](rencana-pengembangan-muhayara-kai.md).
+> Lihat [PLAN.md](PLAN.md) untuk rencana pengembangan aktif.
 
 ---
 

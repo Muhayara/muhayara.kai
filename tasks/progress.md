@@ -1,7 +1,7 @@
 # Status & Progres Aktif (`tasks/progress.md`)
 
 > Ringkasan cepat untuk **Claude CLI**, **Codex**, dan **Antigravity**.  
-> Riwayat selesai dipindahkan ke [`../docs/history/INDEX.md`](../docs/history/INDEX.md). Rencana besar ada di [`rencana-pengembangan-muhayara-kai.md`](rencana-pengembangan-muhayara-kai.md).
+> [Rencana aktif](PLAN.md) · [Backlog](backlog.md) · [Indeks riwayat](../docs/history/INDEX.md)
 
 ---
 
@@ -16,21 +16,16 @@
   - **Bot #3 (`wa-bot-self.service` di Azure):** pribadi, `ACCESS_MODE=self`, `DM_ONLY=false`, `WA_BROWSER_PROFILE=web` (tanpa `.rvo` demi keamanan akun pribadi).
 
 ## Posisi Kode & Git
-- **Lokal (`main`):** commit terbaru `0d079df` (*ahead 1* dari `origin/main` — belum di-push/di-pull ke VPS).
-- **VPS (`muhayara-vm`):** berada di `f32e7bd` (`main...origin/main`).
-- **Tindak lanjut tertunda:** `.mediafire` untuk file ZIP 4,16 GB masih terhalang challenge Cloudflare di halaman MediaFire dan kegagalan semua resolver publik; fokus kini bergeser ke penataan repo & rencana pengembangan berikutnya.
+- **Pemeriksaan 28 Desember 2026.** Sebelum penggantian nama rencana, `main` lokal dan remote `origin/main` sama-sama menunjuk ke `5365c0b`, termasuk perubahan MediaFire `0d079df` dan tiga dokumen utama. Untuk posisi terkini gunakan `git status --short --branch` dan `git ls-remote origin refs/heads/main`.
+- **VPS.** Versi yang berjalan belum diperiksa ulang. Ikuti [pemeriksaan sesudah rilis](../DEPLOY.md#pemeriksaan-sesudah-rilis) untuk membandingkan HEAD, build di disk dan proses aktif.
+- **Tindak lanjut MediaFire.** [Uji ZIP 4,16 GB](../docs/history/2026-12.md#cadangan-tambahan-mediafire-setelah-prexzy) masih gagal memperoleh URL unduhan. Beberapa provider berhasil pada file pembanding.
 
-## Sedang Dikerjakan
+## Pekerjaan dokumentasi yang selesai
 - [x] Merapikan struktur `tasks/` dan `docs/history/` (memecah `tasks/notes.md` ke arsip bulanan + `INDEX.md`).
 - [x] Menyelaraskan `AGENTS.md` & `GEMINI.md` (sumber tunggal di `AGENTS.md`, target Azure VM, hapus referensi mati `docs/ARM64-DEPLOY.md`).
 - [x] Memutuskan `docs/` dan `tasks/` tetap dilacak di Git (Opsi A — setelah dipastikan bebas rahasia/data sensitif).
 - [x] [Arsitektur](../ARCHITECTURE.md), [spesifikasi produk](../PRD.md) dan [panduan deploy](../DEPLOY.md) tersedia. Ikuti [alur sinkronisasi dokumentasi](../AGENTS.md#alur-baca-dan-sinkronisasi-dokumentasi) saat melakukan perubahan.
 
-## Rencana Aktif Berikutnya (Menunggu Pilihan Prioritas)
-Detail lengkap ada di [`rencana-pengembangan-muhayara-kai.md`](rencana-pengembangan-muhayara-kai.md):
-1. Push / putuskan nasib commit `0d079df` + verifikasi `.backup` dan `rclone config redacted gdrive:`.
-2. Fondasi bersama: helper konfirmasi 2 langkah, guard DM-only owner, dan audit antrean penuh di router.
-3. `.errors` (kotak masuk insiden di DM Owner).
-4. `.drive` (manajemen Google Drive via `rclone`, root terkunci `Bot-Storage`).
-5. `.vault` / cermin backup Telegram terenkripsi (`age`/`gpg`).
-6. Dashboard web mini read-only (bind `127.0.0.1`, akses lewat SSH port-forward).
+## Menunggu pilihan prioritas
+
+Belum ada urutan implementasi yang disetujui. Lihat [ketergantungan fitur](PLAN.md#9-ketergantungan) dan [keputusan terbuka](PLAN.md#10-yang-belum-diputuskan). Untuk pekerjaan yang menggunakan Google Drive, [verifikasi backup jarak jauh](PLAN.md#1-prasyarat-sebelum-menyentuh-google-drive) masih perlu dikonfirmasi.

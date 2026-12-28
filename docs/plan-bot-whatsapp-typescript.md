@@ -1,5 +1,7 @@
 # Plan Bot WhatsApp dengan TypeScript (Baileys)
 
+> **Arsip desain awal.** Gunakan [rencana aktif](../tasks/PLAN.md) untuk menentukan pekerjaan berikutnya, [arsitektur](../ARCHITECTURE.md) untuk implementasi saat ini dan [panduan deploy](../DEPLOY.md) untuk operasi Azure.
+
 > Tanggal plan: 6 Desember 2026
 > Library utama: `@whiskeysockets/baileys`
 > Target: bot WhatsApp modular, cepat ditambah fitur, stabil untuk dijalankan 24/7.

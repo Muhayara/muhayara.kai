@@ -28,7 +28,9 @@
 
 **Saat mengerjakan perubahan.** Perbarui bagian yang terdampak dalam perubahan yang sama. Contohnya, provider baru dengan API key dan batas ukuran baru memengaruhi ketiga dokumen. Perbaikan yang mengembalikan perilaku sesuai spesifikasi cukup diverifikasi bila isi dokumen tetap akurat. Jangan mengubah persyaratan untuk membenarkan bug. Laporkan perbedaan yang belum dapat dipastikan.
 
-**Batas penulisan.** Untuk tanya jawab, saran atau permintaan baca saja, jangan menulis file kecuali keluaran yang diminta secara eksplisit. Hormati pembatasan file dari pengguna, termasuk untuk catatan dan riwayat. Pisahkan usulan di [rencana](tasks/rencana-pengembangan-muhayara-kai.md) atau [backlog](tasks/backlog.md) dari fitur aktif. Catat usulan hanya jika diminta atau disetujui.
+**Rencana aktif.** Baca [tasks/PLAN.md](tasks/PLAN.md) saat membahas prioritas atau mengerjakan fitur di dalamnya. Periksa ketergantungan dan keputusan yang masih terbuka. Nomor bab tidak menentukan prioritas. Gunakan [backlog](tasks/backlog.md) untuk ide yang ditunda.
+
+**Batas penulisan.** Untuk tanya jawab, saran atau permintaan baca saja, jangan menulis file kecuali keluaran yang diminta secara eksplisit. Hormati pembatasan file dari pengguna, termasuk untuk catatan dan riwayat. Catat usulan hanya jika diminta atau disetujui.
 
 **Pemeriksaan akhir**
 
