@@ -1,3 +1,4 @@
+import { safeErrorText } from "../../utils/logger.js";
 import { DeliveryError } from "../../core/delivery.js";
 import { providerDelivered } from "../../services/downloader/provider-metrics.js";
 import { CommandJobs, JobCancelledError, replyGuard } from "../../services/command-jobs.js";
@@ -136,7 +137,7 @@ export async function deliverFiles(
     const rest = positions.slice(confirmed + 1);
     if (rest.length) lines.push("Belum dikirim • nomor " + rest.join(", "));
   }
-  if (errors.length) lines.push(errors.join(" | "));
+  if (errors.length) lines.push(errors.map(safeErrorText).join(" | "));
   if (album && sources) {
     const retryable = definiteFailure ? [...missing, positions[confirmed]!] : missing;
     const eligible = !skipped && !album.incompleteExtra && confirmed + retryable.length === requested;
@@ -163,6 +164,10 @@ export async function runAndDeliverDownload(params: {
   const { ctx, downloader, platform, url, quality } = params;
   const label = PLATFORM_LABELS[platform];
 
+  if (params.youtubeCurrent && !params.youtubeCurrent()) {
+    markCommandFailure(new JobCancelledError());
+    return false;
+  }
   if (downloader.isQueueFull) {
     markCommandFailure(new MediaQueueFullError());
     await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
@@ -180,6 +185,10 @@ export async function runAndDeliverDownload(params: {
   });
 
   try {
+    if (params.youtubeCurrent && !params.youtubeCurrent()) {
+      markCommandFailure(new JobCancelledError());
+      return false;
+    }
     if (outcome.queueFull) {
       markCommandFailure(new MediaQueueFullError());
       await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
@@ -208,7 +217,7 @@ export async function runAndDeliverDownload(params: {
       markCommandFailure(outcome.errors[0]);
       void ctx.react("❌").catch(() => {});
       const errDetail = outcome.errors[0] ?? `Gagal mengunduh media dari ${label}.`;
-      await ctx.reply(`❌ *${label}:* ${errDetail}`);
+      await ctx.reply(`❌ *${label}:* ${safeErrorText(errDetail)}`);
       return;
     }
 

@@ -15,7 +15,7 @@ export function producesMedia(command: Command, args: string[]): boolean {
   if (command.name === "pdf" || command.name === "mergepdf")
     return first === "selesai" || (command.name === "pdf" && (!first || first === "api"));
   if (["ttsticker", "telesticker"].includes(command.name)) return !!first && /^\d+$/.test(first);
-  if (["ssound", "ssoundc"].includes(command.name) && first === "batal") return false;
+  if (["ssound", "ssoundc"].includes(command.name) && ["batal", "reset", "cancel"].includes(first ?? "")) return false;
   return (command.category === "media" && command.name !== "mediainfo") ||
     (command.category === "downloader" && command.name !== "mystats") ||
     ["qr", "compresspdf", "logexport"].includes(command.name);
@@ -26,6 +26,8 @@ function heavyMedia(command: Command, args: string[], ctx: BotContext, producer:
   const first = args[0]?.toLowerCase();
   const media = ctx.media ?? ctx.quoted?.media;
   switch (command.name) {
+    case "pdf": case "mergepdf":
+      return producer || (!!media && (first === "mulai" || first === "tambah" || !first));
     case "redact": return !ctx.isGroup && (first === "konfirmasi" ||
       (!!media && ["cek", "pilih", "metadata"].includes(first ?? "")));
     case "transcribe": return !!media;
@@ -35,7 +37,7 @@ function heavyMedia(command: Command, args: string[], ctx: BotContext, producer:
         /^(video\/|image\/gif)/i.test(media.mimetype));
     default: return producer && (command.category === "downloader" ||
       ["ssound", "ssoundc", "bratvid", "tovn", "tomp3", "compress", "hd", "removebg",
-        "pdf", "mergepdf", "compresspdf"].includes(command.name));
+        "compresspdf"].includes(command.name));
   }
 }
 
@@ -74,15 +76,15 @@ export class MediaCapacity {
     await ctx.reply(message);
   }
 
-  runCommand(ctx: BotContext, command: Command, args: string[], task: () => Promise<void>) {
+  runCommand(ctx: BotContext, command: Command, args: string[], task: () => Promise<void>, signal?: AbortSignal) {
     const producer = producesMedia(command, args);
     const heavy = !!this.guard && heavyMedia(command, args, ctx, producer);
-    return heavy || producer ? this.run(ctx, task, heavy, producer) : task();
+    return heavy || producer ? this.run(ctx, task, heavy, producer, signal) : task();
   }
 
   // One shared rotation and waiting budget. Only admitted heavy jobs consume
   // guard slots. The upload budget remains independent of CPU/RAM pressure.
-  async run(ctx: BotContext, task: () => Promise<void>, heavy = true, producer = true): Promise<void> {
+  async run(ctx: BotContext, task: () => Promise<void>, heavy = true, producer = true, signal?: AbortSignal): Promise<void> {
     const guard = heavy ? this.guard : undefined;
     if (guard?.critical) return this.limit(ctx);
     const blocked = guard && !guard.ready();
@@ -100,7 +102,7 @@ export class MediaCapacity {
         const ticket = CommandJobs.register(cancel);
         if (!ticket) return;
         return { id: ticket.id, start: ticket.finish, finish() { if (!admitted) ticket.finish(); } };
-      }, guard && { ready: guard.ready, maxWaitMs: 60_000 });
+      }, guard && { ready: guard.ready, maxWaitMs: 60_000 }, signal);
     } catch (error) {
       if (!(error instanceof MediaWaitExpired)) throw error;
       await this.limit(ctx, "Batas tunggu 60 detik tercapai. Pekerjaan belum dimulai. Coba lagi sebentar.");

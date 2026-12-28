@@ -158,6 +158,26 @@ describe("AAA / Syslog AuditService & Auto Security Alert", () => {
     expect(JSON.stringify(db.queryAuditLogs({}))).toContain(code);
   });
 
+  it("scrubs provider errors recursively on write and on legacy reads including CSV", () => {
+    const audit = new AuditService({store:db});
+    const err = "HTTP 403 https://example.org/privateLeak?s=bad 123456789@lid /tmp/pathLeak/file " +
+      'Bearer bearerLeak {"api_key":"jsonLeak"}\nCookie: sid=cookieLeak; other=hiddenLeak';
+    const detail = {err, reasons:[err,{nested:[{token:"tokenLeak", message:err}]}], [err]:true, durationMs:33};
+    const leaks = /Leak|example\.org|123456789/;
+    audit.record({actorId:"actor",actorName:err,action:"COMMAND",target:err,status:"failed",detail});
+    const raw = db.queryAuditLogs().rows[0]!;
+    expect(JSON.stringify(raw)).not.toMatch(leaks);
+    expect(JSON.parse(raw.detailJson)).toMatchObject({durationMs:33, err:expect.stringContaining("HTTP 403")});
+    for (const detailJson of [JSON.stringify(detail),"{brokenLeak"]) {
+      db.insertAuditLog({tsMs:Date.now(), actorId:"actor",actorName:err,action:"DOWNLOAD",target:err,status:"failed",detailJson});
+    }
+    expect(JSON.stringify(audit.query())).not.toMatch(leaks);
+    const destPath = path.join(tmpDir,"filtered.csv");
+    audit.exportCsvToFile({destPath});
+    expect(fs.readFileSync(destPath,"utf8")).not.toMatch(leaks);
+    expect(JSON.stringify(db.queryAuditLogs())).toContain("brokenLeak");
+  });
+
   it("sanitizes sensitive keys, strips URL paths/queries, and escapes CSV formula injection", () => {
     expect(sanitizeUrlDomain("https://www.instagram.com/reel/XYZ/?igsh=secret123")).toBe(
       "www.instagram.com",

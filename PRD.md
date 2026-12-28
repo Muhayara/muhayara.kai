@@ -56,7 +56,7 @@ Ada **82 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 | `.receipt bagi 3`, `.receipt simpan` | Bagi rata untuk 2–100 orang atau kirim ringkasan teks ke DM. Hanya bila semua item dan nominal lengkap serta jumlah cocok. |
 | `.pdf`, `.mergepdf`, `.compresspdf` | Ubah foto menjadi PDF, gabungkan PDF atau kompres PDF. Pemrosesan lokal menjadi pilihan awal. Opsi `api` mengizinkan pengiriman ke iLoveAPI. |
 
-**Contoh dokumen.** Balas satu foto dengan `.pdf`. Untuk beberapa halaman, mulai dengan `.pdf mulai`, balas setiap foto dengan `.pdf tambah`, cek `.pdf status`, lalu `.pdf selesai` atau `.pdf selesai api`. Alur `.mergepdf` memakai berkas PDF sebagai masukan. Gunakan `batal` pada perintah yang sama untuk menghapus draf. Draf bersifat sementara dan terpisah per pengirim serta chat.
+**Contoh dokumen.** Balas satu foto dengan `.pdf`. Untuk beberapa halaman, mulai dengan `.pdf mulai`, balas setiap foto dengan `.pdf tambah`, cek `.pdf status`, lalu `.pdf selesai` atau `.pdf selesai api`. Alur `.mergepdf` memakai berkas PDF sebagai masukan. Gunakan `batal` pada perintah yang sama untuk menghapus draf. Draf bersifat sementara dan terpisah per pengirim serta chat. Jika isi draf berubah, dibatalkan atau kedaluwarsa saat menunggu, permintaan selesai yang lama gugur. Periksa status lalu kirim ulang perintah selesai untuk draf baru. Opsi API hanya berlaku untuk versi yang dipilih.
 
 ### Menu WhatsApp
 
@@ -89,6 +89,8 @@ Bar RAM Bot dan RAM server memakai 10 segmen ▰▱. Keduanya memakai total RAM 
 `.mystats` (alias `.dlstats`) memakai sapaan WIB seperti `.menu`. Ringkasan berisi total unduhan berhasil yang dikonfirmasi WhatsApp, jumlah platform dan platform teratas milik pemanggil. Urutan mengikuti jumlah unduhan terbesar, lalu kode platform secara alfabetis jika seri. Setiap persentase dihitung dari total pribadi dan dibulatkan ke persen terdekat.
 
 Setelah nomor WhatsApp (PN) dan identitas alternatif (LID) terhubung, statistik unduhan dan batas 10 pengingat aktif berlaku untuk satu pengguna. Pengingat tetap dikirim ke chat asal. Di grup, daftar dan pembatalan tetap terbatas pada pengingat sendiri di grup tersebut.
+
+Satu `.dl` dengan beberapa tautan tetap dihitung sebagai satu perintah. Wrapped dan Analitik menghitung setiap tautan yang selesai dan terkonfirmasi, termasuk beberapa tautan dari platform yang sama. Satu album lengkap dihitung sekali. Jika hanya sebagian tautan berhasil, hitungan unduhan yang berhasil tetap masuk.
 
 Input keliru, akses ditolak, batas penggunaan tercapai dan pembatalan tidak menambah jumlah perintah berhasil, tidak memengaruhi rasio sukses Wrapped dan tidak menghasilkan insiden di `.errors`.
 
@@ -126,7 +128,7 @@ Tutupi nomor kartu, rekening, identitas transaksi dan informasi pribadi di foto 
 | `.terabox` | Satu file publik. Opsi `api` mengizinkan jalur cadangan JereXD. |
 | `.ttsticker`, `.telesticker` | Pilih stiker dari komentar video TikTok publik atau paket Telegram. Maksimal lima pilihan sekaligus dalam lima menit. Jalur Telegram langsung membutuhkan token bot Telegram, opsi `api` memakai JereXD. |
 
-**Contoh dua grup.** Dua pengguna meminta URL yang sama dengan `.yt <URL>`. Pencarian metadata dapat dibagi. Masing-masing memperoleh pilihan sendiri selama sepuluh menit. Pengguna pertama memilih nomor kualitas, pengguna kedua mengirim `.yt 0` tanpa kutipan untuk membatalkan menu atau pencariannya. Hasil pengguna pertama harus tetap berjalan. Jika kualitas eksplisit tidak tersedia dan ditemukan alternatif yang lebih rendah, tawarkan pilihan sebelum mengirim.
+**Contoh dua grup.** Dua pengguna meminta URL yang sama dengan `.yt <URL>`. Pencarian metadata dapat dibagi. Masing-masing memperoleh pilihan sendiri selama sepuluh menit. Pengguna pertama memilih nomor kualitas, pengguna kedua mengirim `.yt 0` tanpa kutipan untuk membatalkan menu, pencarian atau unduhannya di chat itu. Pembatalan juga berlaku saat menunggu giliran. Kiriman yang sudah diserahkan ke WhatsApp tidak dapat ditarik lewat perintah ini. Hasil pengguna pertama harus tetap berjalan. Jika kualitas eksplisit tidak tersedia dan ditemukan alternatif yang lebih rendah, tawarkan pilihan sebelum mengirim.
 
 **Kegagalan sebagian.** File yang sudah sampai sebelum kegagalan tidak otomatis ditarik. Pengguna perlu memeriksa kelengkapan bagian. Tiket album tidak berlaku sebagai mekanisme melanjutkan file MediaFire sesudah restart. Konten privat, terhapus, dibatasi akses atau membutuhkan verifikasi dapat gagal.
 
@@ -174,8 +176,8 @@ Untuk `.addmember`, `.kick`, `.promote` dan `.demote`, bot hanya melaporkan suks
 | `.add`, `.wl` (alias `.whitelist`) | Kirim `.add` tanpa argumen atau kutipan untuk mendaftarkan grup tempat Owner mengetik. Gunakan `.wl add`, `.wl del` dan `.wl list` melalui DM Owner. |
 | `.errors` | DM Owner, di luar mode self. Lihat 24 jam, `.errors 7d` untuk tren atau `.errors mediafire` untuk satu command selama tujuh hari. Ringkasan menampilkan hingga 10 kelompok dengan yang terbuka lebih dulu. |
 | `.errors E001`, `.errors selesai E001`, `.errors export 7d` | Ganti E001 dengan ID laporan. Periksa detail, tandai selesai atau ambil CSV hingga 5.000 kelompok. Masalah yang terulang terbuka kembali. Tidak ada DM otomatis per insiden. |
-| `.logs`, `.logexport`, `.backup` | Audit, ekspor dan backup manual hanya lewat DM Owner. Saat mulai dan setiap 24 jam, bot membersihkan catatan audit berumur lebih dari 90 hari. Arsip backup dan ekspor lama tetap memiliki masa simpan sendiri. Lindungi hasil ekspor seperti data pribadi. |
-| `.health` | Diagnostik Owner. Gunakan DM untuk `perf`, `provider`, `resources`, `quota`, `backup` dan `clean`. Izin Owner pada perintah ini sendiri tidak memaksa DM. |
+| `.logs`, `.logexport`, `.backup` | Audit, ekspor dan backup manual hanya lewat DM Owner. Saat mulai dan setiap 24 jam, bot membersihkan catatan audit berumur lebih dari 90 hari. Arsip backup dan ekspor lama tetap memiliki masa simpan sendiri. Bot menyamarkan informasi sensitif pada detail error, termasuk ketika membaca audit lama. Lindungi hasil ekspor seperti data pribadi. |
+| `.health` | Hanya di DM Owner, termasuk alias `.hc`, `.cekbot`, `.doctor` dan semua opsi. Di grup, bot menolak sebelum mengambil laporan atau membersihkan berkas. |
 | `.bl` | Kelola daftar grup yang diabaikan dalam mode self. |
 
 **Gold** adalah integrasi opsional yang dijalankan terpisah. Tujuannya mengirim tautan referral dari pemantau ke grup dan komunitas yang sudah ditentukan. Lihat [panduan Gold](gold/README.md).
@@ -192,7 +194,7 @@ Di domain Bot 1, sesi Cloudflare Access Owner yang sah membuka dashboard tanpa t
 
 Sampel bertanda waktu WIB. Pekerjaan selesai atau batal menghilang pada sampel berikutnya. Pekerjaan singkat bisa selesai di antara dua sampel. Tampilkan status tidak tersedia bila sumber hilang, kedaluwarsa atau berasal dari proses lain. Hanya panel terlihat dengan data segar yang diperbarui tiap lima detik. Jeda atau tab tersembunyi menghentikan pembaruan otomatis. Tidak ada nama chat, identitas, ID tiket, URL, isi pesan atau tombol pembatalan di web. Akses `.antrean` dan `.batal` di WhatsApp tetap terbatas pada pengirim di chat asal.
 
-**Adaptive Resource Guard.** Di luar mode self, bot membatasi awal pekerjaan berat saat RAM, CPU atau event loop tertekan. Contohnya unduhan, stiker video, transkripsi dan pemrosesan PDF. Tingkat Normal mengizinkan enam pekerjaan berat, Sedang tiga, Tinggi menunda pekerjaan baru dan Kritis langsung menolak permintaan berat baru. Pekerjaan yang sudah masuk proses tetap berjalan. Saat menunggu slot awal, tiket berat berlaku maksimal 60 detik dan bisa dibatalkan. Bot memberi tahu pengguna bila antrean penuh atau masa tunggu habis. Pembatasan tidak menambah statistik sukses. Teks, kontrol antrean dan stiker foto biasa tetap dapat diproses sesuai kapasitas masing-masing.
+**Adaptive Resource Guard.** Di luar mode self, bot membatasi awal pekerjaan berat saat RAM, CPU atau event loop tertekan. Contohnya unduhan, stiker video, transkripsi dan pemrosesan PDF, termasuk penambahan foto atau PDF ke draf. Status, pembatalan dan pembuatan draf kosong tetap tersedia. Tingkat Normal mengizinkan enam pekerjaan berat, Sedang tiga, Tinggi menunda pekerjaan baru dan Kritis langsung menolak permintaan berat baru. Pekerjaan yang sudah masuk proses tetap berjalan. Saat menunggu slot awal, tiket berat berlaku maksimal 60 detik dan bisa dibatalkan. Bot memberi tahu pengguna bila antrean penuh atau masa tunggu habis. Pembatasan tidak menambah statistik sukses. Teks, kontrol antrean dan stiker foto biasa tetap dapat diproses sesuai kapasitas masing-masing.
 
 Di Layanan → Antrean saat ini dan `.health resources`, Owner dapat memeriksa tingkat, alasan, jumlah pekerjaan berat aktif, batas saat ini dan jumlah penolakan kritis serta tiket kedaluwarsa sejak proses dimulai. Angka aktif bisa melebihi batas sementara ketika beban baru naik.
 

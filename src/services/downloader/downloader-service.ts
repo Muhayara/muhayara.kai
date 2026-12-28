@@ -1,3 +1,4 @@
+import { safeErrorText } from "../../utils/logger.js";
 import { AlbumRetries } from "./album-retries.js";
 import { onAccessRevoked, requireAccess } from "../group-access.js";
 import { DownloadBudget, workspace, TempLimitError } from "./temp-budget.js";
@@ -146,18 +147,18 @@ export class DownloaderService {
     };
   }
 
-  public async withYoutubeRequest<T>(key: string, task: (current: () => boolean, signal: AbortSignal) => Promise<T>) {
+  public async withYoutubeRequest<T>(key: string, task: (current: () => boolean, signal: AbortSignal) => Promise<T>, keepMenu = false) {
     const token = new AbortController();
-    this.youtubeRequests.get(key)?.abort();
+    this.youtubeRequests.get(key)?.abort(new JobCancelledError());
     this.youtubeRequests.set(key, token);
-    this.pendingYtByChatSender.delete(key);
+    if (!keepMenu) this.pendingYtByChatSender.delete(key);
     const current = () => this.youtubeRequests.get(key) === token;
     try { return await task(current, token.signal); }
     finally { if (current()) this.youtubeRequests.delete(key); }
   }
 
   public cancelYoutubeRequest(key: string): boolean {
-    this.youtubeRequests.get(key)?.abort();
+    this.youtubeRequests.get(key)?.abort(new JobCancelledError());
     const active = this.youtubeRequests.delete(key);
     return this.pendingYtByChatSender.delete(key) || active;
   }
@@ -213,7 +214,7 @@ export class DownloaderService {
     const complete = total > 0 && confirmed === total && !partial;
     if (complete) {
       this.store.incrementDownloadStat(userId, platform);
-      if (trace) trace.downloadPlatform = platform;
+      trace?.downloadPlatforms.push(platform);
     }
     this.audit?.record({
       actorId: userId,
@@ -429,7 +430,7 @@ export class DownloaderService {
 
       const { result, normalized } = job;
       const finalFiles = normalized.files;
-      const finalErrors = [...result.errors, ...normalized.droppedReasons];
+      const finalErrors = [...result.errors, ...normalized.droppedReasons].map(safeErrorText);
       const durationMs = Date.now() - startedAt;
 
       if (offeredHeight && finalFiles[0]) {
@@ -467,7 +468,7 @@ export class DownloaderService {
       await cleanup();
       if (err instanceof JobCancelledError) throw err;
       if (err instanceof MediaQueueFullError) return { files: [], errors: [MEDIA_QUEUE_FULL_MESSAGE], queueFull: true, cleanup };
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = safeErrorText(err);
       this.audit?.record({
         actorId: params.userId,
         action: "DOWNLOAD",
@@ -521,7 +522,7 @@ export class DownloaderService {
         }
         return { files };
       }, onQueued);
-      return { files: normalized.files, errors: normalized.droppedReasons, cleanup };
+      return { files: normalized.files, errors: normalized.droppedReasons.map(safeErrorText), cleanup };
     } catch (err) {
       await cleanup();
       throw err;
@@ -570,7 +571,7 @@ export class DownloaderService {
         return {
           files: [],
           trackMeta: null,
-          errors: [...result.errors, ...normalized.droppedReasons],
+          errors: [...result.errors, ...normalized.droppedReasons].map(safeErrorText),
           cleanup,
         };
       }
@@ -578,13 +579,13 @@ export class DownloaderService {
       return {
         files: normalized.files,
         trackMeta: result.trackMeta,
-        errors: [...result.errors, ...normalized.droppedReasons],
+        errors: [...result.errors, ...normalized.droppedReasons].map(safeErrorText),
         cleanup,
       };
     } catch (err) {
       await cleanup();
       if (err instanceof JobCancelledError) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = safeErrorText(err);
       return { files: [], trackMeta: null, errors: [msg], cleanup };
     }
   }

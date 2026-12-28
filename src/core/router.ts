@@ -2,8 +2,9 @@ import type { PerformanceHistory } from "../services/health/history.js";
 import { accessRevoked, groupAccess, requireAccess } from "../services/group-access.js";
 import type { IncidentJournal } from "../services/health/incidents.js";
 import { CommandTrace } from "../services/health/command-trace.js";
+import { safeErrorText } from "../utils/logger.js";
 import { ApiQuota } from "../services/health/quota.js";
-import { CommandPerf, commandAuditId, commandFailed, markCommandFailure } from "../services/health/command-perf.js";
+import { markInvalidInput, CommandPerf, commandAuditId, commandFailed, markCommandFailure } from "../services/health/command-perf.js";
 import { withTempFiles } from "../services/active-temp.js";
 import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
@@ -157,6 +158,10 @@ export class CommandRouter {
       return;
     }
 
+    // Group admin resolution can also yield while another message replaces a draft.
+    const args = parts.slice(1);
+    const draft = command.captureDraft?.(ctx, args);
+
     // 2. Group Mute Gate (when bot is muted in a whitelisted group, only Group Admins & Owner can run commands)
     if (ctx.isGroup && !ctx.isOwner && this.store.getGroupSettings(ctx.chatId).muted) {
       const isSenderAdmin = (await ctx.group?.isSenderAdmin()) ?? false;
@@ -254,7 +259,6 @@ export class CommandRouter {
 
     // 5. Safe Execution
     if (trace) trace.outcome = "ok";
-    const args = parts.slice(1);
     const trigger = parts[0]!.toLowerCase();
     const startedAt = Date.now();
     const owner = draftKey(ctx);
@@ -264,6 +268,11 @@ export class CommandRouter {
       const failed = await this.perf.track(command.name, () =>
         this.jobs.run(owner, matchedPrefix + trigger, () =>
           commandChat.run(ctx.chatId, () => withTempFiles(async () => {
+            if (typeof draft === "string") {
+              markInvalidInput();
+              await ctx.reply(draft);
+              return true;
+            }
             // A cold FFprobe check can outlive a newer search or a plain .yt 0.
             // Once admitted, the downloader owns the menu version.
             const checking = command.name === "yt" && rawArgs && !/^\d+$/.test(rawArgs);
@@ -291,9 +300,12 @@ export class CommandRouter {
               return true;
             }
             requireAccess();
-            const run = () => this.quota.run(ctx, () => command.run(ctx, args, rawArgs));
+            const run = () => this.quota.run(ctx, () => {
+              if (draft?.signal?.aborted || draft?.current?.() === false) throw new JobCancelledError();
+              return command.run(ctx, args, rawArgs);
+            });
             const groupHint = ctx.isGroup && command.name === "logexport";
-            if (this.mediaCapacity && !groupHint) await this.mediaCapacity.runCommand(ctx, command, args, run);
+            if (this.mediaCapacity && !groupHint) await this.mediaCapacity.runCommand(ctx, command, args, run, draft?.signal);
             else await run();
             requireAccess();
             auditId = commandAuditId();
@@ -342,7 +354,7 @@ export class CommandRouter {
         await ctx.react("🚫").catch(() => {});
         return;
       }
-      const message = err instanceof Error ? err.message : String(err);
+      const message = safeErrorText(err);
       this.audit?.record({
         actorId: ctx.senderId,
         actorName: ctx.pushName,

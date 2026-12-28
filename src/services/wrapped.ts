@@ -117,16 +117,27 @@ export class Wrapped {
 
   record(ctx: BotContext, command: Command, trace: CommandTrace, now = Date.now()) {
     const { outcome } = trace.result();
-    if (command.name === "wrapped" || ["cancelled","denied","invalid","limited"].includes(outcome)) return;
+    if (command.name === "wrapped" || outcome === "denied") return;
+    const downloads = trace.downloadPlatforms.filter(platformName);
+    const countCommand = !["cancelled","invalid","limited"].includes(outcome);
+    if (!countCommand && !downloads.length) return;
     const day = wibDay(now);
     this.prune(day);
     const actor = this.actor(ctx.senderPn ?? ctx.senderId);
     if (this.disabled(actor)) return;
     const hour = (new Date(now).getUTCHours() + 7) % 24;
-    const platform = trace.downloadPlatform ?? "";
-    this.db.prepare(`INSERT INTO wrapped_counts VALUES(?,?,?,?,?,?,?,1,?)` + mergeCounts)
-      .run(day,hour,actor,ctx.isGroup ? this.digest(ctx.chatId) : "",command.name,command.category,
-        platformName(platform) ? platform : "", Number(outcome === "ok" || outcome === "fallback"));
+    const room = ctx.isGroup ? this.digest(ctx.chatId) : "";
+    const insert = this.db.prepare(`INSERT INTO wrapped_counts VALUES(?,?,?,?,?,?,?,1,?)` + mergeCounts);
+    // Keep historical single-download rows intact. An empty command means an
+    // additional confirmed URL only. All buckets share retention and erasure.
+    const record = () => {
+      if (countCommand) insert.run(day,hour,actor,room,command.name,command.category,
+        downloads[0] ?? "", Number(outcome === "ok" || outcome === "fallback"));
+      for (let i = countCommand ? 1 : 0; i < downloads.length; i++)
+        insert.run(day,hour,actor,room,"","",downloads[i]!,0);
+    };
+    if (downloads.length > 1) this.atomic(record);
+    else record();
   }
 
   report(jid: string, group: boolean, period: Period, downloadsOnly: boolean, now = Date.now()) {
@@ -137,24 +148,25 @@ export class Wrapped {
     const args = [key,since,today] as const;
     const lines = [group ? "*Rekap grup*" : "*Wrapped pribadi*", dayLabel(since)+" – "+dayLabel(today)+" WIB"];
     if (!group && this.disabled(key)) lines.push("Pencatatan dijeda. Gunakan .wrapped on untuk melanjutkan.");
-    const daily = this.db.prepare(`SELECT day,sum(n) n,sum(ok) ok FROM wrapped_counts WHERE ${scope} GROUP BY day ORDER BY day`).all(...args);
-    if (!daily.length) return [...lines,"Belum ada aktivitas tercatat dalam periode ini."].join("\n");
+    const daily = this.db.prepare(`SELECT day,sum(n) n,sum(ok) ok FROM wrapped_counts WHERE ${scope} AND cmd!='' GROUP BY day ORDER BY day`).all(...args);
+
     let total = 0, ok = 0, peak = daily[0]!;
     for (const row of daily) {
       if (Number(row.n)>Number(peak.n)) peak = row;
       total += Number(row.n);
       ok += Number(row.ok);
     }
-    if (!downloadsOnly) {
+    if (!downloadsOnly && total) {
       lines.push("", `Berhasil ${ok}/${total} perintah (${(100*ok/total).toFixed(1)}%)`,
         `Teraktif ${dayLabel(Number(peak.day))} • ${peak.n} perintah`,
         `${daily.length} hari aktif`, "", "*Perintah teratas*");
-      const top = this.db.prepare(`SELECT cmd,sum(n) uses FROM wrapped_counts WHERE ${scope}
+      const top = this.db.prepare(`SELECT cmd,sum(n) uses FROM wrapped_counts WHERE ${scope} AND cmd!=''
         GROUP BY cmd ORDER BY uses DESC,cmd LIMIT 5`).all(...args);
       for (const row of top) lines.push(`.${row.cmd}  ${row.uses}×`);
     }
     const downloads = this.db.prepare(`SELECT platform,sum(n) downloads FROM wrapped_counts WHERE ${scope}
       AND platform!='' GROUP BY platform ORDER BY downloads DESC,platform`).all(...args);
+    if (!daily.length && !downloads.length) return [...lines,"Belum ada aktivitas tercatat dalam periode ini."].join("\n");
     lines.push("", "*Unduhan terkonfirmasi*");
     for (const row of downloads) lines.push(platformName(String(row.platform)) + "  " + row.downloads + "×");
     if (!downloads.length) lines.push("Belum ada unduhan.");

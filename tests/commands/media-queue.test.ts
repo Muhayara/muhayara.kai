@@ -11,7 +11,7 @@ import { createDlCommand } from "../../src/commands/downloader/dl.js";
 import * as ytDlp from "../../src/services/downloader/ytdlp-runner.js";
 import { draftKey } from "../../src/core/draft-key.js";
 import fs from "node:fs";
-import { GroupGrants, groupAccess } from "../../src/services/group-access.js";
+import { GroupGrants, groupAccess, downloadSignal } from "../../src/services/group-access.js";
 import os from "node:os";
 import path from "node:path";
 import type { WASocket } from "@whiskeysockets/baileys";
@@ -37,7 +37,7 @@ import { CommandRouter } from "../../src/core/router.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 import { Sender } from "../../src/core/sender.js";
 import type { BotContext, InboundMediaDescriptor } from "../../src/core/types.js";
-import { CommandJobs, replyGuard } from "../../src/services/command-jobs.js";
+import { CommandJobs, JobCancelledError, replyGuard } from "../../src/services/command-jobs.js";
 import { MediaCapacity } from "../../src/services/media-capacity.js";
 import { commandChat, MediaJobQueue, MediaQueueFullError } from "../../src/services/media-job-queue.js";
 import { StickerService } from "../../src/services/media/sticker-service.js";
@@ -303,6 +303,29 @@ describe("Media queue admission", () => {
     await job;
     expect(ctx.reply).toHaveBeenCalledWith("answer");
     expect(ctx.react).toHaveBeenLastCalledWith("✅");
+  });
+
+  it("checks the transfer signal once more before the WhatsApp socket gets a queued file", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-sender-"));
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release=resolve; });
+    const sendMessage = vi.fn(async () => { await hold; return { key:{id:"sent"} }; });
+    const socket = {sendMessage} as unknown as WASocket;
+    const sender = new Sender(() => socket, new IntakeFilter({dmOnly:false}), pino({level:"silent"}), tmp);
+    const video = {kind:"video" as const, filePath:path.join(tmp,"sample.mp4"), mimetype:"video/mp4"};
+    fs.writeFileSync(video.filePath,"test");
+    const stop = new AbortController();
+    try {
+      const first = sender.sendMedia("1@g.us",video);
+      const waiting = downloadSignal.run(stop.signal,()=>sender.sendMedia("2@g.us",video));
+      expect(sender.getQueueStats()[1]?.queued).toBe(1);
+      stop.abort(new JobCancelledError());
+      release();
+      await expect(waiting).rejects.toBeInstanceOf(JobCancelledError);
+      await first;
+      expect(sendMessage).toHaveBeenCalledOnce();
+      expect(sender.mediaCapacity.snapshot().outstanding).toBe(0);
+    } finally { release(); fs.rmSync(tmp,{recursive:true,force:true}); }
   });
 
   it("sends a waiting text reply ahead of pending reactions from either group", async () => {
@@ -574,6 +597,40 @@ describe("Media queue admission", () => {
       await command.run(full, [], "");
       expect(full.reply).toHaveBeenCalledWith(expect.stringContaining("Antrean penuh"));
       expect(full.downloadMedia).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not pair queued audio with a replacement sound sticker draft", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(),"bot2-sound-version-"));
+    const drafts = createSoundStickerDraftStore(), store = groupStore(), registry = new CommandRegistry();
+    const guard = new AdaptiveResourceGuard(), mediaCapacity = new MediaCapacity(undefined,6,undefined,guard);
+    const router = new CommandRouter({prefixes:["."],accessMode:"whitelist",store,registry,mediaCapacity});
+    registry.register(createSoundStickerCropCommand({} as StickerService,true,".",drafts));
+    const ctx = {...makeCtx("audio"),text:".sac"};
+    const key = draftKey(ctx);
+    const observe = (host:number) => guard.observe({host,service:0,cpu:0,lag:0});
+    const save = (name:string) => {
+      const filePath = path.join(tmp,name);
+      fs.writeFileSync(filePath,"test");
+      drafts.set(key,{storedKind:"visual",visualKind:"sticker",filePath});
+    };
+    try {
+      save("first");
+      observe(75);
+      const work = router.dispatch(ctx);
+      await vi.waitFor(()=>expect(mediaCapacity.snapshot().waiting).toBe(1));
+      await router.dispatch({...ctx,text:".sac reset"});
+      expect(drafts.get(key)).toBeUndefined();
+      save("second");
+      for(let i=0;i<6;i++) observe(0);
+      await work;
+      expect(ctx.downloadMedia).not.toHaveBeenCalled();
+      expect(drafts.get(key)?.filePath).toBe(path.join(tmp,"second"));
+    } finally {
+      for(let i=0;i<9;i++) observe(0);
+      drafts.clear();
+      store.close();
+      fs.rmSync(tmp,{recursive:true,force:true});
     }
   });
 
@@ -1087,6 +1144,96 @@ describe("Chat isolation and temp cleanup", () => {
     } finally {
       store.close();
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels direct and selected YouTube jobs while paused without consuming another chat's menu", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-guard-"));
+    const store = groupStore(), registry = new CommandRegistry(), guard = new AdaptiveResourceGuard();
+    const capacity = new MediaCapacity(undefined, 6, undefined, guard);
+    const router = new CommandRouter({ prefixes:["."], accessMode:"whitelist", registry, store, mediaCapacity:capacity });
+    const service = new DownloaderService(parseEnv({OWNER_NUMBERS:"12345678",DB_PATH:path.join(root,"bot.db")}), store, pino({level:"silent"}));
+    registry.register(createYtCommand(service,".",capacity));
+    const download = vi.spyOn(service,"download").mockResolvedValue({files:[],errors:["test"],async cleanup(){}});
+    const first = {...chat(a),quoted:null}, second = {...chat(b),quoted:null};
+    const url = "https://youtu.be/Abcdef12345";
+    const menu = {title:"test",menuId:"menu",url,options:[{key:"720",label:"720p"}]};
+    const observe = (host:number) => guard.observe({host,service:0,cpu:0,lag:0});
+    const jobs:Promise<void>[] = [];
+    try {
+      service.setPendingYoutubeChoice(draftKey(second),menu);
+      observe(90);
+      await router.dispatch({...second,text:".yt 1"});
+      expect(service.getPendingYoutubeChoice(draftKey(second))).toBe(menu);
+      for(let i=0;i<3;i++) observe(0);
+      jobs.push(router.dispatch({...first,text:".yt 720 "+url}),router.dispatch({...second,text:".yt 1"}));
+      await vi.waitFor(()=>expect(capacity.snapshot().waiting).toBe(2));
+      await router.dispatch({...first,text:".yt 0"});
+      expect(capacity.snapshot().waiting).toBe(1);
+      expect(service.getPendingYoutubeChoice(draftKey(second))).toBe(menu);
+      await router.dispatch({...second,text:".yt 0"});
+      expect(capacity.snapshot().waiting).toBe(0);
+      await Promise.all(jobs);
+      expect(router.jobs.snapshot()).toEqual([]);
+      expect(download).not.toHaveBeenCalled();
+      expect(first.sendMedia).not.toHaveBeenCalled();
+    } finally {
+      for(let i=0;i<9;i++) observe(0);
+      await Promise.allSettled(jobs);
+      store.close();
+      fs.rmSync(root,{recursive:true,force:true});
+    }
+  });
+
+  it("unlinks a waiting YouTube transfer, stops the active provider and drops late files before delivery", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bot2-yt-transfer-"));
+    const store = groupStore(), registry = new CommandRegistry();
+    const service = new DownloaderService(parseEnv({OWNER_NUMBERS:"12345678",DB_PATH:path.join(root,"bot.db"),
+      COOKIES_DIR:root, DOWNLOAD_CONCURRENCY:"1"}), store, pino({level:"silent"}));
+    const router = new CommandRouter({prefixes:["."],accessMode:"whitelist",registry,store});
+    registry.register(createYtCommand(service,".",new MediaCapacity()));
+    const first = {...chat(a),quoted:null}, second = {...chat(b),quoted:null};
+    const text = ".yt 720 https://youtu.be/Abcdef12345";
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const binary = vi.spyOn(ytDlp,"hasSystemBinary").mockReturnValue(true);
+    const lookup = vi.spyOn(ytDlp,"runYtDlp").mockImplementation(async (_args,_ms,_start,signal) => {
+      await hold;
+      signal?.throwIfAborted();
+      return {code:1,timedOut:false,stdout:"",stderr:"test"};
+    });
+    const jobs: Promise<void>[] = [];
+    try {
+      jobs.push(router.dispatch({...first,text}));
+      await vi.waitFor(()=>expect(lookup).toHaveBeenCalledOnce());
+      jobs.push(router.dispatch({...second,text}));
+      await vi.waitFor(()=>expect(service.getQueueStats().queued).toBe(1));
+      await router.dispatch({...second,text:".yt 0"});
+      expect(service.getQueueStats().queued).toBe(0);
+      expect(lookup.mock.calls[0]?.[3]?.aborted).toBe(false);
+      await router.dispatch({...first,text:".yt 0"});
+      expect(lookup.mock.calls[0]?.[3]?.aborted).toBe(true);
+      release();
+      await Promise.all(jobs);
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(fs.readdirSync(path.join(root,"tmp"))).toEqual([]);
+      const cleanup = vi.fn(async () => {});
+      const late = vi.spyOn(service,"download").mockImplementation(async () => {
+        await router.dispatch({...first,text:".yt 0"});
+        return {files:[{kind:"video",filePath:"late.mp4"}],errors:[],cleanup};
+      });
+      await router.dispatch({...first,text:text+" https://youtu.be/abcdefghijk"});
+      expect(late).toHaveBeenCalledOnce();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(first.sendMedia).not.toHaveBeenCalled();
+      expect(router.jobs.snapshot()).toEqual([]);
+    } finally {
+      release();
+      await Promise.allSettled(jobs);
+      binary.mockRestore();
+      lookup.mockRestore();
+      store.close();
+      fs.rmSync(root,{recursive:true,force:true});
     }
   });
 

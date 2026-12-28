@@ -97,7 +97,7 @@ Gunakan bagian ini sebagai peta singkat. Rujuk [katalog fitur](PRD.md#3-katalog-
 5. **Observabilitas & Operasional Azure VM:**
    - [Dashboard web](DEPLOY.md#dashboard-web-opsional) opsional di `src/dashboard/` dan `dashboard/`. Jalankan terpisah dari bot, hanya baca pada loopback. Bot 2 memakai port 3848 atau `DASHBOARD_PORT` lokal. Port 3847 untuk Bot 1 melalui SSH. Gunakan folder sementara dan simulasi SSH saat pengujian. Periksa tampilan, kontrak heartbeat dan batas unit `wa-bot-dashboard.service` bila terkait.
    - [Wrapped dan Analitik](ARCHITECTURE.md#wrapped-dan-analitik) di luar mode self. Rekap pribadi di DM, rekap grup agregat untuk admin atau Owner, dashboard tanpa identitas. Pertahankan pilihan jeda, penghapusan dan isolasi grup.
-   - `.health` (perf, provider, resources, quota, backup, clean), `.errors` (DM Owner di luar mode self, jurnal terpisah di `diagnostics/incidents.db`), `.logs`, `.logexport`, `.backup`, `.bl` (Bot #3).
+   - `.health` (khusus DM Owner, termasuk alias dan opsi perf, provider, resources, quota, backup, clean), `.errors` (DM Owner di luar mode self, jurnal terpisah di `diagnostics/incidents.db`), `.logs`, `.logexport`, `.backup`, `.bl` (Bot #3).
    - Unit systemd & skrip nyata: `deploy/systemd/wa-bot.service`, `deploy/systemd/wa-bot-self.service`, `deploy/journald/wa-bot-journal.conf`, `scripts/update-bot.sh`, `scripts/backup-db.sh`, `scripts/verify-backup.mjs`, `scripts/heartbeat.sh`, `scripts/maintain-server.sh`, `scripts/check-secrets.mjs`. *(File `deploy/chroot/run-wabot.sh` dipertahankan hanya sebagai arsip.)*
 
 ---

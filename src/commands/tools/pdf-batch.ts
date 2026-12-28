@@ -12,7 +12,7 @@ import { mediaKind, runLocalJob, type LocalMedia } from "../media/local-job.js";
 
 type Mode = "pdf" | "mergepdf";
 type Item = { file: DownloadedInboundMedia; size: number; pages: number; pixels: number; label: string };
-type Batch = { items: Item[]; timer?: NodeJS.Timeout; busy: boolean; detach?: () => void; revoked?: boolean };
+type Batch = { revision: AbortController; items: Item[]; timer?: NodeJS.Timeout; busy: boolean; detach?: () => void; revoked?: boolean };
 const action = z.enum(["mulai", "tambah", "status", "selesai", "batal"]);
 const idleMs = 5 * 60_000;
 
@@ -49,8 +49,20 @@ export class PdfBatches {
 
   constructor(private readonly service: LocalMedia, private readonly prefix = ".", private readonly api?: PdfApi) {}
 
+  capture(mode: Mode, ctx: BotContext, args: readonly string[]) {
+    const action = args[0]?.toLowerCase();
+    const key = mode + draftKey(ctx);
+    const batch = this.drafts.get(key);
+    if (action === "selesai") {
+      return batch ? { signal: batch.revision.signal } : "Belum ada draf. Gunakan " + this.prefix + mode + " mulai.";
+    }
+    if (action === "tambah" || action === "mulai" || action === "batal" || (!action && mode === "mergepdf"))
+      return { current: () => this.drafts.get(key) === batch };
+  }
+
   private discard(key: string, batch: Batch) {
     clearTimeout(batch.timer);
+    batch.revision.abort();
     batch.detach?.();
     if (this.drafts.get(key) === batch) this.drafts.delete(key);
     for (const item of batch.items.splice(0)) {
@@ -78,6 +90,8 @@ export class PdfBatches {
         throw new LocalMediaError("Draf melebihi 100 megapiksel. Berkas terakhir tidak ditambahkan.");
       if (this.storedBytes + size > 4 * PDF_BYTES)
         throw new LocalMediaError("Penyimpanan draf PDF penuh. Coba lagi setelah draf lain selesai.");
+      batch.revision.abort();
+      batch.revision = new AbortController();
       batch.items.push({ file, size, pages, pixels, label: label(input, mode, batch.items.length + 1) });
       this.storedBytes += size;
       protectDraft(file.filePath);
@@ -141,8 +155,11 @@ export class PdfBatches {
       current.busy = true;
       clearTimeout(current.timer);
       try {
-        const sent = await runLocalJob(ctx, this.service, api ? "analysis" : "heavy", output =>
-          makeDocument(mode, current.items.map(x => x.file.filePath), output("pdf"), api));
+        const files = current.items.map(x => x.file.filePath);
+        const sent = await runLocalJob(ctx, this.service, api ? "analysis" : "heavy", output => {
+          requireAccess();
+          return makeDocument(mode, files, output("pdf"), api);
+        });
         if (sent) this.discard(key, current);
       } finally {
         current.busy = false;
@@ -153,9 +170,10 @@ export class PdfBatches {
     }
     if ((op === "tambah" || input) && !valid) { markInvalidInput(); await ctx.reply(hint); return; }
     if (!current && this.drafts.size >= 12) { markCommandLimited(); await ctx.reply("Draf PDF sedang penuh. Coba beberapa menit lagi."); return; }
-    const batch: Batch = current ?? { items: [], busy: false };
+    const batch: Batch = current ?? { items: [], revision: new AbortController(), busy: false };
     if (!current) batch.detach = onAccessRevoked(() => {
       if (batch.busy) {
+        batch.revision.abort();
         batch.revoked = true;
         this.drafts.delete(key); // Free the slot now. The active worker releases files in finally.
       } else this.discard(key, batch);

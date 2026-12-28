@@ -212,6 +212,11 @@ export interface BotContext {
   isOwnerJid?(targetJid: string, chatId?: string): Promise<boolean>;
 }
 
+export interface DraftGuard {
+  readonly signal?: AbortSignal;
+  readonly current?: () => boolean;
+}
+
 export interface Command {
   readonly name: string;
   readonly aliases?: readonly string[];
@@ -221,5 +226,7 @@ export interface Command {
   readonly permission?: Permission;
   readonly groupOnly?: boolean;
   readonly cooldownMs?: number;
+  // Called synchronously before preflight. A queued operation belongs to this draft only.
+  captureDraft?(ctx: BotContext, args: readonly string[]): DraftGuard | string | undefined;
   run(ctx: BotContext, args: readonly string[], rawArgs: string): Promise<void>;
 }

@@ -146,6 +146,12 @@ export function buildSoundStickerCommandVariant(params: BuildSoundStickerVariant
     usage,
     permission: "whitelist",
     cooldownMs: 3_500,
+    captureDraft(ctx) {
+      if (!enabled || (ctx.media && ctx.quoted?.media)) return;
+      const key = draftKey(ctx);
+      const selected = drafts.get(key);
+      return { current: () => drafts.get(key) === selected };
+    },
     async run(ctx, args, rawArgs) {
       if (!enabled) {
         markCommandDenied();

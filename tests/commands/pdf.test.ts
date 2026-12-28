@@ -1,3 +1,8 @@
+import { CommandRegistry } from "../../src/core/registry.js";
+import { CommandRouter } from "../../src/core/router.js";
+import { BotDatabase } from "../../src/services/db/store.js";
+import { AdaptiveResourceGuard } from "../../src/services/health/resource-guard.js";
+import { MediaCapacity } from "../../src/services/media-capacity.js";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,6 +85,76 @@ function fixture(downloadDir = root, api?: PdfApi) {
   };
   return { pdf, merge, compress, sent, output, run, replies, queue, download, lanes };
 }
+
+it("Bot 2 binds queued PDF consent before preflight and blocks heavy inputs without blocking controls", async () => {
+  const api = vi.fn<PdfApi>(async () => 1);
+  const f = fixture(root, api);
+  const registry = new CommandRegistry();
+  registry.register(f.pdf);
+  registry.register(f.merge);
+  const store = new BotDatabase(":memory:");
+  const guard = new AdaptiveResourceGuard();
+  const mediaCapacity = new MediaCapacity(undefined, 6, undefined, guard);
+  const observe = (host: number) => guard.observe({host, service: 0, cpu: 0, lag: 0});
+  let resume!: () => void;
+  const pause = new Promise<void>(resolve => { resume = resolve; });
+  const preflight = vi.fn(async (_name:string, args:string[], ctx:BotContext) => {
+    if (ctx.chatId === "2@g.us" && args[0] === "selesai") await pause;
+    return undefined;
+  });
+  const router = new CommandRouter({ registry, store, accessMode:"whitelist", prefixes:["."], mediaCapacity, preflight });
+  const send = (chatId:string, text:string, name?:string) => router.dispatch({
+    chatId, text, isOwner:true, isGroup:true, senderId:"owner", msgId:crypto.randomUUID(), raw:{key:{}},
+    quoted: name ? {media:{kind:name.endsWith("png") ? "image" : "document", fileName:name, mimetype:"application/pdf"}} : null,
+    downloadMedia: async () => f.download(name!), react: async () => {},
+    reply: async (msg:string) => { f.replies.push(msg); return "ok"; }, sendMedia:f.sent,
+  } as unknown as BotContext);
+  const a="1@g.us", b="2@g.us", c="3@g.us";
+  for (const jid of [a,b,c]) store.addWhitelistedGroup({ jid, name:"fixture", addedBy:"owner" });
+  const waiting: Promise<void>[] = [];
+  try {
+    await send(a, ".pdf tambah", "portrait.png");
+    await send(b, ".mergepdf", "first.pdf");
+    await send(b, ".mergepdf tambah", "second.pdf");
+    waiting.push(send(b, ".mergepdf selesai api"));
+    await send(b, ".mergepdf tambah", "first.pdf");
+    resume();
+    await waiting[0];
+    expect(api).not.toHaveBeenCalled();
+    observe(75);
+    waiting.push(send(a, ".pdf selesai api"));
+    await vi.waitFor(() => expect(mediaCapacity.snapshot().waiting).toBe(1));
+    await send(c, ".pdf mulai");
+    await send(a, ".pdf status");
+    expect(f.replies.at(-1)).toContain("portrait.png");
+    await send(a, ".pdf batal");
+    expect(mediaCapacity.snapshot().waiting).toBe(0);
+    waiting.push(send(a, ".pdf tambah", "portrait.png"));
+    await vi.waitFor(() => expect(mediaCapacity.snapshot().waiting).toBe(1));
+    expect(f.download).toHaveBeenCalledTimes(4);
+    observe(90);
+    preflight.mockClear();
+    for (const text of [".mergepdf", ".mergepdf tambah", ".mergepdf mulai", ".pdf mulai", ".pdf tambah"]) {
+      await send(c, text, text.startsWith(".pdf") ? "portrait.png" : "first.pdf");
+      expect(f.replies.at(-1)).toContain("Memori");
+    }
+    expect(preflight).not.toHaveBeenCalled();
+    expect(f.download).toHaveBeenCalledTimes(4);
+    for (let i=0;i<6;i++) observe(0);
+    await Promise.all(waiting);
+    await send(a, ".pdf status");
+    expect(f.replies.at(-1)).toContain("1/10");
+    expect(api).not.toHaveBeenCalled();
+    expect(f.sent).not.toHaveBeenCalled();
+    expect(router.jobs.snapshot()).toEqual([]);
+  } finally {
+    resume();
+    for (let i=0;i<9;i++) observe(0);
+    await Promise.allSettled(waiting);
+    for (const jid of [a,b,c]) store.removeWhitelistedGroup(jid);
+    store.close();
+  }
+});
 
 it("makes a direct PDF and a protected batch, preserving input order and orientation", async () => {
   const f = fixture();

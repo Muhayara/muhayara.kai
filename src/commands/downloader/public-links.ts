@@ -1,3 +1,4 @@
+import { safeErrorText } from "../../utils/logger.js";
 import { accessRevoked, onAccessRevoked, requireAccess } from "../../services/group-access.js";
 import { workspace, TempLimitError } from "../../services/downloader/temp-budget.js";
 import { randomUUID } from "node:crypto";
@@ -39,7 +40,7 @@ async function failure(ctx: BotContext, err: unknown, limit: number, progress = 
   const message = err instanceof TempLimitError || err instanceof DeliveryError || err instanceof LocalMediaError || err instanceof MediaQueueFullError ? err.message :
     err instanceof FileTooLargeError ? `File melebihi batas ${limit} MB.` :
     "Sumber tidak dapat diakses atau format tidak cocok. Coba tautan publik lain atau ulangi nanti.";
-  await ctx.reply(progress + message, { linkPreview: false });
+  await ctx.reply(progress + safeErrorText(message), { linkPreview: false });
 }
 
 async function send(ctx: BotContext, payload: OutboundMediaPayload) {

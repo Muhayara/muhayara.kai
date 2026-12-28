@@ -10,7 +10,7 @@ export function analytics(db: DatabaseSync, now: number, days: 7 | 30) {
   const today = wibDay(now), first = wibDay(since);
   const start = today - days + 1;
   const summary = (from: number, to: number) => {
-    const r = db.prepare(`SELECT count(DISTINCT actor) users, sum(n) total, sum(ok) ok,
+    const r = db.prepare(`SELECT count(DISTINCT actor) users, sum(n) FILTER (WHERE cmd!='') total, sum(ok) ok,
       sum(CASE WHEN platform!='' THEN n ELSE 0 END) downloads
       FROM wrapped_counts WHERE day BETWEEN ? AND ?`).get(from,to)!;
     return { users:num(r.users), total:num(r.total), ok:num(r.ok), downloads:num(r.downloads) };
@@ -20,20 +20,20 @@ export function analytics(db: DatabaseSync, now: number, days: 7 | 30) {
   const series = Array.from({length:today-Math.max(first,start)+1},(_,i) => ({
     day:Math.max(first,start)+i, users:0, total:0, ok:0, downloads:0,
   }));
-  for (const r of db.prepare(`SELECT day,count(DISTINCT actor) users,sum(n) total,sum(ok) ok,
+  for (const r of db.prepare(`SELECT day,count(DISTINCT actor) users,sum(n) FILTER (WHERE cmd!='') total,sum(ok) ok,
       sum(CASE WHEN platform!='' THEN n ELSE 0 END) downloads FROM wrapped_counts
       WHERE day BETWEEN ? AND ? GROUP BY day`).iterate(start,today)) {
     const point = series[num(r.day)-series[0]!.day];
     if (point) Object.assign(point,{users:num(r.users),total:num(r.total),ok:num(r.ok),downloads:num(r.downloads)});
   }
   const hours = Array<number>(24).fill(0);
-  for (const r of db.prepare("SELECT hour,sum(n) n FROM wrapped_counts WHERE day BETWEEN ? AND ? GROUP BY hour").iterate(start,today)) {
+  for (const r of db.prepare("SELECT hour,sum(n) n FROM wrapped_counts WHERE day BETWEEN ? AND ? AND cmd!='' GROUP BY hour").iterate(start,today)) {
     if (Number.isInteger(r.hour) && Number(r.hour)>=0 && Number(r.hour)<24) hours[Number(r.hour)] = num(r.n);
   }
-  const commands = db.prepare(`SELECT cmd,sum(n) n FROM wrapped_counts WHERE day BETWEEN ? AND ?
+  const commands = db.prepare(`SELECT cmd,sum(n) n FROM wrapped_counts WHERE day BETWEEN ? AND ? AND cmd!=''
     GROUP BY cmd ORDER BY n DESC,cmd LIMIT 128`).all(start,today)
     .map(r => ({label:command(r.cmd),n:num(r.n)}));
-  const groups = db.prepare(`SELECT category,sum(n) n,sum(ok) ok FROM wrapped_counts WHERE day BETWEEN ? AND ?
+  const groups = db.prepare(`SELECT category,sum(n) n,sum(ok) ok FROM wrapped_counts WHERE day BETWEEN ? AND ? AND cmd!=''
     GROUP BY category ORDER BY n DESC,category LIMIT 8`).all(start,today)
     .filter(r=>categories.some(c=>c!=="all" && c===r.category))
     .map(r=>({label:String(r.category),n:num(r.n),ok:num(r.ok)}));

@@ -1,3 +1,6 @@
+import pino from "pino";
+import { parseEnv } from "../../src/config/env.js";
+import { createDlCommand } from "../../src/commands/downloader/dl.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -161,6 +164,48 @@ it("excludes invalid, denied, cancelled, limited and Wrapped commands, counts fa
   } finally { db.close(); }
 });
 
+it("counts confirmed URLs per platform once per .dl across three rooms and masks provider failures", async () => {
+  const dir = mkdtempSync(join(tmpdir(),"bot2-multi-")), store = new BotDatabase(join(dir,"bot.db"));
+  try {
+    const wrapped = store.enableWrapped(), registry = new CommandRegistry();
+    const service = new DownloaderService(parseEnv({OWNER_NUMBERS:owner,DB_PATH:join(dir,"bot.db")}),store,pino({level:"silent"}));
+    registry.register(createDlCommand(service));
+    const router = new CommandRouter({registry,store,wrapped,prefixes:["."],accessMode:"whitelist"});
+    const reply = vi.fn(async (_text:string)=>"text");
+    const sendMedia = vi.fn(async ()=>"ack");
+    const download = vi.spyOn(service,"download").mockImplementation(async ({url}) => url.endsWith("fail")
+      ? {files:[],errors:["HTTP 403 https://example.org/privateLeak?x=1 Bearer bearerLeak"],async cleanup(){}}
+      : {files:[{kind:"video",filePath:"test.mp4",sizeBytes:12}],errors:[],async cleanup(){}});
+    const run = (chatId:string) => router.dispatch({...actor,chatId,isGroup:true,isOwner:true,isWhitelisted:true,
+      reply,sendMedia,react:async()=>{},text:".dl https://youtu.be/Abcdef12345 https://www.instagram.com/p/ok1/ "+
+        "https://www.instagram.com/p/ok2/ https://youtu.be/fixturefail"});
+    for (const jid of rooms) store.addWhitelistedGroup({jid,name:"test",addedBy:"owner"});
+    await Promise.all(rooms.map(run));
+    expect(download).toHaveBeenCalledTimes(12);
+    expect(sendMedia).toHaveBeenCalledTimes(9);
+    expect(JSON.stringify(reply.mock.calls)).not.toMatch(/Leak/);
+    expect(JSON.stringify(reply.mock.calls)).toContain("HTTP 403");
+    for (const jid of rooms) {
+      const report = wrapped.report(jid,true,"minggu",false);
+      expect(report).toContain(".dl  1×");
+      expect(report).toContain("Instagram  2×");
+      expect(report).toContain("YouTube  1×");
+    }
+    const usage = snapshot(dir,false,1,"all",Date.now(),1,7).usage!;
+    expect(usage.current).toEqual({users:1,total:3,ok:0,downloads:9});
+    expect(usage.commands).toEqual([{label:"dl",n:3}]);
+    expect(usage.groups).toEqual([{label:"downloader",n:3,ok:0}]);
+    expect(usage.hours.reduce((n,x)=>n+x,0)).toBe(3);
+    expect(usage.series.at(-1)).toMatchObject({total:3,downloads:9});
+    expect(usage.platforms.map(p=>p.n)).toEqual([6,3]);
+    store.removeWhitelistedGroup(rooms[0]!);
+    expect(wrapped.report(rooms[0]!,true,"minggu",false)).toContain("Belum ada aktivitas");
+    expect(wrapped.report(pn,false,"minggu",false)).toContain("Instagram  6×");
+    wrapped.preference(pn,"hapus");
+    expect(wrapped.report(pn,false,"minggu",true)).toContain("Belum ada aktivitas");
+  } finally {store.close();rmSync(dir,{recursive:true,force:true});}
+});
+
 it("compares 30 days of platform deliveries without treating incomplete history as zero",()=>{
   const db=new DatabaseSync(":memory:");
   const start=Date.UTC(2026,5,1);
@@ -168,10 +213,10 @@ it("compares 30 days of platform deliveries without treating incomplete history 
   try {
     const w=new Wrapped(db,()=>null);
     const trace=new CommandTrace("dl");
-    trace.downloadPlatform="yt";
+    trace.downloadPlatforms[0]="yt";
     w.record(actor,ping,trace,start+dayMs);
     expect(analytics(db,start+30*dayMs,30).platforms[0]?.previous).toBeNull();
-    trace.downloadPlatform="ig";
+    trace.downloadPlatforms[0]="ig";
     w.record(actor,ping,trace,start+60*dayMs);
     expect(analytics(db,start+60*dayMs,30).platforms).toEqual([
       {label:"Instagram",n:1,previous:0},{label:"YouTube",n:0,previous:1},

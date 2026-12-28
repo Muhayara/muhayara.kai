@@ -1,3 +1,4 @@
+import { safeErrorText } from "../../utils/logger.js";
 import { markInvalidInput, markCommandFailure } from "../../services/health/command-perf.js";
 import { deliverFiles } from "./shared.js";
 import type { Command } from "../../core/types.js";
@@ -39,7 +40,7 @@ export function createPlayCommand(
         if (outcome.files.length === 0) {
           markCommandFailure(outcome.errors[0]);
           void ctx.react("❌").catch(() => {});
-          await ctx.reply(`❌ *Play:* ${outcome.errors[0] ?? "Gagal mengunduh lagu."}`);
+          await ctx.reply(`❌ *Play:* ${safeErrorText(outcome.errors[0] ?? "Gagal mengunduh lagu.")}`);
           return;
         }
 

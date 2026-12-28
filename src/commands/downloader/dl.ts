@@ -34,7 +34,7 @@ export function createDlCommand(downloader: DownloaderService): Command {
         if (!platform) {
           markInvalidInput();
           await ctx.reply(
-            `⚠️ Domain belum didukung: ${url}\nPlatform didukung: TikTok, IG, YouTube, X, Reddit, FB, Threads, Pinterest, CapCut, Spotify, SoundCloud.`,
+            `⚠️ Domain belum didukung.\nPlatform didukung: TikTok, IG, YouTube, X, Reddit, FB, Threads, Pinterest, CapCut, Spotify, SoundCloud.`,
           );
           continue;
         }

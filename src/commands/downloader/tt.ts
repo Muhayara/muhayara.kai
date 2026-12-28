@@ -34,7 +34,7 @@ export function createTikTokCommand(downloader: DownloaderService, defaultPrefix
       for (const url of urls) {
         if (!isAllowedPlatformUrl(url, "tiktok")) {
           markInvalidInput();
-          await ctx.reply(`⚠️ Bukan link resmi TikTok: ${url}`);
+          await ctx.reply(`⚠️ Bukan link resmi TikTok.`);
           continue;
         }
         await runAndDeliverDownload({

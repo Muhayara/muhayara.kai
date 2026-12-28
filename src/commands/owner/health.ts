@@ -1,4 +1,4 @@
-import { type CommandPerf } from "../../services/health/command-perf.js";
+import { markCommandDenied, type CommandPerf } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 import {
@@ -26,6 +26,11 @@ export function createHealthCommand(
     permission: "owner",
     cooldownMs: 0,
     async run(ctx, args) {
+      if (ctx.isGroup || !ctx.isOwner) {
+        markCommandDenied();
+        await ctx.reply("Diagnostik hanya tersedia di DM Owner.");
+        return;
+      }
       const sub = (args[0] ?? "").trim().toLowerCase();
 
       if (sub === "backup") {

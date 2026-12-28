@@ -13,6 +13,16 @@ export function safeLogText(text: string): string {
     .replace(/\+?\d(?:[ ()-]?\d){7,}/g, "[number]");
 }
 
+// Provider failures can reach chat and audit without passing through Pino.
+export function safeErrorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return safeLogText(message
+    .replace(/\b(?:set-cookie|cookie|authorization|proxy-authorization)["']?\s*[:=][^\r\n]*/gi, "[credential]")
+    .replace(/\b[\w-]{0,40}(?:key|secret|signature|token|password)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi, "[credential]")
+    .replace(/(?:^|[\s"'(])(?:\/(?:home|opt|tmp|var|root|usr|etc|srv|run|data)\/|(?:\.{0,2}\/)?data(?:-self)?\/|[a-z]:\\)[^\s"']+/gi, " [path]"))
+    .replace(/[\r\n\t]+/g, " ").trim().slice(0, 280);
+}
+
 function scrub(value: unknown, depth = 0): unknown {
   if (depth > 10) return "[hidden]";
   if (typeof value === "string") return safeLogText(value);

@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { accessRevoked, requireAccess, withGroupSignal } from "../services/group-access.js";
+import { downloadSignal, accessRevoked, requireAccess, withGroupSignal } from "../services/group-access.js";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -625,6 +625,7 @@ export class Sender implements MessageResponder {
     options?: { requireAck: boolean },
   ): Promise<string | undefined> {
     const submitted = await this.mediaQueue.add(queuedTask(async () => {
+      downloadSignal.getStore()?.throwIfAborted();
       startUpload();
       if (accessRevoked()) return undefined;
       const sock = this.getSocket();

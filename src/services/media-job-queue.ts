@@ -1,7 +1,7 @@
 import { outsideCommandPerf, queuedTask } from "./health/command-perf.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { CommandJobs, JobCancelledError } from "./command-jobs.js";
-import { accessRevoked, requireAccess } from "./group-access.js";
+import { downloadSignal, accessRevoked, requireAccess } from "./group-access.js";
 import { ChatRotation } from "./chat-queue.js";
 
 // Bind the chat once at command dispatch, including jobs added after an await.
@@ -68,8 +68,9 @@ export class MediaJobQueue {
     // A shared lookup owns a separate ticket for each caller.
     register: typeof CommandJobs.register = CommandJobs.register,
     gate?: { ready: () => boolean; maxWaitMs: number },
+    signal = downloadSignal.getStore(),
   ): Promise<T> {
-    if (accessRevoked()) return Promise.reject(new JobCancelledError());
+    if (signal?.aborted || accessRevoked()) return Promise.reject(new JobCancelledError());
     const waiting = this.pending >= this.concurrency || (gate && !gate.ready());
     if (waiting && this.waitingFull()) return Promise.reject(new MediaQueueFullError());
 
@@ -85,9 +86,13 @@ export class MediaJobQueue {
     return new Promise<T>((resolve, reject) => {
       const notice = { waiting: true };
       let deadline: NodeJS.Timeout | undefined;
-      const run = async () => {
+      const detach = () => {
         clearTimeout(deadline);
+        signal?.removeEventListener("abort", abort);
         notice.waiting = false;
+      };
+      const run = async () => {
+        detach();
         ticket?.start();
         try {
           resolve(await execute());
@@ -99,17 +104,19 @@ export class MediaJobQueue {
           this.pump();
         }
       };
-      const ticket = register(() => {
+      const cancel = () => {
         if (!this.queue.remove(chatId, run)) return false;
-        clearTimeout(deadline);
-        notice.waiting = false;
+        detach();
         reject(new JobCancelledError());
         return true;
-      });
+      };
+      const ticket = register(cancel);
+      const abort = () => { if (cancel()) ticket?.finish(); };
+      signal?.addEventListener("abort", abort, { once: true });
       if (waiting && gate) {
         deadline = setTimeout(() => {
           if (!this.queue.remove(chatId, run)) return;
-          notice.waiting = false;
+          detach();
           ticket?.finish();
           reject(new MediaWaitExpired());
         }, gate.maxWaitMs);

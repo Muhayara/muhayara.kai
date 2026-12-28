@@ -43,6 +43,12 @@ export function createReceiptCommand(service: LocalMedia, ai: Analyzer, prefix =
     name:"receipt", category:"tools", permission:"whitelist", cooldownMs:1500,
     description:"Khusus DM. Opsi api mengirim foto struk rupiah ke Gemini. Tutupi data pribadi lebih dulu.",
     usage:"receipt api (balas foto) | bantuan | lihat | koreksi | item | tambah | hapus | bagi | simpan | batal",
+    captureDraft(ctx,args) {
+      if (ctx.isGroup || args[0]?.toLowerCase() !== "simpan") return;
+      const key = draftKey(ctx);
+      const selected = drafts.peek(key)?.receipt;
+      return { current: () => drafts.peek(key)?.receipt === selected };
+    },
     async run(ctx,args) {
       const peer = normalizeUserJid(ctx.chatId);
       const reply = (s:string) => ctx.reply(s,{linkPreview:false});

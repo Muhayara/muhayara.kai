@@ -107,6 +107,25 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     expect(JSON.stringify(db.getCommandStats())).not.toContain("compresspdf");
   });
 
+  it("denies all health aliases and cleanup in groups before touching services", async () => {
+    const cleanTemp = vi.fn(() => ({deletedFiles:0, freedBytes:0}));
+    const report = vi.fn(() => "private");
+    registry.register(createHealthCommand({cleanTemp} as unknown as HealthService, undefined, ".", router.perf, undefined, report, report));
+    for (const {jid} of participatingGroups) {
+      db.addWhitelistedGroup({jid,name:"test",addedBy:"owner"});
+      for (const text of [".health", ".hc resources", ".doctor quota", ".cekbot perf", ".health provider",
+          ".health backup", ".hc clean all", ".doctor sweep", ".cekbot bersih"]) {
+        await router.dispatch({...makeCtx(ownerNumber+"@s.whatsapp.net",text),chatId:jid,isGroup:true});
+        expect(replies.at(-1)?.text).toContain("DM Owner");
+      }
+    }
+    expect(report).not.toHaveBeenCalled();
+    expect(cleanTemp).not.toHaveBeenCalled();
+    expect(db.getCommandStats()).toEqual([]);
+    await router.dispatch(makeCtx(ownerNumber+"@s.whatsapp.net",".hc clean all"));
+    expect(cleanTemp).toHaveBeenCalledOnce();
+  });
+
   it("only shows project quota to the Owner", async () => {
     const report = vi.fn(() => router.quota.report());
     registry.register(createHealthCommand({} as HealthService, undefined, ".", router.perf, undefined, undefined, report));

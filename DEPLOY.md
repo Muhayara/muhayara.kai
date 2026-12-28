@@ -150,7 +150,7 @@ systemctl show wa-bot.service -p User -p WorkingDirectory -p ExecStart -p Memory
 sudo systemctl enable --now wa-bot.service
 ```
 
-Adaptive Resource Guard aktif otomatis untuk Bot 1 dan Bot 2 dalam mode whitelist. Tidak ada variabel, paket atau unit baru. Sesudah update, periksa `.health resources` di DM Owner atau **Layanan → Antrean saat ini** di dashboard. Jika pembatasan bertahan, lihat alasan RAM host, RAM layanan, CPU atau event loop. Bandingkan dengan swap, OOM dan beban layanan lain. Pemulihan perlu tiga sampel lebih sehat per tingkat, sekitar 15 detik. [Ambang dan cara kerja](ARCHITECTURE.md#adaptive-resource-guard) menjelaskan perbedaannya dengan indikator `.info`. Pemantauan berkala masih dapat melewatkan lonjakan singkat.
+Adaptive Resource Guard aktif otomatis untuk Bot 1 dan Bot 2 dalam mode whitelist. Tidak ada variabel, paket atau unit baru. Semua opsi `.health` hanya berjalan di DM Owner. Sesudah update, periksa `.health resources` di DM Owner atau **Layanan → Antrean saat ini** di dashboard. Jika pembatasan bertahan, lihat alasan RAM host, RAM layanan, CPU atau event loop. Bandingkan dengan swap, OOM dan beban layanan lain. Pemulihan perlu tiga sampel lebih sehat per tingkat, sekitar 15 detik. [Ambang dan cara kerja](ARCHITECTURE.md#adaptive-resource-guard) menjelaskan perbedaannya dengan indikator `.info`. Pemantauan berkala masih dapat melewatkan lonjakan singkat.
 
 Template mengatur produksi, zona waktu Asia/Jakarta, heap lama V8 256 MiB, batas unit 768 MiB dan waktu stop 15 detik. Heap hanya sebagian dari total memori. Lanjutkan ke pemeriksaan sesudah rilis di bagian berikut.
 
@@ -354,7 +354,7 @@ Setelah rilis, periksa `.health` dan `.errors` lewat DM Owner. Jurnal baru dapat
 
 ### Wrapped dan Analitik
 
-Gunakan [update Bot 1](#4-memperbarui-bot-1) biasa. Tidak ada paket, layanan atau kunci baru. Di luar mode self, Wrapped aktif secara bawaan. Jika `ENABLED_COMMANDS` berisi daftar terbatas, sertakan `wrapped` untuk mengaktifkan penghitungan. Saat aktivasi, bot menambahkan tiga tabel di `bot.db`. Dashboard lama perlu ikut diperbarui. Dashboard baru menampilkan status belum tersedia jika tabel belum terbentuk.
+Gunakan [update Bot 1](#4-memperbarui-bot-1) biasa. Tidak ada paket, layanan atau kunci baru. Di luar mode self, Wrapped aktif secara bawaan. Jika `ENABLED_COMMANDS` berisi daftar terbatas, sertakan `wrapped` untuk mengaktifkan penghitungan. Saat aktivasi, bot menambahkan tiga tabel di `bot.db`. Perbarui bot dan dashboard bersama. Versi lama bisa menghitung unduhan tambahan sebagai perintah bila membaca data baru setelah rollback. Hitungan tautan yang terlewat sebelum pembaruan tidak dapat dipulihkan dari agregat lama. Dashboard baru menampilkan status belum tersedia jika tabel belum terbentuk.
 
 1. Jalankan `.ping` lalu `.wrapped` di DM yang diizinkan. Periksa tanggal mulai dan jumlah perintah. Rekap tidak mengimpor statistik lama.
 2. Buka tab Analitik, cek 7 dan 30 hari. Angka baru dapat menunggu pembaruan halaman dan cache lima detik. Gunakan `.wrapped grup` sebagai admin atau Owner untuk menguji satu grup.

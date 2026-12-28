@@ -49,7 +49,7 @@ export class CommandTrace {
   stage: Stage = "command";
   code = "unknown";
   durationMs?: number;
-  downloadPlatform?: string;
+  readonly downloadPlatforms: string[] = [];
   confirmed = 0;
   expected = 0;
   omitted = 0;
@@ -94,7 +94,7 @@ export class CommandTrace {
       if (stage === "command") stage = "provider";
       code = last.code;
     }
-    if (this.confirmed && ["failed", "unconfirmed", "full"].includes(outcome)) outcome = "partial";
+    if (this.confirmed && ["failed", "unconfirmed", "full", "invalid"].includes(outcome)) outcome = "partial";
     if (outcome === "failed" && this.api && ["command", "media"].includes(stage)) stage = "provider";
     const provider = stage === "send" || stage === "ack" ? "WhatsApp"
       : stage === "provider" || stage === "metadata" ? last?.provider ?? this.api ?? "-" : "-";

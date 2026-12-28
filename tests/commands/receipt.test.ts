@@ -33,7 +33,7 @@ afterEach(()=>{
   finally {db.close();rmSync(dir,{recursive:true,force:true});vi.useRealTimers();}
 });
 
-function setup(limit=0) {
+function setup(limit=0, preflight?: (name:string,args:string[])=>Promise<undefined>) {
   const create=vi.fn<InteractionClientLike["interactions"]["create"]>(async()=>({output_text:JSON.stringify(receipt)}));
   const ai=new AiService(parseEnv({OWNER_NUMBERS:"12345678"}),db,pino({level:"silent"}),undefined,{interactions:{create}});
   const registry=new CommandRegistry();
@@ -43,7 +43,7 @@ function setup(limit=0) {
     queueLocalMedia:(_,task,wait)=>queue.add(()=>task(dir),wait),
   },ai);
   registry.register({...command,cooldownMs:0});
-  const router=new CommandRouter({registry,store:db,accessMode:"whitelist",prefixes:["."],antiSpamMaxPerWindow:100,
+  const router=new CommandRouter({preflight,registry,store:db,accessMode:"whitelist",prefixes:["."],antiSpamMaxPerWindow:100,
     dailyLimits:{gemini:limit,cloudconvert:0,iloveapi:0,groq:0}});
   for (const pn of [a,b]) db.addWhitelistedUser({pn,addedBy:a});
   db.upsertJidMapping(lid,a);
@@ -76,6 +76,24 @@ function setup(limit=0) {
   }
   return {run,create,download,sent};
 }
+
+it("does not export a replacement receipt after a delayed save",async()=>{
+  let resume!:()=>void;
+  const hold = new Promise<void>(resolve=>{resume=resolve;});
+  const {run,sent} = setup(0,async (_,args)=>{
+    if(args[0]==="simpan") await hold;
+    return undefined;
+  });
+  await run("api",a,{direct:true});
+  const old = run("simpan");
+  await run("batal");
+  await run("api",a,{direct:true});
+  resume();
+  await old;
+  expect(sent).not.toHaveBeenCalled();
+  await run("simpan");
+  expect(sent).toHaveBeenCalledOnce();
+});
 
 it("Bot 2 scans only with explicit consent in a DM, omits metadata and ignores three groups",async()=>{
   const {run,create,download}=setup();

@@ -1,3 +1,4 @@
+import { downloadSignal, requireAccess } from "../../group-access.js";
 import { noProviderResult, ranked, measuredYtDlp, providerSkipped } from "../provider-metrics.js";
 import type { ProviderHealth } from "../provider-health.js";
 import fs from "node:fs";
@@ -131,6 +132,7 @@ export async function analyzeYoutubeVideo(params: {
 
   for (const phaseCookies of cookieArgs.length ? [[], cookieArgs] : [[]]) {
     for (const useFallback of phaseCookies.length ? [false] : ranked([false, true], fallback => clientRoute(phaseCookies, fallback))) {
+      requireAccess();
       const route = clientRoute(phaseCookies, useFallback);
       if (params.health?.remaining("yt-rate")) { providerSkipped(); lastErr = "429"; break; }
       if (params.health?.remaining(route)) { providerSkipped(); lastErr ||= "cooldown"; continue; }
@@ -352,7 +354,7 @@ export async function downloadYoutubeMedia(params: {
       args.push("--", url);
 
       try {
-        const res = await measuredYtDlp(route, args, 360_000, useFallback ? 12_000 : 8000);
+        const res = await measuredYtDlp(route, args, 360_000, useFallback ? 12_000 : 8000, downloadSignal.getStore());
         const files = listDownloadedFiles(params.jobDir).filter(file => file !== reserve);
         if (!res.timedOut && res.code === 0 && files.length > 0) {
           // Ambil file hasil utama (terbesar jika ada file pendamping)
@@ -404,6 +406,7 @@ export async function downloadYoutubeMedia(params: {
         }
         break;
       } catch (err) {
+        requireAccess();
         lastErr = err instanceof Error ? err.message : String(err);
         break;
       }
@@ -412,6 +415,7 @@ export async function downloadYoutubeMedia(params: {
   }
 
   const publicResult = await tryYtDlp([]);
+  requireAccess();
   if (publicResult) return publicResult;
 
   // Fallback JereXD Multi-Key Pool bila yt-dlp lokal diblokir 403 / bot-check oleh YouTube
@@ -472,6 +476,7 @@ export async function downloadYoutubeMedia(params: {
         }
       }
     } catch (err) {
+      requireAccess();
       params.logger?.debug({ type: err instanceof Error ? err.name : "unknown" }, "Fallback JereXD YouTube gagal");
     }
   }

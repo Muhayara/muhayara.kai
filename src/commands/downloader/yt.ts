@@ -1,3 +1,5 @@
+import { safeErrorText } from "../../utils/logger.js";
+import { downloadSignal, withGroupSignal } from "../../services/group-access.js";
 import type { MediaCapacity } from "../../services/media-capacity.js";
 import { JobCancelledError, replyGuard } from "../../services/command-jobs.js";
 import { markInvalidInput, markCommandFailure } from "../../services/health/command-perf.js";
@@ -43,10 +45,18 @@ export function createYtCommand(
     usage: "yt [360|480|720|1080|mp3|<nomor_pilihan>] <link_youtube>",
     permission: "whitelist",
     cooldownMs: 2_500,
+    captureDraft(ctx, args) {
+      if (args.length !== 1 || !/^[1-9]\d*$/.test(args[0]!)) return;
+      const key = draftKey(ctx);
+      const menu = downloader.getPendingYoutubeChoice(key);
+      return { current: () => downloader.getPendingYoutubeChoice(key) === menu };
+    },
     async run(ctx, args, rawArgs) {
       const key = draftKey(ctx);
       const firstArg = args[0]?.trim().toLowerCase();
-      const admit = (task: () => Promise<void>) => capacity ? capacity.run(ctx, task) : task();
+      const transfer = (task: (current: () => boolean) => Promise<void>, keepMenu = false) =>
+        downloader.withYoutubeRequest(key, (current, signal) => downloadSignal.run(withGroupSignal(signal), () =>
+          capacity ? capacity.run(ctx, () => task(current)) : task(current)), keepMenu);
       const outdated = () => {
         markInvalidInput();
         return ctx.reply("Menu YouTube ini sudah tidak aktif. Gunakan menu terbaru di chat ini.");
@@ -81,7 +91,7 @@ export function createYtCommand(
           return;
         }
 
-        await admit(async () => {
+        await transfer(async current => {
           // Admission may have waited behind several uploads. Never consume a replacement menu.
           if (downloader.getPendingYoutubeChoice(key) !== pending) {
             await outdated();
@@ -101,13 +111,12 @@ export function createYtCommand(
             await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
             return;
           }
-          await downloader.withYoutubeRequest(key, async current => {
-            await runAndDeliverDownload({
-              ctx, downloader, platform: "yt", url: pending.url, quality: chosen.key,
-              youtubePrefix: defaultPrefix, youtubeCurrent: current,
-            });
+          downloader.clearPendingYoutubeChoice(key);
+          await runAndDeliverDownload({
+            ctx, downloader, platform: "yt", url: pending.url, quality: chosen.key,
+            youtubePrefix: defaultPrefix, youtubeCurrent: current,
           });
-        });
+        }, true);
         return;
       }
 
@@ -129,7 +138,7 @@ export function createYtCommand(
       }
 
       if (directQuality) {
-        await downloader.withYoutubeRequest(key, current => admit(async () => {
+        await transfer(async current => {
           for (const url of urls) {
             const accepted = await runAndDeliverDownload({
               ctx, downloader, platform: "yt", url, quality: directQuality,
@@ -137,7 +146,7 @@ export function createYtCommand(
             });
             if (accepted === false) break;
           }
-        }));
+        });
         return;
       }
 
@@ -184,7 +193,7 @@ export function createYtCommand(
           if (!current()) return markCommandFailure(new JobCancelledError());
           markCommandFailure(err);
           void ctx.react("❌").catch(() => {});
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = safeErrorText(err);
           await ctx.reply(err instanceof MediaQueueFullError ? MEDIA_QUEUE_FULL_MESSAGE : `❌ *YouTube:* ${msg}`);
         }
       });

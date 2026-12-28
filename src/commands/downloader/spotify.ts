@@ -1,3 +1,4 @@
+import { safeErrorText } from "../../utils/logger.js";
 import { markInvalidInput, markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
@@ -40,7 +41,7 @@ export function createSpotifyCommand(
         if (outcome.files.length === 0) {
           markCommandFailure(outcome.errors[0]);
           void ctx.react("❌").catch(() => {});
-          await ctx.reply(`❌ *Spotify/Play:* ${outcome.errors[0] ?? "Lagu tidak ditemukan."}`);
+          await ctx.reply(`❌ *Spotify/Play:* ${safeErrorText(outcome.errors[0] ?? "Lagu tidak ditemukan.")}`);
           return;
         }
         if (!await deliverFiles(ctx, downloader, "yt", [outcome.files[0]!], outcome.errors)) return;

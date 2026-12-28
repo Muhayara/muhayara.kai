@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
+import { safeErrorText } from "../../utils/logger.js";
 import { jidToDigits } from "../../utils/jid.js";
 import type {
   AuditLogQueryFilter,
@@ -48,7 +49,7 @@ export interface AuditServiceOptions {
   readonly retentionDays?: number;
 }
 
-const SENSITIVE_KEY_PATTERN = /(key|secret|token|cookie|password|authorization)/i;
+const SENSITIVE_KEY_PATTERN = /(key|secret|token|cookie|password|authorization|signature|credential|headers|stack)/i;
 const FORMULA_PREFIXES = new Set(["=", "+", "-", "@", "\t", "\r"]);
 
 // Cover legacy Anti-Link records and invite URLs embedded in free-text fields.
@@ -66,26 +67,45 @@ export function sanitizeUrlDomain(rawUrl: string): string {
   }
 }
 
+function auditText(value: string) {
+  return safeErrorText(redactInvites(value));
+}
+
 export function sanitizeAuditDetail(
   detail?: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-  if (!detail) return {};
-  const clean: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(detail)) {
-    if (SENSITIVE_KEY_PATTERN.test(key)) {
-      clean[key] = "[REDACTED]";
-      continue;
+  // Bound legacy JSON as well as new writes. Never copy an arbitrary object
+  // (or its toJSON method) through an array into an audit record.
+  let budget = 80;
+  function clean(value: unknown, depth: number): unknown {
+    if (--budget < 0 || depth > 5) return "[REDACTED]";
+    if (typeof value === "string") return auditText(value);
+    if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
+    if (Array.isArray(value)) return value.slice(0, 10).map(item => clean(item, depth + 1));
+    if (typeof value !== "object") return undefined;
+    const fields: Record<string, unknown> = Object.create(null);
+    for (const [key, item] of Object.entries(value).slice(0, 40)) {
+      if (budget <= 0) break;
+      // A UUID can contain an eight-digit run. Preserve only a validated internal execution ID.
+      if (!depth && key === "execution" && typeof item === "string" &&
+          /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(item)) {
+        fields.execution = item;
+      } else {
+        fields[auditText(key)] = SENSITIVE_KEY_PATTERN.test(key) ? "[REDACTED]" : clean(item, depth + 1);
+      }
     }
-    if (typeof val === "string") {
-      const safe = redactInvites(val);
-      clean[key] = safe.length > 280 ? `${safe.slice(0, 277)}...` : safe;
-    } else if (typeof val === "number" || typeof val === "boolean" || val === null) {
-      clean[key] = val;
-    } else if (Array.isArray(val)) {
-      clean[key] = val.slice(0, 10).map((item) => (typeof item === "string" ? redactInvites(item).slice(0, 120) : item));
-    }
+    return fields;
   }
-  return clean;
+  return clean(detail ?? {}, 0) as Record<string, unknown>;
+}
+
+function legacyDetail(raw: string) {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+      return JSON.stringify(sanitizeAuditDetail(parsed));
+  } catch { /* Never export malformed raw data. */ }
+  return "{}";
 }
 
 export function escapeCsvCell(raw: unknown): string {
@@ -315,12 +335,12 @@ export class AuditService {
       const id = this.store.insertAuditLog({
         tsMs,
         actorId: params.actorId,
-        actorName: redactInvites(params.actorName ?? "").trim().slice(0, 80),
-        action: params.action,
-        target: redactInvites(params.target ?? "").trim().slice(0, 140),
+        actorName: auditText(params.actorName ?? "").trim().slice(0, 80),
+        action: auditText(params.action),
+        target: auditText(params.target ?? "").trim().slice(0, 140),
         status: params.status,
         severity,
-        detailJson: redactInvites(JSON.stringify(cleanDetail)),
+        detailJson: JSON.stringify(cleanDetail),
       });
 
       return id;
@@ -396,10 +416,10 @@ export class AuditService {
           "🚨 *PERINGATAN KEAMANAN OTOMATIS (AAA)*",
           "Terdeteksi percobaan akses tanpa izin berulang ke bot Anda!",
           "",
-          `• *Pelaku:* \`${actorDisplay}\` (_${actorName || "Tanpa Nama"}_)`,
+          `• *Pelaku:* \`${actorDisplay}\` (_${auditText(actorName) || "Tanpa Nama"}_)`,
           `• *JID Mentah:* \`${actorId}\``,
           `• *Percobaan Ditolak:* ${recentDenied}x dalam ${winMin} menit terakhir`,
-          `• *Target Terakhir:* \`${lastTarget}\``,
+          `• *Target Terakhir:* \`${auditText(lastTarget)}\``,
           `• *Waktu:* ${formatJakartaTimestamp(nowMs)} WIB`,
           `• *Status Proteksi:* Tetap diblokir/diabaikan otomatis (cooldown notifikasi ${cdMin}m)`,
         ].join("\n");
@@ -421,8 +441,8 @@ export class AuditService {
     return {
       total,
       rows: rows.map(row => ({
-        ...row, actorName: redactInvites(row.actorName), target: redactInvites(row.target),
-        detailJson: redactInvites(row.detailJson),
+        ...row, action: auditText(row.action), actorName: auditText(row.actorName), target: auditText(row.target),
+        detailJson: legacyDetail(row.detailJson),
       })),
     };
   }
@@ -534,7 +554,7 @@ export class AuditService {
         escapeCsvCell(r.severity),
         escapeCsvCell(r.action),
         escapeCsvCell(r.status),
-        escapeCsvCell(r.actorId),
+        escapeCsvCell(auditText(r.actorId)),
         escapeCsvCell(r.actorName),
         escapeCsvCell(r.target),
         escapeCsvCell(r.detailJson),
