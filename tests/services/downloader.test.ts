@@ -419,6 +419,46 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
     };
   }
 
+  it("shows personal shares using three wide bars and compact bars for other platforms", async () => {
+    const replies: string[] = [];
+    const ctx = makeCtx(replies, []);
+    db.incrementDownloadStat("another", "reddit");
+    for (const [platform, count] of Object.entries({ mediafire: 1, yt: 3, tiktok: 8, ig: 5, spotify: 2, terabox: 1 })) {
+      for (let i = 0; i < count; i++) db.incrementDownloadStat(ctx.senderId, platform);
+    }
+    await createMystatsCommand(db, "Muhayara.Kai", ".").run(ctx, [], "");
+    const out = replies[0]!;
+    expect(out).toContain("✧```Muhayara.Kai```");
+    expect(out).toContain("> Total: 20 unduhan\n> Platform: 6\n> Favorit: TikTok");
+    expect(out).toContain("```Top Platforms```\n\n1. TikTok — `8x`\n████████░░░░░░░░░░░░ 40%");
+    expect(out.match(/^[█░]{20} /gm)).toHaveLength(3);
+    expect(out).toContain("```Other Platforms```\nSpotify: `2x`\n▰▱▱▱▱▱▱▱▱▱ 10%");
+    expect(out.match(/^[▰▱]{10} /gm)).toHaveLength(3);
+    expect(out).toContain("MediaFire: `1x`");
+    expect(out).toContain("TeraBox: `1x`");
+    expect(out).toContain("```Your Profile```\nNama: `Kai`\nRole: `Owner`");
+    expect(out).not.toContain("Reddit");
+  });
+
+  it("handles empty history, one platform and ties without empty sections", async () => {
+    const replies: string[] = [];
+    const ctx = { ...makeCtx(replies, []), isGroup: true, isOwner: false };
+    const cmd = createMystatsCommand(db, "Bot Tes", "!");
+    await cmd.run(ctx, [], "");
+    expect(replies[0]).toContain("> 0 unduhan berhasil");
+    expect(replies[0]).toContain("*`!dl　<link>`*");
+    expect(replies[0]).not.toContain("Top Platforms");
+    for (const platform of ["yt", "ig", "fb"]) {
+      db.incrementDownloadStat(ctx.senderId, platform);
+      await cmd.run(ctx, [], "");
+      expect(replies.at(-1)).not.toContain("Other Platforms");
+    }
+    expect(replies[1]).toContain("█".repeat(20) + " 100%");
+    expect(replies[2]).toContain("1. Instagram — `1x`");
+    expect(replies[3]).toContain("Role: `Whitelist`");
+    expect(replies[3]).toContain("⌕ `!help dl`\n⌗ `!menu downloader`\n\n© Bot Tes");
+  });
+
   it("tells .dl users how many downloads are ahead and rejects overflow without starting a provider", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-dl-capacity-"));
     let release!: () => void;
@@ -675,7 +715,7 @@ describe("Downloader Commands (.dl & .mystats) Integration", () => {
     };
 
     const dlCmd = createDlCommand(fakeService as never);
-    const mystatsCmd = createMystatsCommand(db);
+    const mystatsCmd = createMystatsCommand(db, "Muhayara.Kai", ".");
     const ctx = makeCtx(replies, sentMedia);
 
     await dlCmd.run(ctx, ["https://x.com/user/status/999999"], "https://x.com/user/status/999999");

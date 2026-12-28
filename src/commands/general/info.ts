@@ -1,3 +1,4 @@
+import { usageBar } from "../../utils/usage-bar.js";
 import type { AccessMode } from "../../config/env.js";
 import type { CommandRegistry } from "../../core/registry.js";
 import type { Command } from "../../core/types.js";
@@ -40,16 +41,6 @@ function formatDuration(ms: number): string {
 
 function mb(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1);
-}
-
-function usageBar(used: number, total: number, kind: "ram" | "heap"): string {
-  if (total <= 0) return "Persentase tidak tersedia";
-  const ratio = Math.max(0, Math.min(1, used / total));
-  const width = kind === "ram" ? 10 : 20;
-  const filled = Math.round(ratio * width);
-  const bar = (kind === "ram" ? "▰" : "█").repeat(filled)
-    + (kind === "ram" ? "▱" : "░").repeat(width - filled);
-  return bar + " " + Math.round(ratio * 100) + "%";
 }
 
 function describeLagHealth(lagMs: number): string {
@@ -108,9 +99,9 @@ export function createInfoCommand(options: InfoCommandOptions): Command {
         "",
         "```Performance```",
         "RAM Bot: `" + mb(sys.botRssBytes) + " MB`",
-        usageBar(sys.botRssBytes, sys.totalMemBytes, "ram") + " RAM server",
+        usageBar(sys.botRssBytes, sys.totalMemBytes, "compact") + " RAM server",
         "Heap: `" + mb(sys.botHeapUsedBytes) + " / " + mb(sys.botHeapTotalBytes) + " MB`",
-        usageBar(sys.botHeapUsedBytes, sys.botHeapTotalBytes, "heap"),
+        usageBar(sys.botHeapUsedBytes, sys.botHeapTotalBytes, "wide"),
         "Event Loop: `" + sys.eventLoopLagMs + " ms`",
         "Runtime: `Node.js " + sys.nodeVersion + "`",
         "",
@@ -119,7 +110,7 @@ export function createInfoCommand(options: InfoCommandOptions): Command {
         "CPU: `" + cpu + "`",
         "Core: `" + sys.cpuCores + " vCPU`",
         "RAM: `" + mb(sys.usedMemBytes) + " / " + mb(sys.totalMemBytes) + " MB`",
-        usageBar(sys.usedMemBytes, sys.totalMemBytes, "ram"),
+        usageBar(sys.usedMemBytes, sys.totalMemBytes, "compact"),
         "Load: `" + sys.loadAvg.map(n => n.toFixed(2)).join("  ") + "`",
         "Uptime: `" + formatDuration(sys.deviceUptimeMs) + "`",
         "",

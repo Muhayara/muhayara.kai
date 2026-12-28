@@ -347,7 +347,7 @@ async function main(): Promise<void> {
   registry.register(createCapcutCommand(downloader));
   registry.register(createSpotifyCommand(downloader));
   registry.register(createSoundCloudCommand(downloader));
-  registry.register(createMystatsCommand(store));
+  registry.register(createMystatsCommand(store, env.botName, defaultPrefix));
 
   // 3. Sticker Maker, WhatsApp Beta Sound Sticker, AI Image Tools & View-Once Commands
   const soundStickerDrafts = createSoundStickerDraftStore();

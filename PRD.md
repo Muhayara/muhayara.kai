@@ -72,6 +72,12 @@ Buka satu kategori dengan `.menu media`, `.menu downloader`, `.menu ai`, `.menu 
 
 Bar RAM Bot dan RAM server memakai 10 segmen ▰▱. Keduanya memakai total RAM server sebagai pembagi. RAM Bot mengukur RSS proses. Bar heap memakai 20 segmen █░ dan membandingkan heap terpakai dengan heap yang dialokasikan. Jika kapasitas tidak tersedia, persentase tidak ditampilkan.
 
+### Statistik unduhan pribadi
+
+`.mystats` (alias `.dlstats`) memakai sapaan WIB seperti `.menu`. Ringkasan berisi total unduhan berhasil yang dikonfirmasi WhatsApp, jumlah platform dan platform teratas milik pemanggil. Urutan mengikuti jumlah unduhan terbesar, lalu kode platform secara alfabetis jika seri. Setiap persentase dihitung dari total pribadi dan dibulatkan ke persen terdekat.
+
+Top Platforms memuat maksimal tiga platform dengan bar 20 segmen █░. Other Platforms hanya muncul mulai platform keempat dengan bar 10 segmen ▰▱. Profil menampilkan nama dan peran. Jika riwayat kosong, bot memberi contoh `.dl` serta pintasan bantuan dan menu downloader.
+
 ### Menyamarkan data pribadi
 
 Gunakan di DM dengan akses aktif. Grup, media sekali lihat dan mode self tidak didukung. Bot memeriksa salinan yang diterima lewat WhatsApp. Untuk menilai metadata foto asli, kirim sebagai dokumen. Batas masukan 15 MiB, JPEG atau PNG statis hingga 12 megapiksel dan 16.000 piksel per sisi, PDF tanpa enkripsi 1–6 halaman. Keluaran maksimal 30 MiB.

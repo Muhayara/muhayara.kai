@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Grafik per platform di .mystats, 568 tes lulus | [2026-12.md](2026-12.md#statistik-unduhan-pribadi) |
 | 2026-12-28 | Tampilan .info dan bar memori, 566 tes lulus | [2026-12.md](2026-12.md#informasi-bot) |
 | 2026-12-28 | Baris lanjutan Brat untuk kata panjang, 565 tes lulus | [2026-12.md](2026-12.md#baris-lanjutan-brat) |
 | 2026-12-28 | Kata utuh pada stiker Brat dan 563 tes lulus | [2026-12.md](2026-12.md#kata-utuh-pada-stiker-brat) |
