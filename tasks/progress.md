@@ -43,7 +43,7 @@ Owner mengonfirmasi [login tunggal Cloudflare Access](../DEPLOY.md#login-owner-m
 
 ## Stiker Brat
 
-Tata letak kata utuh untuk Brat statis dan animasi sudah diuji lokal. [Hasil render](../docs/history/2026-12.md#kata-utuh-pada-stiker-brat).
+Brat statis dan animasi mempertahankan kata pendek dan membagi kata terlalu lebar ke baris lanjutan. [Uji lokal](../docs/history/2026-12.md#baris-lanjutan-brat).
 
 ## Menu WhatsApp
 

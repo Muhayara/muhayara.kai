@@ -15,7 +15,7 @@ const area = canvas.width - 2 * margin;
 
 function lettering(phrase: string, size: number) {
   const escaped = phrase.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-  // Allow breaks at spaces only, including for words with punctuation.
+  // Preserve explicit breaks and keep normal words together.
   const text = escaped.split(" ").map(word =>
     `<span allow_breaks="false" insert_hyphens="false">${word}</span>`
   ).join(" ");
@@ -33,16 +33,40 @@ async function fitSize(phrase: string) {
     if (width <= area && height <= area) low = size + 1;
     else high = size - 1;
   }
-  if (high < minSize) {
-    throw new LocalMediaError("Teks tidak muat tanpa memotong kata. Persingkat teks atau tambahkan spasi pada kata yang panjang.");
-  }
   return high;
 }
 
-async function renderFrame(phrase: string, size: number, anchor?: number) {
+const graphemes = new Intl.Segmenter("id", { granularity: "grapheme" });
+
+async function fitLayout(words: string[]) {
+  const size = await fitSize(words.join(" "));
+  if (size >= minSize) return { words, size };
+
+  // Balance long words across lines without splitting emoji or combining marks.
+  // Keep each word as one animation step even when it spans multiple lines.
+  const wrapped: string[] = [];
+  for (const word of words) {
+    if (!/[^\p{C}]/u.test(word)) { wrapped.push(word); continue; }
+    const { width } = await lettering(word, minSize).metadata();
+    if (width <= area) { wrapped.push(word); continue; }
+    const chars = Array.from(graphemes.segment(word), part => part.segment);
+    const count = Math.min(chars.length, Math.ceil(width / area));
+    const lines = [];
+    for (let i = 0; i < count; i++) {
+      const start = Math.round(i * chars.length / count);
+      const end = Math.round((i + 1) * chars.length / count);
+      lines.push(chars.slice(start, end).join(""));
+    }
+    wrapped.push(lines.join("\n"));
+  }
+  return { words: wrapped, size: Math.max(minSize, await fitSize(wrapped.join(" "))) };
+}
+
+async function renderFrame(phrase: string, size: number, anchor?: number, limit = area) {
   const { data, info } = await lettering(phrase, size)
+    // Extremely dense text can still exceed the canvas vertically after wrapping.
+    .resize({ width: limit, height: limit, fit: "inside", withoutEnlargement: true })
     .grayscale().png().toBuffer({ resolveWithObject: true });
-  if (info.width > area || info.height > area) throw new LocalMediaError("Teks tidak muat. Coba teks lebih pendek.");
   const top = Math.min(anchor ?? Math.floor((canvas.height - info.height) / 2), canvas.height - margin - info.height);
   const webp = await sharp({ create: canvas }).composite([{ input: data, left: margin, top }])
     .removeAlpha().webp({ lossless: true }).toBuffer();
@@ -76,11 +100,12 @@ function animate(frames: Buffer[]) {
 export async function makeBrat(raw: string, animated: boolean, path: string, meta: StickerExifMetadata) {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new LocalMediaError("Gunakan 1–200 karakter yang terlihat.");
-  const words = parsed.data.split(" ");
-  if (animated && words.length > 24) throw new LocalMediaError("Brat animasi dibatasi 24 kata.");
+  const input = parsed.data.split(" ");
+  if (animated && input.length > 24) throw new LocalMediaError("Brat animasi dibatasi 24 kata.");
   // Lay out the complete phrase first so adding a word cannot recenter earlier lines.
-  const size = await fitSize(parsed.data);
-  const last = await renderFrame(parsed.data, size);
+  const { words, size } = await fitLayout(input);
+  const phrase = words.join(" ");
+  const last = await renderFrame(phrase, size);
   let webp: Buffer = last.webp;
   if (animated) {
     const frames: Buffer[] = [];
@@ -89,7 +114,9 @@ export async function makeBrat(raw: string, animated: boolean, path: string, met
       const intro = Math.max(minSize, Math.floor(size * 0.72));
       // At the minimum size, animate the position instead of shrinking the text.
       const top = intro === size ? Math.max(margin, last.top - 12) : undefined;
-      frames.push((await renderFrame(parsed.data, intro, top)).webp);
+      // If the text already fills the canvas, leave room for the intro to move.
+      const limit = top === last.top ? area - 24 : area;
+      frames.push((await renderFrame(phrase, intro, top, limit)).webp);
     }
     for (let i = 1; i < words.length; i++) {
       frames.push((await renderFrame(words.slice(0, i).join(" "), size, last.top)).webp);

@@ -109,7 +109,7 @@ Tutupi nomor kartu, rekening, identitas transaksi dan informasi pribadi di foto 
 | `.s` | Stiker foto atau animasi. Bawaan `full`, opsi `crop`, `atas` dan `bawah` mengatur bidang gambar. |
 | `.ssound` (alias `.sa`), `.ssoundc` (alias `.sac`) | Stiker bersuara, varian kedua memotong bidang gambar. Terima video bersuara atau alur visual ditambah audio. Bergantung pada aktivasi fitur dan dukungan pemutar WhatsApp. |
 | `.wm`, `.smeme`, `.ttp` | Ganti metadata paket, beri teks meme atau buat stiker teks. |
-| `.brat`, `.bratvid` | Stiker teks statis atau animasi, latar putih dan rata kiri. Baris hanya berganti di spasi, tanpa tanda hubung tambahan. Ukuran font otomatis 32–152 px pada kanvas 512 × 512. Jika tidak muat pada ukuran minimum, bot meminta teks lebih pendek atau tambahan spasi. Maksimal 200 karakter dan 24 kata untuk animasi. |
+| `.brat`, `.bratvid` | Stiker teks statis atau animasi, latar putih dan rata kiri. Bot mengutamakan kata utuh pada ukuran font 32–152 px. Kata yang masih terlalu lebar pada 32 px dibagi ke beberapa baris seimbang tanpa tambahan tanda hubung. Jika susunan masih terlalu besar, seluruh teks diperkecil agar muat pada kanvas 512 × 512. Maksimal 200 karakter, dengan batas tambahan 24 kata untuk animasi. |
 | `.qc`, `.qct` | Stiker kutipan dan varian dengan teks pengganti. Hasil merupakan gambar buatan pengguna. |
 | `.toimg`, `.tomp3`, `.tovn` | Ekspor stiker atau konversi media ke audio dan pesan suara. Format keluaran menentukan dukungan animasi, suara dan transparansi. |
 | `.mediainfo` | Balas video atau audio untuk membaca durasi, resolusi, rasio, FPS, codec, bitrate dan trek yang tersedia. |

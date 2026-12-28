@@ -168,9 +168,37 @@ it.each([false, true])("keeps Brat words intact and readable, animated=%s", asyn
     }
   }
   expect(f.sendMedia).toHaveBeenCalledTimes(4);
-  await cmd.run(f.ctx, [], "W".repeat(50));
-  expect(f.reply).toHaveBeenCalledWith(expect.stringContaining("tambahkan spasi"));
-  expect(f.sendMedia).toHaveBeenCalledTimes(4);
+});
+
+it.each([false, true])("wraps oversized Brat words instead of rejecting them, animated=%s", async animated => {
+  const f = fixture();
+  const cmd = (animated ? createBratVidCommand : createBratCommand)(f.service);
+  const samples = ["fyicgjchkcgjcgkchkygxhfzdsrdi", "hdheuehebdjfjffjngfkfofnsnsj".repeat(2),
+    "W".repeat(50), "W".repeat(200), "aku " + "W".repeat(50) + " admin"];
+  for (const text of samples) {
+    await cmd.run(f.ctx, [], text);
+    expect(f.reply).not.toHaveBeenCalled();
+    const frames = animated ? extractAnimatedWebpFrames(f.bytes()).frames.map(frame => frame.webpBytes) : [f.bytes()];
+    expect(frames).toHaveLength(animated ? Math.max(2, text.split(" ").length) : 1);
+    if (animated) expect(frames[0]!.equals(frames.at(-1)!)).toBe(false);
+    const pixels = await sharp(frames.at(-1)!).removeAlpha().greyscale().raw().toBuffer();
+    let lines = 0, ink = false;
+    const widths: number[] = [];
+    for (let y = 0; y < 512; y++) {
+      const row = pixels.subarray(y * 512, (y + 1) * 512);
+      const start = row.findIndex(v => v < 128);
+      if (start >= 0) {
+        if (!ink) { lines++; widths.push(0); }
+        widths[lines - 1] = Math.max(widths.at(-1)!, row.findLastIndex(v => v < 128) - start);
+        if (start < 32 || row.findLastIndex(v => v < 128) >= 480 || y < 32 || y >= 480)
+          throw Error("Ink outside sticker margins");
+      }
+      ink = start >= 0;
+    }
+    expect(lines, text).toBeGreaterThan(1);
+    if (text === samples[0]) expect(Math.min(...widths)).toBeGreaterThan(150);
+  }
+  expect(f.sendMedia).toHaveBeenCalledTimes(samples.length);
 });
 
 it.each([false, true])("only draws hyphens typed by the user in every Brat frame, animated=%s", async animated => {
