@@ -18,6 +18,7 @@ import {
   SqliteAuthProvider,
 } from "../../src/core/auth/sqlite-auth-provider.js";
 import type { BotContext } from "../../src/core/types.js";
+import { AuditService } from "../../src/services/audit/audit-service.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 import {
   MISSED_GRACE_WINDOW_MS,
@@ -241,6 +242,7 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
       }
       const attempts: string[] = [];
       const scheduler = new SchedulerService({
+        audit: new AuditService({ store: db }),
         store: db, tmpRoot: os.tmpdir(), logger: silentLogger,
         sendReminder: async ({ chatId, claim }) => {
           if (!claim()) return "skipped";
@@ -260,6 +262,8 @@ describe("Slice 4 — Safe Calculator (.calc), Stateless Translator (.tr), & Rem
       expect(db.nextReminderAfter(now + 45000)).toBe(now + 105000);
       expect((await scheduler.processDueReminders(now + 900000)).missed).toBe(20);
       expect(attempts).toHaveLength(61);
+      expect(db.getAuditSummary24h().byAction).toEqual({ REMINDER: 61 });
+      expect(db.queryAuditLogs({ actions: ["REMINDER"], statuses: ["ok"] }).total).toBe(1);
     } finally { vi.useRealTimers(); }
   });
 

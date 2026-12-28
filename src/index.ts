@@ -167,7 +167,6 @@ async function main(): Promise<void> {
   });
   const audit = new AuditService({ store, logger });
   startRuntimeMonitor();
-  audit.startRetention();
   store.purgeStaleAiSessions();
 
   const isSelfMode = env.accessMode === "self";
@@ -244,6 +243,8 @@ async function main(): Promise<void> {
     (getSocket) => new Sender(getSocket, intake, logger, tmpRoot, chatKey, mediaCapacity),
   );
   connectionRef = connection;
+  // Retention checks configured Owner identities via the connection.
+  audit.startRetention();
 
   // Sambungkan Auto Security Alert AAA ke WhatsApp Owner utama (dinonaktifkan di mode self agar tidak ada DM otomatis)
   const primaryOwnerJid = toPnJid(env.ownerNumbers[0] ?? "");

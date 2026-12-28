@@ -64,6 +64,7 @@ it.each([
   ["wrapped counts", "ALTER TABLE wrapped_counts DROP COLUMN ok", "wrapped_counts.ok"],
   ["wrapped corrupt data", "INSERT INTO wrapped_counts VALUES(1,1,'a','','test','tools','',1,2)", "wrapped_counts"],
   ["legacy", "ALTER TABLE whitelisted_groups DROP COLUMN settings_json; ALTER TABLE profile_names DROP COLUMN priority; DROP TABLE api_usage", ""],
+  ["pre-retention", "DROP INDEX idx_reminders_finished; ALTER TABLE reminders DROP COLUMN finished_at", ""],
   ["reminders", "ALTER TABLE reminders RENAME COLUMN message TO body", "reminders.message"],
   ["whitelist", "ALTER TABLE whitelisted_users RENAME COLUMN pn TO phone", "whitelisted_users.pn"],
   ["group", "ALTER TABLE whitelisted_groups RENAME COLUMN name TO title", "whitelisted_groups.name"],

@@ -987,11 +987,7 @@ export class ConnectionManager {
     if (key?.fromMe) {
       this.botSelfName = pushName;
       const self = this.getBotSelfIdentifiers();
-      for (const jid of [self.pn, self.lid]) {
-        if (jid) {
-          this.deps.store.upsertProfileName(jid, pushName, { priority: PROFILE_NAME_PRIORITY });
-        }
-      }
+      this.deps.store.upsertProfileNames([self.pn, self.lid], pushName, PROFILE_NAME_PRIORITY);
       return;
     }
 
@@ -999,11 +995,9 @@ export class ConnectionManager {
       ? [key?.participant, key?.participantAlt]
       : [key?.participant, key?.participantAlt, key?.remoteJid, key?.remoteJidAlt];
 
-    for (const c of candidates) {
-      if (typeof c === "string" && (c.endsWith("@s.whatsapp.net") || c.endsWith("@lid"))) {
-        this.deps.store.upsertProfileName(c, pushName, { priority: PROFILE_NAME_PRIORITY });
-      }
-    }
+    const peers = candidates.filter((jid): jid is string => typeof jid === "string" &&
+      (isPnJid(jid) || isLidJid(jid)));
+    this.deps.store.upsertProfileNames(peers, pushName, PROFILE_NAME_PRIORITY);
   }
 
   private rememberContactProfileNames(contactsPayload: unknown): void {
@@ -1038,27 +1032,21 @@ export class ConnectionManager {
         (typeof rec.verifiedName === "string" && rec.verifiedName.trim()) ||
         "";
       if (profileName) {
-        for (const jid of jids) {
-          this.deps.store.upsertProfileName(jid, profileName, { priority: PROFILE_NAME_PRIORITY });
-        }
+        this.deps.store.upsertProfileNames(jids, profileName, PROFILE_NAME_PRIORITY);
       }
 
       // Prioritas 2 (20): Username WA (`@username`) — fallback utama jika nama profil belum tersedia
       const rawUsername = typeof rec.username === "string" ? rec.username.trim() : "";
       const formattedUsername = this.formatWhatsAppUsername(rawUsername);
       if (formattedUsername) {
-        for (const jid of jids) {
-          this.deps.store.upsertProfileName(jid, formattedUsername, { priority: USERNAME_PRIORITY });
-        }
+        this.deps.store.upsertProfileNames(jids, formattedUsername, USERNAME_PRIORITY);
         savedContactBookEntries += 1;
       }
 
       // Prioritas 3 (10): Nama kontak tersimpan di HP (`name`) — fallback jika profil & username belum ada
       const contactName = typeof rec.name === "string" ? rec.name.trim() : "";
       if (contactName && contactName !== rawUsername) {
-        for (const jid of jids) {
-          this.deps.store.upsertProfileName(jid, contactName, { priority: CONTACT_NAME_PRIORITY });
-        }
+        this.deps.store.upsertProfileNames(jids, contactName, CONTACT_NAME_PRIORITY);
         savedContactBookEntries += 1;
       }
     }
@@ -1105,10 +1093,7 @@ export class ConnectionManager {
       this.usernameLookupCache.set(cacheKey, formatted ?? "");
 
       if (formatted) {
-        this.deps.store.upsertProfileName(cleanTarget, formatted, { priority: USERNAME_PRIORITY });
-        if (queryJid !== cleanTarget) {
-          this.deps.store.upsertProfileName(queryJid, formatted, { priority: USERNAME_PRIORITY });
-        }
+        this.deps.store.upsertProfileNames([cleanTarget, queryJid], formatted, USERNAME_PRIORITY);
       }
       return formatted;
     } catch (err) {
@@ -1517,14 +1502,7 @@ export class ConnectionManager {
             }
             if (meName) {
               this.botSelfName = meName;
-              const normMePn = normalizeUserJid(meJid);
-              const normMeLid = normalizeUserJid(meLid);
-              if (normMePn) {
-                this.deps.store.upsertProfileName(normMePn, meName, { priority: PROFILE_NAME_PRIORITY });
-              }
-              if (normMeLid) {
-                this.deps.store.upsertProfileName(normMeLid, meName, { priority: PROFILE_NAME_PRIORITY });
-              }
+              this.deps.store.upsertProfileNames([meJid, meLid], meName, PROFILE_NAME_PRIORITY);
             }
 
             const botUser = maskPairingNumber(jidToDigits(meJid));

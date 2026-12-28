@@ -1,4 +1,5 @@
-import fs from "node:fs";
+import fs from "node:fs/promises";
+import { requireAccess } from "../group-access.js";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
@@ -14,6 +15,7 @@ import type {
 
 export type AuditAction =
   | "COMMAND"
+  | "REMINDER"
   | "ACCESS_DENIED"
   | "RATE_LIMITED"
   | "SECURITY_ALERT"
@@ -118,9 +120,11 @@ export function escapeCsvCell(raw: unknown): string {
   return `"${escaped}"`;
 }
 
+let jakartaFormatter: Intl.DateTimeFormat | undefined;
+
 export function formatJakartaTimestamp(tsMs: number): string {
   try {
-    return new Intl.DateTimeFormat("id-ID", {
+    jakartaFormatter ??= new Intl.DateTimeFormat("id-ID", {
       timeZone: "Asia/Jakarta",
       day: "2-digit",
       month: "2-digit",
@@ -129,9 +133,8 @@ export function formatJakartaTimestamp(tsMs: number): string {
       minute: "2-digit",
       second: "2-digit",
       hour12: false,
-    })
-      .format(new Date(tsMs))
-      .replace(/\./g, ":");
+    });
+    return jakartaFormatter.format(tsMs).replace(/\./g, ":");
   } catch {
     return new Date(tsMs).toISOString();
   }
@@ -249,6 +252,13 @@ export function resolveAuditFilterPreset(
   }
 }
 
+function sanitizedRow(row: AuditLogRow): AuditLogRow {
+  return {
+    ...row, action: auditText(row.action), actorName: auditText(row.actorName), target: auditText(row.target),
+    detailJson: legacyDetail(row.detailJson),
+  };
+}
+
 const dayMs = 86_400_000;
 const batchSize = 250;
 
@@ -294,21 +304,27 @@ export class AuditService {
   // One timer per database. Fix the cutoff for the entire run and yield
   // between transactions so the socket and other SQLite users can progress.
   private sweep(): void {
-    const cutoff = Date.now() - this.retentionDays * dayMs;
+    const now = Date.now();
+    const cutoff = now - this.retentionDays * dayMs;
+    const inactive = this.store.purgeInactiveData(now);
+    let auditDone = false;
     const started = performance.now();
     let deleted = 0;
     const step = () => {
       try {
-        const n = this.store.purgeAuditBatch(cutoff, batchSize);
-        deleted += n;
-        if (n === batchSize) {
+        if (!auditDone) {
+          const n = this.store.purgeAuditBatch(cutoff, batchSize);
+          deleted += n;
+          auditDone = n < batchSize;
+        }
+        if (!auditDone || !inactive.next().done) {
           this.retentionTimer = setTimeout(step, 25).unref();
           return;
         }
         this.logger?.info({ deleted, retentionDays: this.retentionDays, ...this.store.fileSizes() },
           "Pembersihan audit selesai");
       } catch {
-        this.logger?.warn({ deleted }, "Pembersihan audit terhenti, coba ulang dalam satu jam");
+        this.logger?.warn({ deleted }, "Pembersihan data terhenti, coba ulang dalam satu jam");
         this.retentionTimer = setTimeout(() => this.sweep(), 3_600_000).unref();
         return;
       }
@@ -438,13 +454,7 @@ export class AuditService {
     readonly total: number;
   } {
     const { rows, total } = this.store.queryAuditLogs(filter);
-    return {
-      total,
-      rows: rows.map(row => ({
-        ...row, action: auditText(row.action), actorName: auditText(row.actorName), target: auditText(row.target),
-        detailJson: legacyDetail(row.detailJson),
-      })),
-    };
+    return { total, rows: rows.map(sanitizedRow) };
   }
 
   public formatExecutiveReport24h(nowMs: number = Date.now()): string {
@@ -488,6 +498,7 @@ export class AuditService {
       "",
       "🧩 *Rincian per Modul*",
       `• Command Umum: *${summary.byAction["COMMAND"] ?? 0}*`,
+      `• Pengiriman pengingat: *${summary.byAction["REMINDER"] ?? 0}*`,
       `• Downloader: *${summary.byAction["DOWNLOAD"] ?? 0}*`,
       `• AI & Vision: *${(summary.byAction["AI_QUERY"] ?? 0) + (summary.byAction["AI_MODEL"] ?? 0)}*`,
       `• Sticker & Sound: *${(summary.byAction["STICKER"] ?? 0) + (summary.byAction["SOUND_STICKER"] ?? 0)}*`,
@@ -520,50 +531,40 @@ export class AuditService {
     return lines.join("\n");
   }
 
-  public exportCsvToFile(params: {
+  public async exportCsvToFile(params: {
     readonly destPath: string;
     readonly filter?: AuditLogQueryFilter;
     readonly maxRows?: number;
-  }): { readonly rowCount: number; readonly totalMatched: number } {
-    fs.mkdirSync(path.dirname(params.destPath), { recursive: true });
+  }): Promise<{ readonly rowCount: number; readonly totalMatched: number }> {
     const limit = Math.min(Math.max(params.maxRows ?? 500, 1), 5_000);
-    const { rows, total } = this.query({
-      ...params.filter,
-      limit,
-      offset: 0,
-    });
-
-    const header = [
-      "id",
-      "timestamp_wib",
-      "timestamp_iso",
-      "severity",
-      "action",
-      "status",
-      "actor_id",
-      "actor_name",
-      "target",
-      "detail_json",
-    ].join(",");
-
-    const csvLines = rows.map((r) =>
-      [
-        escapeCsvCell(r.id),
-        escapeCsvCell(formatJakartaTimestamp(r.tsMs)),
-        escapeCsvCell(new Date(r.tsMs).toISOString()),
-        escapeCsvCell(r.severity),
-        escapeCsvCell(r.action),
-        escapeCsvCell(r.status),
-        escapeCsvCell(auditText(r.actorId)),
-        escapeCsvCell(r.actorName),
-        escapeCsvCell(r.target),
-        escapeCsvCell(r.detailJson),
-      ].join(","),
-    );
-
-    // UTF-8 BOM agar Excel/LibreOffice membaca karakter UTF-8 dengan benar
-    const content = `\uFEFF${header}\n${csvLines.join("\n")}\n`;
-    fs.writeFileSync(params.destPath, content, "utf8");
-    return { rowCount: rows.length, totalMatched: total };
+    const { batches, total } = this.store.auditExport({ ...params.filter, limit });
+    await fs.mkdir(path.dirname(params.destPath), { recursive: true });
+    const file = await fs.open(params.destPath, "wx", 0o600);
+    let rowCount = 0;
+    try {
+      try {
+        // Each awaited write yields to the socket and bounds the formatted CSV in RAM.
+        await file.writeFile("\uFEFFid,timestamp_wib,timestamp_iso,severity,action,status,actor_id,actor_name,target,detail_json\n");
+        for (const batch of batches) {
+          requireAccess();
+          const lines = batch.map(raw => {
+            const r = sanitizedRow(raw);
+            return [
+              r.id, formatJakartaTimestamp(r.tsMs), new Date(r.tsMs).toISOString(),
+              r.severity, r.action, r.status, auditText(r.actorId), r.actorName, r.target, r.detailJson,
+            ].map(escapeCsvCell).join(",");
+          });
+          if (lines.length) await file.writeFile(lines.join("\n") + "\n");
+          rowCount += lines.length;
+        }
+        if (!rowCount) await file.writeFile("\n");
+      } finally {
+        await file.close();
+      }
+    } catch (error) {
+      await fs.rm(params.destPath, { force: true });
+      throw error;
+    }
+    return { rowCount, totalMatched: total };
   }
 }

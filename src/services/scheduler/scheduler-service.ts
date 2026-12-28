@@ -318,7 +318,7 @@ export class SchedulerService {
             }
             this.deps.logger.warn({ reminderId: row.id, result }, "Pengingat belum dikonfirmasi WhatsApp");
             this.deps.audit?.record({
-              actorId: row.userId, action: "COMMAND", target: "scheduler.reminder.deliver",
+              actorId: row.userId, action: "REMINDER", target: "scheduler.reminder.deliver",
               status: "failed", severity: "warning", detail: { reminderId: row.id, result },
             });
             continue;
@@ -327,7 +327,7 @@ export class SchedulerService {
           sent += 1;
           this.deps.audit?.record({
             actorId: row.userId,
-            action: "COMMAND",
+            action: "REMINDER",
             target: "scheduler.reminder.deliver",
             status: "ok",
             severity: "info",

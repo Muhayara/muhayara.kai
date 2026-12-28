@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Statistik perintah, ekspor bertahap, nama profil dan retensi, 647 tes lulus | [2026-12.md](2026-12.md#statistik-perintah-ekspor-audit-dan-retensi-profil) |
 | 2026-12-28 | Izin DM Owner, perubahan PN/LID, pengingat dan pemisahan backup, 640 tes lulus | [2026-12.md](2026-12.md#izin-dm-owner-identitas-pengingat-dan-isolasi-backup) |
 | 2026-12-28 | Retensi jurnal bertahap, pemeriksaan alat, indikator RAM dan kueri dashboard, 635 tes lulus | [2026-12.md](2026-12.md#retensi-jurnal-pemeriksaan-alat-dan-pemantauan) |
 | 2026-12-28 | Antrean sebelum transfer, cakupan Guard, autentikasi produksi dan uji rollback dashboard, 630 tes lulus | [2026-12.md](2026-12.md#antrean-pemeriksaan-media-dan-autentikasi-dashboard) |

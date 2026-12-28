@@ -467,3 +467,23 @@ it("indexes command time ranges on upgrade and keeps the audit read bounded and 
     expect(result).toMatchObject({source:"audit",sampled:true,top:[["ping",20000]],p95:19000});
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
+
+it("keeps current and legacy deliveries out of the audit sample while counting user .remind", () => {
+  const root = temp();
+  const store = new BotDatabase(join(root, "bot.db"));
+  try {
+    for (const action of ["COMMAND", "REMINDER"]) {
+      store.insertAuditLog({ tsMs: now, actorId: "fixture", action, target: "scheduler.reminder.deliver",
+        status: "failed", detailJson: JSON.stringify({ category: "tools", durationMs: 5000 }) });
+    }
+    store.insertAuditLog({ tsMs: now, actorId: "fixture", action: "COMMAND", target: ".remind",
+      status: "ok", detailJson: JSON.stringify({ category: "tools", durationMs: 2 }) });
+    expect(store.getAuditSummary24h(now - 1)).toMatchObject({ total: 3, byAction: { COMMAND: 1, REMINDER: 2 } });
+    for (const category of ["all", "tools"] as const) {
+      const result = snapshot(root, false, 1, category, now);
+      expect(result).toMatchObject({ source: "audit", top: [["remind", 1]], mean: 2, p95: 2 });
+      expect(result.series?.reduce((sum, point) => sum + point.total, 0)).toBe(1);
+    }
+    expect(issueScope(root, 1, "tools", now).filter).toEqual('["remind"]');
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});

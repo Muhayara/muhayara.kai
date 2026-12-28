@@ -83,6 +83,9 @@ export interface AuditLogRow {
   readonly detailJson: string;
 }
 
+const auditFields = `id, ts_ms AS tsMs, actor_id AS actorId, actor_name AS actorName,
+  action, target, status, severity, detail_json AS detailJson`;
+
 export interface AuditLogQueryFilter {
   readonly actions?: readonly string[];
   readonly statuses?: readonly AuditStatus[];
@@ -208,6 +211,10 @@ export class BotDatabase {
 
   private wrapped?: Wrapped;
   private mappingState?: StatementSync;
+  private findPn?: StatementSync;
+  private findLid?: StatementSync;
+  private readProfile?: StatementSync;
+  private writeProfile?: StatementSync;
   public enableWrapped() {
     return this.wrapped ??= new Wrapped(this.sqlite, lid => this.getPnForLid(lid));
   }
@@ -333,7 +340,16 @@ export class BotDatabase {
       if (!reminderCols.some(c => c.name === col))
         this.sqlite.exec(`ALTER TABLE reminders ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0`);
     }
-    this.sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_reminders_due
+    if (!reminderCols.some(c => c.name === "finished_at"))
+      this.sqlite.exec("ALTER TABLE reminders ADD COLUMN finished_at INTEGER");
+    this.sqlite.exec(`
+      CREATE INDEX IF NOT EXISTS idx_reminders_finished ON reminders(
+        coalesce(finished_at, max(trigger_at, created_at)), id
+      ) WHERE status IN ('done','missed','cancelled');
+      CREATE INDEX IF NOT EXISTS idx_reminders_active_chat ON reminders(chat_id)
+        WHERE status IN ('pending','unconfirmed');
+      CREATE INDEX IF NOT EXISTS idx_profile_age ON profile_names(updated_at, jid);
+      CREATE INDEX IF NOT EXISTS idx_reminders_due
       ON reminders(max(trigger_at, retry_at), id) WHERE status='pending'`);
 
     const groupCols = this.sqlite
@@ -449,7 +465,7 @@ export class BotDatabase {
     // Retain the original phone's whitelist entry. A DM to the old alias may
     // now reach a different recipient, even if both numbers are authorized.
     this.sqlite.prepare("UPDATE whitelisted_users SET lid=NULL WHERE lid=?").run(lid);
-    this.sqlite.prepare("UPDATE reminders SET status='cancelled' WHERE chat_id=? AND status IN ('pending','unconfirmed')").run(lid);
+    this.sqlite.prepare("UPDATE reminders SET status='cancelled', finished_at=? WHERE chat_id=? AND status IN ('pending','unconfirmed')").run(Date.now(), lid);
     this.clearAiSession(lid);
     this.sqlite.prepare("DELETE FROM profile_names WHERE jid=?").run(lid);
   }
@@ -493,18 +509,16 @@ export class BotDatabase {
   public getPnForLid(rawLid: string): string | null {
     const lid = normalizeUserJid(rawLid);
     if (!isLidJid(lid)) return null;
-    const row = this.sqlite
-      .prepare(`SELECT pn FROM jid_mappings WHERE lid = ? LIMIT 1`)
-      .get(lid) as { pn?: string } | undefined;
+    this.findPn ??= this.sqlite.prepare("SELECT pn FROM jid_mappings WHERE lid = ?");
+    const row = this.findPn.get(lid) as { pn?: string } | undefined;
     return typeof row?.pn === "string" ? row.pn : null;
   }
 
   public getLidForPn(rawPn: string): string | null {
     const pn = toPnJid(rawPn);
     if (!isPnJid(pn)) return null;
-    const row = this.sqlite
-      .prepare(`SELECT lid FROM jid_mappings WHERE pn = ? ORDER BY updated_at DESC LIMIT 1`)
-      .get(pn) as { lid?: string } | undefined;
+    this.findLid ??= this.sqlite.prepare("SELECT lid FROM jid_mappings WHERE pn = ? ORDER BY updated_at DESC LIMIT 1");
+    const row = this.findLid.get(pn) as { lid?: string } | undefined;
     return typeof row?.lid === "string" ? row.lid : null;
   }
 
@@ -570,7 +584,7 @@ export class BotDatabase {
           for (const peer of peers) {
             if (this.canSendDm(peer)) continue;
             this.clearAiSession(peer);
-            this.sqlite.prepare("UPDATE reminders SET status='cancelled' WHERE chat_id=? AND status='pending'").run(peer);
+            this.sqlite.prepare("UPDATE reminders SET status='cancelled', finished_at=? WHERE chat_id=? AND status='pending'").run(Date.now(), peer);
             revoked.push(peer);
           }
         }
@@ -693,7 +707,7 @@ export class BotDatabase {
       }
       this.clearAiSession(jid);
       // A negative ACK arriving after re-add must not requeue an old reminder.
-      this.sqlite.prepare("UPDATE reminders SET status = 'cancelled' WHERE chat_id = ? AND status IN ('pending', 'unconfirmed')").run(jid);
+      this.sqlite.prepare("UPDATE reminders SET status = 'cancelled', finished_at=? WHERE chat_id = ? AND status IN ('pending', 'unconfirmed')").run(Date.now(), jid);
       this.sqlite.exec("COMMIT");
     } catch (err) {
       this.sqlite.exec("ROLLBACK");
@@ -985,10 +999,7 @@ export class BotDatabase {
     return Number(res.lastInsertRowid);
   }
 
-  public queryAuditLogs(filter: AuditLogQueryFilter = {}): {
-    readonly rows: AuditLogRow[];
-    readonly total: number;
-  } {
+  private auditSelection(filter: AuditLogQueryFilter) {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
@@ -1030,18 +1041,33 @@ export class BotDatabase {
     const limit = Math.min(Math.max(filter.limit ?? 15, 1), 5_000);
     const offset = Math.max(filter.offset ?? 0, 0);
 
+    return { whereSql, params, total, limit, offset };
+  }
+
+  // Freeze only the selected IDs. No open cursor, long read transaction or
+  // shifting OFFSET while a concurrent command adds new audit entries.
+  public auditExport(filter: AuditLogQueryFilter) {
+    const { whereSql, params, total, limit } = this.auditSelection(filter);
+    const ids = this.sqlite.prepare(`SELECT id FROM audit_logs ${whereSql}
+      ORDER BY ts_ms DESC, id DESC LIMIT ?`).all(...params, limit).map(row => Number(row.id));
+    const select = this.sqlite.prepare(`SELECT ${auditFields} FROM audit_logs
+      WHERE id IN (SELECT value FROM json_each(?)) ORDER BY ts_ms DESC, id DESC`);
+    function* batches() {
+      for (let i = 0; i < ids.length; i += 64) {
+        yield select.all(JSON.stringify(ids.slice(i, i + 64))) as unknown as AuditLogRow[];
+      }
+    }
+    return { total, batches: batches() };
+  }
+
+  public queryAuditLogs(filter: AuditLogQueryFilter = {}): {
+    readonly rows: AuditLogRow[];
+    readonly total: number;
+  } {
+    const { whereSql, params, total, limit, offset } = this.auditSelection(filter);
     const rows = this.sqlite
       .prepare(
-        `SELECT
-           id,
-           ts_ms AS tsMs,
-           actor_id AS actorId,
-           actor_name AS actorName,
-           action,
-           target,
-           status,
-           severity,
-           detail_json AS detailJson
+        `SELECT ${auditFields}
          FROM audit_logs
          ${whereSql}
          ORDER BY ts_ms DESC, id DESC
@@ -1066,7 +1092,9 @@ export class BotDatabase {
       .all(sinceMs) as Array<{ severity: string; cnt: number | bigint }>;
 
     const actionRows = this.sqlite
-      .prepare(`SELECT action, COUNT(*) AS cnt FROM audit_logs WHERE ts_ms >= ? GROUP BY action`)
+      .prepare(`SELECT CASE WHEN action='COMMAND' AND target='scheduler.reminder.deliver'
+        THEN 'REMINDER' ELSE action END AS action, COUNT(*) AS cnt
+        FROM audit_logs WHERE ts_ms >= ? GROUP BY 1`)
       .all(sinceMs) as Array<{ action: string; cnt: number | bigint }>;
 
     const byStatus: Record<string, number> = {};
@@ -1273,8 +1301,8 @@ export class BotDatabase {
 
   public updateReminderStatus(id: number, status: "cancelled" | "missed" | "unconfirmed"): boolean {
     const res = this.sqlite
-      .prepare(`UPDATE reminders SET status = ? WHERE id = ? AND status = 'pending'`)
-      .run(status, id);
+      .prepare(`UPDATE reminders SET status = ?, finished_at = ? WHERE id = ? AND status = 'pending'`)
+      .run(status, status === "unconfirmed" ? null : Date.now(), id);
     return Number(res.changes) > 0;
   }
 
@@ -1288,19 +1316,65 @@ export class BotDatabase {
   }
 
   public settleReminder(id: number, status: "done" | "pending" | "cancelled"): boolean {
-    return this.sqlite.prepare("UPDATE reminders SET status = ? WHERE id = ? AND status = 'unconfirmed'")
-      .run(status, id).changes === 1;
+    return this.sqlite.prepare("UPDATE reminders SET status = ?, finished_at = ? WHERE id = ? AND status = 'unconfirmed'")
+      .run(status, status === "pending" ? null : Date.now(), id).changes === 1;
   }
 
   public cancelReminderById(id: number, userId: string, scope: { group?: string; owner?: boolean } = {}): boolean {
     // Combine permission and pending state in one update, including the race with claim().
     const result = this.sqlite.prepare(`
-      UPDATE reminders SET status = 'cancelled'
+      UPDATE reminders SET status = 'cancelled', finished_at = ?
       WHERE id = ? AND status = 'pending'
         AND (? IS NULL OR chat_id = ?)
         AND (user_id = ? OR ? = 1)
-    `).run(id, scope.group ?? null, scope.group ?? null, this.personalOwner(userId), scope.owner && !scope.group ? 1 : 0);
+    `).run(Date.now(), id, scope.group ?? null, scope.group ?? null, this.personalOwner(userId), scope.owner && !scope.group ? 1 : 0);
     return result.changes === 1;
+  }
+
+  // Each next() does bounded work. Never hold a transaction or live cursor
+  // over the yield. Older releases did not record the time of completion.
+  public *purgeInactiveData(now: number): Generator<void> {
+    const day = 86_400_000;
+    // The generic status index would sort every remaining row on each batch.
+    const purge = this.sqlite.prepare(`DELETE FROM reminders WHERE id IN (
+      SELECT id FROM reminders INDEXED BY idx_reminders_finished
+      WHERE status IN ('done','missed','cancelled')
+        AND coalesce(finished_at, max(trigger_at, created_at)) < ?
+      ORDER BY coalesce(finished_at, max(trigger_at, created_at)), id LIMIT 250
+    )`);
+    while (purge.run(now - 30 * day).changes === 250) yield;
+
+    // Seek past protected profiles as well, even if the oldest page is all Owners.
+    const cutoff = now - 180 * day;
+    const page = this.sqlite.prepare(`SELECT jid, updated_at FROM profile_names
+      WHERE updated_at < ? AND (updated_at, jid) > (?, ?) ORDER BY updated_at, jid LIMIT 100`);
+    const protectedPeer = this.sqlite.prepare(`WITH peers(jid) AS (
+        VALUES (?), (?) UNION ALL SELECT lid FROM jid_mappings WHERE pn=?
+      )
+      SELECT 1 FROM peers p WHERE
+        EXISTS (SELECT 1 FROM whitelisted_users WHERE pn=p.jid OR lid=p.jid)
+        OR EXISTS (SELECT 1 FROM whitelisted_groups WHERE jid=p.jid)
+        OR EXISTS (SELECT 1 FROM ai_sessions WHERE chat_id=p.jid)
+        OR EXISTS (SELECT 1 FROM reminders WHERE user_id=p.jid AND status IN ('pending','unconfirmed'))
+        OR EXISTS (SELECT 1 FROM reminders WHERE chat_id=p.jid AND status IN ('pending','unconfirmed'))
+      LIMIT 1`);
+    const remove = this.sqlite.prepare(`DELETE FROM profile_names
+      WHERE updated_at < ? AND jid IN (SELECT value FROM json_each(?))`);
+    let at = 0, last = "";
+    for (;;) {
+      const rows = page.all(cutoff, at, last);
+      const expired: string[] = [];
+      for (const row of rows) {
+        at = Number(row.updated_at);
+        last = String(row.jid);
+        const pn = this.personalOwner(last);
+        if (this.dmPolicy.isOwner(last) || (last !== pn && this.dmPolicy.isOwner(pn))) continue;
+        if (!protectedPeer.get(last, pn, pn)) expired.push(last);
+      }
+      if (expired.length) remove.run(cutoff, JSON.stringify(expired));
+      if (rows.length < 100) return;
+      yield;
+    }
   }
 
   // --- Operational Integrity & Telemetry ---
@@ -1374,42 +1448,56 @@ export class BotDatabase {
     rawName: string | null | undefined,
     options?: { readonly priority?: number; readonly overwrite?: boolean },
   ): void {
-    const jid = normalizeUserJid(rawJid);
+    const priority = options?.priority ?? (options?.overwrite === false ? CONTACT_NAME_PRIORITY : PROFILE_NAME_PRIORITY);
+    this.upsertProfileNames([rawJid], rawName, priority);
+  }
+
+  public upsertProfileNames(
+    rawJids: readonly (string | null | undefined)[],
+    rawName: string | null | undefined,
+    priority: number,
+  ): void {
     const name = (rawName ?? "").trim().slice(0, 64);
-    if (!jid || !name) return;
+    if (!name) return;
     // Jangan simpan deretan angka/nomor mentah atau JID mentah sebagai nama
     if (/^\+?\d{7,}$/.test(name.replace(/[\s-]/g, ""))) return;
     if (name.includes("@s.whatsapp.net") || name.includes("@lid") || name.includes("@g.us")) return;
 
-    const priority =
-      options?.priority ??
-      (options?.overwrite === false ? CONTACT_NAME_PRIORITY : PROFILE_NAME_PRIORITY);
-    const now = Date.now();
-
-    const upsertStmt = this.sqlite.prepare(
-      `INSERT INTO profile_names (jid, name, priority, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(jid) DO UPDATE SET
-         name = CASE WHEN excluded.priority >= profile_names.priority THEN excluded.name ELSE profile_names.name END,
-         priority = CASE WHEN excluded.priority >= profile_names.priority THEN excluded.priority ELSE profile_names.priority END,
-         updated_at = CASE WHEN excluded.priority >= profile_names.priority THEN excluded.updated_at ELSE profile_names.updated_at END`,
-    );
-    upsertStmt.run(jid, name, priority, now);
-
-    // Sinkronkan juga ke pasangan LID <-> PN tanpa pernah menurunkan prioritas yang sudah lebih tinggi
-    const altJid = jid.endsWith("@lid") ? this.getPnForLid(jid) : this.getLidForPn(jid);
-    if (altJid && altJid !== jid) {
-      upsertStmt.run(altJid, name, priority, now);
+    const jids = new Set<string>();
+    for (const raw of rawJids) {
+      const jid = normalizeUserJid(raw);
+      if (!jid || jids.has(jid)) continue;
+      jids.add(jid);
+      const alt = isLidJid(jid) ? this.getPnForLid(jid) : this.getLidForPn(jid);
+      if (alt) jids.add(alt);
     }
+    const now = Date.now();
+    const read = this.profileReader();
+    for (const jid of jids) {
+      // Avoid even beginning a write transaction for repeated messages.
+      // Touch an unchanged name at most daily so active profiles don't expire.
+      const old = read.get(jid);
+      if (old && (Number(old.priority) > priority ||
+          (old.priority === priority && old.name === name && Number(old.updatedAt) > now - 86_400_000))) continue;
+      this.writeProfile ??= this.sqlite.prepare(`INSERT INTO profile_names (jid, name, priority, updated_at)
+        VALUES (?, ?, ?, ?) ON CONFLICT(jid) DO UPDATE SET
+          name=excluded.name, priority=excluded.priority, updated_at=excluded.updated_at
+        WHERE excluded.priority >= profile_names.priority`);
+      this.writeProfile.run(jid, name, priority, now);
+    }
+  }
+
+  private profileReader() {
+    return this.readProfile ??= this.sqlite.prepare(
+      "SELECT name, priority, updated_at AS updatedAt FROM profile_names WHERE jid = ?",
+    );
   }
 
   public getProfileNameEntry(rawJid: string | null | undefined): ProfileNameEntry | null {
     const jid = normalizeUserJid(rawJid);
     if (!jid) return null;
 
-    const selectStmt = this.sqlite.prepare(
-      "SELECT name, priority, updated_at AS updatedAt FROM profile_names WHERE jid = ?",
-    );
+    const selectStmt = this.profileReader();
     const direct = selectStmt.get(jid) as
       | { name: string; priority: number; updatedAt: number }
       | undefined;

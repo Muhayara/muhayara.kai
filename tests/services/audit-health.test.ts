@@ -1,3 +1,4 @@
+import { groupAccess } from "../../src/services/group-access.js";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { backupReport } from "../../src/services/health/backup-status.js";
@@ -149,7 +150,7 @@ describe("AAA / Syslog AuditService & Auto Security Alert", () => {
     for (const text of replies) expect(text).toContain("DM Owner");
     expect(fs.readdirSync(tmpDir)).toEqual([]);
     const destPath = path.join(tmpDir, "test.csv");
-    audit.exportCsvToFile({ destPath });
+    await audit.exportCsvToFile({ destPath });
     const csv = fs.readFileSync(destPath, "utf8");
     expect(csv).toContain("disamarkan");
     expect(csv).not.toContain(code);
@@ -158,7 +159,7 @@ describe("AAA / Syslog AuditService & Auto Security Alert", () => {
     expect(JSON.stringify(db.queryAuditLogs({}))).toContain(code);
   });
 
-  it("scrubs provider errors recursively on write and on legacy reads including CSV", () => {
+  it("scrubs provider errors recursively on write and on legacy reads including CSV", async () => {
     const audit = new AuditService({store:db});
     const err = "HTTP 403 https://example.org/privateLeak?s=bad 123456789@lid /tmp/pathLeak/file " +
       'Bearer bearerLeak {"api_key":"jsonLeak"}\nCookie: sid=cookieLeak; other=hiddenLeak';
@@ -173,9 +174,23 @@ describe("AAA / Syslog AuditService & Auto Security Alert", () => {
     }
     expect(JSON.stringify(audit.query())).not.toMatch(leaks);
     const destPath = path.join(tmpDir,"filtered.csv");
-    audit.exportCsvToFile({destPath});
+    await audit.exportCsvToFile({destPath});
     expect(fs.readFileSync(destPath,"utf8")).not.toMatch(leaks);
     expect(JSON.stringify(db.queryAuditLogs())).toContain("brokenLeak");
+  });
+
+  it("removes an interrupted export and never overwrites an existing file", async () => {
+    const audit = new AuditService({ store: db });
+    audit.record({ actorId: "actor", action: "COMMAND", target: ".ping", status: "ok" });
+    const destPath = path.join(tmpDir, "private.csv");
+    const grant = db.grants.capture("test");
+    const writing = groupAccess.run(grant, () => audit.exportCsvToFile({ destPath }));
+    db.grants.revoke("test");
+    await expect(writing).rejects.toThrow();
+    expect(fs.existsSync(destPath)).toBe(false);
+    fs.writeFileSync(destPath, "existing");
+    await expect(audit.exportCsvToFile({ destPath })).rejects.toMatchObject({ code: "EEXIST" });
+    expect(fs.readFileSync(destPath, "utf8")).toBe("existing");
   });
 
   it("sanitizes sensitive keys, strips URL paths/queries, and escapes CSV formula injection", () => {

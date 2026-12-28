@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { AuditService } from "../../src/services/audit/audit-service.js";
 import { createHealthCommand } from "../../src/commands/owner/health.js";
 import type { HealthService } from "../../src/services/health/health-service.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -81,6 +85,40 @@ describe("CommandRouter (DM + Slice 2 Group Whitelist interactions)", () => {
     if (!ctx) throw new Error("Expected normalized context");
     return ctx;
   }
+
+  it("Bot 2: three groups can ping during a 5,000-row export without shifting the selected IDs", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "wabot-ping-export-"));
+    try {
+      const destPath = path.join(root, "audit.csv");
+      const audit = new AuditService({ store: db });
+      for (let i = 1; i <= 5001; i++) {
+        db.insertAuditLog({ tsMs: 12345, actorId: "fixture", actorName: "=formula", action: "COMMAND",
+          status: "ok", target: ".ping", detailJson: '{"token":"private"}' });
+      }
+      for (const group of participatingGroups) db.addWhitelistedGroup({ jid: group.jid, name: "fixture", addedBy: "test" });
+      let finished = false;
+      const writing = audit.exportCsvToFile({ destPath, maxRows: 6000, filter: { actions: ["COMMAND"] } })
+        .finally(() => { finished = true; });
+      // Wait until multiple batches have actually reached disk.
+      while (!finished && (!fs.existsSync(destPath) || fs.statSync(destPath).size < 16000))
+        await new Promise<void>(resolve => setImmediate(resolve));
+      const duringExport = !finished;
+      db.insertAuditLog({ tsMs: 12345, actorId: "concurrent", action: "COMMAND", status: "ok" });
+      await Promise.all(participatingGroups.map((group, i) =>
+        router.dispatch(makeCtx("8000000" + i + "@s.whatsapp.net", ".ping", group.jid))));
+      const responsive = !finished;
+      expect(await writing).toEqual({ rowCount: 5000, totalMatched: 5001 });
+      expect(duringExport && responsive).toBe(true);
+      expect(replies.filter(r => r.text.includes("Pong"))).toHaveLength(3);
+      const csv = fs.readFileSync(destPath, "utf8");
+      expect(csv.startsWith("\uFEFFid,timestamp_wib,timestamp_iso,")).toBe(true);
+      expect(csv).not.toMatch(/private|concurrent/);
+      expect(csv).toContain(`"'=formula"`);
+      expect(csv.trimEnd().split("\n").slice(1).map(line => Number(line.split('"')[1])))
+        .toEqual(Array.from({ length: 5000 }, (_, i) => 5001 - i));
+      expect(fs.statSync(destPath).mode & 0o777).toBe(0o600);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
 
   it("rejects outgoing Owner commands to other DMs before preflight and accepts an incoming Owner LID", async () => {
     const backupReport = vi.fn(async () => "private report");

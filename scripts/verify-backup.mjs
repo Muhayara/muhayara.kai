@@ -54,7 +54,7 @@ function checkApplicationReads(db) {
     db.prepare(`INSERT INTO wrapped_counts(day,hour,actor,room,cmd,category,platform,n,ok)
       VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(day,hour,actor,room,cmd,platform) DO NOTHING`);
   }
-  // The two supported column migrations add settings_json and profile_names.priority.
+  // Old snapshots can omit additive columns such as settings_json, priority and finished_at.
   return groups.has("settings_json");
 }
 

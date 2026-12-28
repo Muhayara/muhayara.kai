@@ -2,7 +2,8 @@ import { markCommandDenied, markInvalidInput } from "../../services/health/comma
 import { sendConfirmed } from "../../core/delivery.js";
 import { tempPath } from "../../services/active-temp.js";
 import crypto from "node:crypto";
-import fs from "node:fs";
+import fs from "node:fs/promises";
+import { requireAccess } from "../../services/group-access.js";
 import type { Command } from "../../core/types.js";
 import {
   resolveAuditFilterPreset,
@@ -50,15 +51,17 @@ export function createLogExportCommand(
 
       void ctx.react("⏳").catch(() => {});
 
+      let created = false;
       try {
-        const { rowCount, totalMatched } = audit.exportCsvToFile({
+        const { rowCount, totalMatched } = await audit.exportCsvToFile({
           destPath,
           filter: preset.filter,
           maxRows,
         });
 
+        created = true;
+        requireAccess();
         if (rowCount === 0) {
-          fs.rmSync(destPath, { force: true });
           void ctx.react("📭").catch(() => {});
           await ctx.reply(`📭 Tidak ada baris audit log untuk filter *${preset.label}*.`);
           return;
@@ -79,7 +82,7 @@ export function createLogExportCommand(
 
         await ctx.react("✅").catch(() => {});
       } finally {
-        fs.rmSync(destPath, { force: true });
+        if (created) await fs.rm(destPath, { force: true });
       }
     },
   };

@@ -51,6 +51,7 @@ function p95(values: number[]) {
 
 const auditRange = `FROM audit_logs
   WHERE ts_ms>=? AND ts_ms<? AND action='COMMAND' AND json_valid(detail_json)
+    AND target IS NOT 'scheduler.reminder.deliver'
   ORDER BY ts_ms DESC`;
 const commandCategory = "substr(target,2,34) cmd,json_extract(detail_json,'$.category') category";
 // Never project actors, arguments or raw details into dashboard data.
