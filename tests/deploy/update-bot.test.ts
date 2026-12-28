@@ -24,6 +24,8 @@ function fixture() {
   const read = (name: string) => fs.readFileSync(path.join(home, name), "utf8");
   const publish = (name: string, body: string) => {
     fs.writeFileSync(path.join(origin, name), body);
+    if (name !== "src/index.ts") execFileSync(process.execPath, ["--input-type=module", "-e",
+      'import {pack,inputs} from "./scripts/release.mjs";pack("release.json",inputs().digest)'], { cwd: origin, env });
     git(origin, "add", ".");
     git(origin, "commit", "-qm", "release");
     return git(origin, "rev-parse", "HEAD");
@@ -53,25 +55,25 @@ case "$1 $2" in
   "systemctl restart") echo "$*" >> "$HOME/log" ;;
   *) exit 1 ;;
 esac`);
-  write("pnpm", `#!/bin/bash
-set -eu
-echo "$*" >> "$HOME/log"
-[[ "$1" == build ]] || exit 0
-[[ -z "\${FAIL:-}" ]] || exit 1
-mkdir -p dist/config dist/dashboard
-touch dist/index.js dist/dashboard/server.js
-printf '{"commit":"%s"}' "$(git rev-parse HEAD)" > dist/build-info.json
-echo 'export function parseEnv() { if (process.env.INVALID) throw Error("secret"); }' > dist/config/env.js
-`);
+  write("pnpm", '#!/bin/bash\necho pnpm >> "$HOME/log"\nexit 1\n');
   write("cron", "# keep\n30 3 * * 0 " + repo + "/scripts/maintain-server.sh >> /var/log/test 2>&1\n@daily true\n");
   write("log", "");
   git(home, "init", "-qb", "main", "origin");
   fs.mkdirSync(path.join(origin, "scripts"));
-  for (const name of ["update-bot.sh", "update-bot.mjs"]) {
+  for (const name of ["update-bot.sh", "update-bot.mjs", "release.mjs"]) {
     fs.copyFileSync("scripts/" + name, path.join(origin, "scripts", name));
   }
   write("origin/scripts/backup-db.sh", 'echo "backup $DB_PATH" >> "$HOME/log"\nexit "${BACKUP:-0}"');
   write("origin/scripts/maintain-server.sh", "maintenance");
+  for (const name of ["tsconfig.json", "tsconfig.build.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"])
+    write("origin/" + name, "{}");
+  write("origin/package.json", '{"type":"module"}');
+  for (const file of ["index", "config/env", "dashboard/server"]) {
+    for (const folder of ["src", "dist"]) fs.mkdirSync(path.dirname(path.join(origin, folder, file)), {recursive:true});
+    write("origin/src/" + file + ".ts", "export {}");
+    write("origin/dist/" + file + ".js", 'export function parseEnv() { if (process.env.INVALID) throw Error("secret"); }');
+  }
+  write("origin/dist/stale.js", "stale");
   publish(".gitignore", "dist/\n.env\nnode_modules\n");
   git(home, "clone", "-q", origin, repo);
   fs.symlinkSync(path.resolve("node_modules"), path.join(repo, "node_modules"));
@@ -88,7 +90,7 @@ it("installs a shortcut, migrates one approved cron path, fetches Git and skips 
   const first = run(["--setup"], {}, "ya\n");
   expect(first.status, first.stderr).toBe(0);
   expect(read("cron")).toBe(old.replace(/\/[^ ]+\/scripts\/maintain-server\.sh/, "/usr/local/sbin/wa-bot-maintain"));
-  expect(read("log")).toBe("backup data/test.db\ninstall --frozen-lockfile\nbuild\nsystemctl restart wa-bot.service wa-bot-dashboard.service\n");
+  expect(read("log")).toBe("backup data/test.db\nsystemctl restart wa-bot.service wa-bot-dashboard.service\n");
   write("log", "");
   expect(run(["--setup"]).status).toBe(0);
   expect(read("log")).toBe("");
@@ -98,6 +100,13 @@ it("installs a shortcut, migrates one approved cron path, fetches Git and skips 
   expect(head()).toBe(target);
   expect(read("log")).toContain("systemctl restart wa-bot.service\n");
   expect(read("log")).not.toContain("dashboard");
+  expect(read("log")).not.toMatch(/install|build/);
+  expect(read("bot/release.json")).not.toContain("stale.js");
+  expect(JSON.parse(read("bot/dist/build-info.json")).commit).toBe(target);
+  expect(run().status).toBe(0);
+  publish("src/index.ts", "export const changed = 1;");
+  expect(run().stderr).toContain("Paket tidak sesuai");
+  expect(JSON.parse(read("bot/dist/build-info.json")).commit).toBe(target);
   expect(read("bot/.env")).toBe("DB_PATH=data/test.db\n");
 }, 15000);
 
@@ -115,20 +124,22 @@ it("keeps cron intact on decline, duplicate schedules and unknown maintenance co
   expect(read("cron")).toBe(before + before);
 }, 15000);
 
-it("stops on unsafe releases or failure, and retries an incomplete build without restarting early", () => {
+it("stops on unsafe releases or failure, and retries failed validation without restarting early", () => {
   const { run, read, write, publish, head } = fixture();
   const before = head();
   const target = publish("new.txt", "release");
   expect(run([], { BACKUP: "1" }).status).toBe(1);
   expect(head()).toBe(before);
-  expect(run([], { FAIL: "1" }).status).toBe(1);
-  expect(head()).toBe(target);
+
   const invalid = run([], { INVALID: "yes" });
   expect(invalid.status).toBe(1);
+  expect(read("log")).not.toContain("pnpm");
   expect(invalid.stderr).not.toContain("secret");
   expect(read("log")).not.toContain("restart");
   expect(run().status).toBe(0);
   write("log", "");
+  publish("pnpm-lock.yaml", "changed");
+  expect(run().stderr).toContain("Dependensi berubah");
   publish(".env.example", "NEW_KEY=");
   expect(run().status).toBe(1);
   write("bot/new.txt", "user edit");

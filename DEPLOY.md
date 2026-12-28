@@ -1,6 +1,6 @@
 # Operasi Muhayara.Kai di Azure
 
-Panduan untuk operator **Bot 1** pada Ubuntu 24.04 LTS, dengan direktori kerja `/opt/wa-bot` dan unit `wa-bot.service`. Acuan kode `3c27fee`. Contoh menggambarkan konfigurasi proyek. Periksa nilai efektif pada host sebelum menjalankan perintah.
+Panduan untuk operator **Bot 1** pada Ubuntu 24.04 LTS, dengan direktori kerja `/opt/wa-bot` dan unit `wa-bot.service`. Contoh menggambarkan konfigurasi proyek. Periksa nilai efektif pada host sebelum menjalankan perintah.
 
 | Kebutuhan | Mulai di sini |
 |---|---|
@@ -59,13 +59,12 @@ Periksa setiap encoder yang dibutuhkan. Jika Node berada di lokasi lain, sesuaik
 
 ### Dependensi aplikasi
 
-Jalankan dari root checkout. TypeScript memerlukan dependensi pengembangan saat kompilasi. Jangan memasang hanya paket produksi sebelum build.
+Khusus penyediaan host baru oleh operator. Siapkan dependensi runtime yang kompatibel dengan host sebelum memasang paket dari commit yang sama. Jalankan pada checkout baru tanpa dist lama.
 
 ```bash
-pnpm install --frozen-lockfile
 python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-pdf.txt
 .venv/bin/python -I -c 'import pikepdf, PIL'
-pnpm build
+node --input-type=module -e "import {unpack} from './scripts/release.mjs'; import {execFileSync} from 'node:child_process'; unpack('release.json','dist',execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim())"
 test -s dist/index.js && test -s dist/build-info.json && test -r scripts/pdf-worker.py
 ```
 
@@ -143,31 +142,23 @@ Template mengatur produksi, zona waktu Asia/Jakarta, heap lama V8 256 MiB, batas
 
 ## 4. Memperbarui Bot 1
 
-**Update rutin dari laptop.** Setelah versi yang diuji di PC masuk ke `main` GitHub dan pekerjaan panjang selesai, jalankan satu perintah.
+**Alur rutin di VPS Muhayara.** AI menjalankan pnpm di laptop selama pengembangan, termasuk build terakhir yang menghasilkan `release.json`. Sertakan paket bila berubah saat git add, commit dan push. Setelah pekerjaan panjang selesai, masuk dari laptop.
 
 ```bash
-ssh -t muhayara-vm ./update-wa
+ssh muhayara-vm
 ```
 
-SSH masuk ke VPS dan menjalankan pintasan di direktori rumah. Opsi `-t` menyediakan terminal untuk prompt sudo. Jika sudah masuk lewat `ssh muhayara-vm`, cukup ketik `~/update-wa` dari direktori mana pun. Setelah selesai, kirim `.ping` di DM WhatsApp untuk memastikan Bot 1 tersambung.
-
-**Pengaturan pertama di VPS yang sudah memiliki salinan maintenance milik root.** Setelah rilis updater di-push, masuk sebagai akun Bot 1 di checkout `main` yang bersih. Jalankan satu kali di VPS.
+Di sesi SSH baru, jalankan perintah yang sudah tersedia di Bash.
 
 ```bash
-cd /opt/wa-bot && git pull --ff-only origin main && ./scripts/update-bot.sh --setup
+update wa-bot
 ```
 
-Penarikan awal mengambil skrip baru. `--setup` membuat pintasan `~/update-wa`, memeriksa jadwal cron dan menjalankan update. Ketik `y` bila ingin mengganti jalur skrip mingguan ke salinan milik root. Jadwal dan log tetap sama. Enter mempertahankan jalur lama. Pengaturan bisa diulang dengan `~/update-wa --setup`. Jika belum ada salinan root yang sesuai atau jadwal tidak dikenali, lihat [migrasi manual](#migrasi-cron-root-bot-1). Update rutin tidak mengedit cron.
+Perintah ini menjalankan `~/update-wa`. [Updater](scripts/update-bot.mjs) memeriksa layanan aktif, akun dan branch main bersih, mengambil versi GitHub, melewati rilis yang sama dan membuat backup sebelum maju ke commit baru. Backup lokal wajib berhasil. Gangguan Drive menghasilkan peringatan. Setelah memeriksa paket dan konfigurasi, updater me-restart Bot 1 dan dashboard jika aktif. Cek `.ping` di DM Owner. Bot 3 tidak direstart. Perhatikan [checkout bersama](#1-pemeriksaan-awal).
 
-**Apa yang dilakukan [updater](scripts/update-bot.mjs)**
+Tidak ada pnpm dalam update rutin. Perubahan manifest, lockfile, workspace, `.env.example`, kebutuhan Python atau unit systemd menghentikan updater sebelum merge agar AI dan operator dapat menyiapkan perubahan khusus lebih dahulu. Bila paket tidak cocok setelah merge, build aktif tetap di tempatnya. Perbaiki paket di laptop dan push ulang. Penggantian checkout dan restart tidak mempunyai rollback otomatis.
 
-1. Memeriksa akun layanan, direktori, Bot 1 aktif dan branch `main` bersih. Kunci `flock` mencegah dua updater berjalan bersamaan.
-2. Mengambil informasi `origin/main`. Jika versi dan build sama dengan pemasangan yang berhasil, proses berhenti sebelum backup dan restart.
-3. Menjalankan backup normal (termasuk unggahan Drive bila tersedia dan rotasi). Kegagalan lokal atau backup lain yang masih berjalan menghentikan update. Jika hanya Drive gagal, update berjalan dengan peringatan.
-4. Memajukan checkout ke commit yang diperiksa, memasang paket dari lockfile, menjalankan build serta memvalidasi SHA, berkas hasil dan konfigurasi. Bila gagal, perbaiki penyebabnya dan ulangi `~/update-wa`. Checkout dan build diperbarui langsung tanpa rollback otomatis.
-5. Me-restart Bot 1 dan dashboard jika dashboard sebelumnya aktif. Setelah pemeriksaan systemd berhasil, updater menyimpan penanda lokal `dist/.wa-bot-deployed`. Bot 3 tidak direstart. Perhatikan [checkout yang dipakai bersama](#1-pemeriksaan-awal).
-
-Bila `.env.example`, `requirements-pdf.txt` atau unit systemd berubah di upstream, updater berhenti sebelum merge. Gunakan jalur manual di bawah untuk perubahan konfigurasi, paket sistem, migrasi atau rilis ke SHA tertentu. Skrip tidak mengubah `.env`, unit atau salinan maintenance milik root. Untuk memuat perubahan `.env` saja pada rilis yang sama, gunakan `sudo systemctl restart wa-bot.service`.
+**Khusus pemasangan awal.** Di host lain, jalankan `./scripts/update-bot.sh --setup` dari checkout yang sudah berfungsi dengan cron root sesuai bagian 5. Pintasannya `~/update-wa`. Fungsi Bash `update wa-bot` khusus VPS Muhayara. Pengaturan cron memerlukan persetujuan operator. Host Muhayara sudah memiliki pintasan. Pada transisi dari `ad3366e`, pintasan memakai salinan updater di `~/.local/share/wa-bot-updater` sampai modul rilis masuk checkout. Selanjutnya ia meneruskan panggilan ke skrip repo.
 
 ### Sebelum rilis di PC
 
@@ -205,15 +196,12 @@ git diff HEAD..origin/main -- .env.example requirements-pdf.txt package.json dep
 ```bash
 read -r -p 'SHA penuh yang disetujui: ' RELEASE && test "$RELEASE" = "$(git rev-parse origin/main)"
 test "$(git branch --show-current)" = main && test -z "$(git status --porcelain)" && git merge --ff-only "$RELEASE" && test "$(git rev-parse HEAD)" = "$RELEASE"
-pnpm install --frozen-lockfile
 ```
 
 Jika `requirements-pdf.txt` berubah, ulangi langkah Python di bagian 2. Jika unit berubah, tinjau unit terpasang, pertahankan akun dan override host, lalu verifikasi dan jalankan `sudo systemctl daemon-reload`. Perubahan `.env` aplikasi cukup dimuat ulang saat proses dimulai kembali.
 
 ```bash
-pnpm build && test -s dist/build-info.json
-/usr/bin/node --input-type=module -e "import {parseEnv} from './dist/config/env.js'; parseEnv(); console.log('Konfigurasi valid')"
-sudo systemctl restart wa-bot.service
+~/update-wa
 ```
 
 ### Pemeriksaan sesudah rilis
@@ -343,10 +331,10 @@ Dalam jendela pemeliharaan dengan checkout bersih, simpan SHA bermasalah dan sna
 cd /opt/wa-bot && git status --short --branch && git rev-parse HEAD
 read -r -p 'SHA rilis sehat: ' GOOD && git show --no-patch --oneline "$GOOD"
 sudo systemctl stop wa-bot.service
-git switch --detach "$GOOD" && pnpm install --frozen-lockfile && pnpm build
+git switch --detach "$GOOD"
 ```
 
-Cocokkan ulang kebutuhan Python dan konfigurasi revisi tersebut. Setelah build sukses, jalankan `sudo systemctl start wa-bot.service` dan ulangi pemeriksaan bagian 4. Saat rilis perbaikan siap, kembalikan checkout bersih ke `main` dengan `git switch main` dalam jendela pemeliharaan, kemudian ikuti jalur terkontrol. Jangan menjalankan skrip update saat HEAD terlepas.
+Siapkan dependensi yang cocok. Pulihkan dist dari rilis sehat dengan SHA yang sama, atau buka paket sesuai bagian 2 di folder kosong setelah memindahkan dist lama ke cadangan. Cocokkan ulang kebutuhan Python dan konfigurasi. Setelah validasi, jalankan `sudo systemctl start wa-bot.service` dan ulangi pemeriksaan bagian 4. Saat rilis perbaikan siap, kembalikan checkout bersih ke `main` dengan `git switch main` dalam jendela pemeliharaan, kemudian ikuti jalur terkontrol. Jangan menjalankan skrip update saat HEAD terlepas.
 
 ### Memeriksa satu arsip tanpa mengubah produksi
 

@@ -123,7 +123,9 @@ Jika hasil kirim tidak pasti, pengingat tetap `unconfirmed` untuk mencegah kirim
 
 ### Pembaruan Bot 1
 
-[Pintasan update](scripts/update-bot.sh) mengunci checkout selama [updater](scripts/update-bot.mjs) memeriksa unit, mengambil commit Git, menjalankan backup, memperbarui dependensi dan memvalidasi build. Restart mencakup Bot 1 serta dashboard yang sedang aktif. Penanda `dist/.wa-bot-deployed` mencatat SHA dan metadata build setelah pemeriksaan systemd, terpisah dari status koneksi WhatsApp. Setup opsional membuat symlink di home dan meminta konfirmasi untuk memindahkan satu entri cron ke skrip milik root. Lihat [alur rilis](DEPLOY.md#4-memperbarui-bot-1).
+[Build laptop](scripts/build.mjs) mengemas JavaScript dari sumber TypeScript aktif ke `release.json`. [Modul rilis](scripts/release.mjs) mencocokkan sidik jari sumber, konfigurasi TypeScript, manifest paket dan lockfile. Kepercayaan terhadap isi paket bergantung pada peninjauan commit Git. Pencocokan input mencegah rilis kedaluwarsa dan tidak mengautentikasi pembuat paket.
+
+[Pintasan update](scripts/update-bot.sh) mengunci checkout selama [updater](scripts/update-bot.mjs) memeriksa unit, mengambil commit Git dan membuat backup. Paket dibuka di direktori sementara lalu divalidasi sebelum mengganti `dist/`. Metadata mencatat SHA target dan waktu pemasangan. Versi sebelumnya disimpan di `wa-bot-previous-dist` di direktori Git. Tidak ada rollback otomatis jika restart gagal. Restart mencakup Bot 1 dan dashboard yang aktif. Penanda `dist/.wa-bot-deployed` disimpan setelah pemeriksaan systemd. Lihat [alur rilis](DEPLOY.md#4-memperbarui-bot-1).
 
 ### Identitas proses backup
 

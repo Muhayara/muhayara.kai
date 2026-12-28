@@ -17,7 +17,7 @@
 
 ## Posisi Kode & Git
 - **Pemeriksaan 28 Desember 2026.** Sebelum penggantian nama rencana, `main` lokal dan remote `origin/main` sama-sama menunjuk ke `5365c0b`, termasuk perubahan MediaFire `0d079df` dan tiga dokumen utama. Untuk posisi terkini gunakan `git status --short --branch` dan `git ls-remote origin refs/heads/main`.
-- **VPS.** Pada pemeriksaan hanya baca 28 Desember, checkout dan build di disk sudah di `1224800`. Bot 1 mulai berjalan sebelum build itu. Dashboard aktif. Salinan maintenance milik root tersedia, cron masih menunjuk ke checkout.
+- **VPS.** Pemeriksaan 28 Desember pada `ad3366e`. Bot 1 dan dashboard aktif. Pintasan `update wa-bot` sudah diuji tanpa restart pada versi yang sama.
 - **Tindak lanjut MediaFire.** [Uji ZIP 4,16 GB](../docs/history/2026-12.md#cadangan-tambahan-mediafire-setelah-prexzy) masih gagal memperoleh URL unduhan. Beberapa provider berhasil pada file pembanding.
 
 ## Pekerjaan dokumentasi yang selesai
@@ -45,6 +45,6 @@
 
 ## Update Bot 1
 
-[Pintasan update](../DEPLOY.md#4-memperbarui-bot-1) tersedia di kode lokal. Setup pertama di VPS menunggu operator. Setelah setup gunakan `ssh -t muhayara-vm ./update-wa` dari laptop atau `~/update-wa` di sesi SSH.
+[Update Bot 1](../DEPLOY.md#4-memperbarui-bot-1) memakai `release.json` hasil build laptop. Setelah push, gunakan `ssh muhayara-vm` dan `update wa-bot`. Updater transisi sudah terpasang. Rilis GitHub dengan paket pertama masih menunggu commit dan push operator.
 
 Fitur berikutnya belum disetujui. Lihat [ketergantungan fitur](PLAN.md#9-ketergantungan) dan [keputusan terbuka](PLAN.md#10-yang-belum-diputuskan). Untuk pekerjaan yang menggunakan Google Drive, [verifikasi backup jarak jauh](PLAN.md#1-prasyarat-sebelum-menyentuh-google-drive) masih perlu dikonfirmasi.

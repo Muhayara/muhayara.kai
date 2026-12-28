@@ -2,6 +2,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
+import { mkdtempSync, renameSync, rmSync } from "node:fs";
+import { unpack } from "./release.mjs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 
@@ -33,7 +35,7 @@ async function setupShortcut() {
   if (!previous) symlinkSync(script, link);
   else check(previous.isSymbolicLink() && readlinkSync(link) === script,
     "Nama ~/update-wa sudah dipakai. File lama tetap utuh.");
-  console.log("Pintasan siap. Untuk update berikutnya cukup jalankan ~/update-wa.");
+  console.log("Pintasan ~/update-wa siap. Di VPS Muhayara gunakan update wa-bot.");
 
   // Never display the root crontab. Accept only the known Sunday job on this host.
   const oldPath = join(root, "scripts/maintain-server.sh");
@@ -116,25 +118,43 @@ async function update() {
     console.log(`Bot 1 sudah memakai rilis ${label}. Tidak perlu build atau restart lagi.`);
     return;
   }
+  check(git("ls-tree", "--name-only", target, "--", "release.json") === "release.json",
+    "Rilis belum tersedia di GitHub. Sertakan release.json dari pnpm build di laptop.");
+  const gitDir = git("rev-parse", "--absolute-git-dir");
+  const deps = git("diff", "--name-only", head, target, "--", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml");
+  check(!deps, "Dependensi berubah. Minta AI menyiapkan dependensi rilis sebelum update. VPS tidak menjalankan pnpm.");
   console.log("[3/5] Membuat backup terverifikasi dan memakai pengaturan Google Drive yang sudah ada.");
   await backup();
-  console.log(`[4/5] Memasang rilis ${label}, menyinkronkan paket dan memeriksa hasil build.`);
+  console.log(`[4/5] Memasang rilis ${label} dari laptop tanpa kompilasi di VPS.`);
   run("git", ["merge", "--quiet", "--ff-only", "--no-overwrite-ignore", target]);
   check(git("rev-parse", "HEAD") === target, "Versi checkout tidak sesuai.");
-  run("pnpm", ["install", "--frozen-lockfile"]);
-  run("pnpm", ["build"]);
-  const info = readFileSync(built, "utf8");
-  check(JSON.parse(info).commit === target && entriesReady() && git("rev-parse", "HEAD") === target,
-    "Build belum sesuai dengan versi GitHub. Layanan belum direstart.");
-  check(spawnSync(process.execPath, ["--input-type=module", "-e",
-    "import { parseEnv } from './dist/config/env.js'; parseEnv();"], { stdio: "ignore" }).status === 0,
-    "Konfigurasi Bot 1 gagal divalidasi. Periksa .env sebelum restart.");
-
-  const units = withDashboard ? [bot, dashboard] : [bot];
-  console.log(`[5/5] Memuat kode baru dengan restart ${withDashboard ? "Bot 1 dan dashboard aktif" : "Bot 1"}.`);
-  run("sudo", ["systemctl", "restart", ...units]);
-  for (const unit of units) check(active(unit), `${unit} belum aktif. Periksa status layanan.`);
-  writeFileSync(marker, target + "\n" + info);
+  const stage = mkdtempSync(join(gitDir, "wa-bot-stage-"));
+  let installed = false;
+  const old = join(gitDir, "wa-bot-previous-dist");
+  try {
+    const info = unpack("release.json", stage, target);
+    check(existsSync(join(stage, "index.js")) && (!withDashboard || existsSync(join(stage, "dashboard/server.js"))),
+      "Paket belum lengkap.");
+    check(spawnSync(process.execPath, ["--input-type=module", "-e",
+      "const {parseEnv} = await import(process.argv[1]); parseEnv();", join(stage, "config/env.js")],
+      { stdio: "ignore" }).status === 0, "Konfigurasi Bot 1 gagal divalidasi. Periksa .env sebelum restart.");
+    const units = withDashboard ? [bot, dashboard] : [bot];
+    console.log(`[5/5] Memuat kode baru dengan restart ${withDashboard ? "Bot 1 dan dashboard aktif" : "Bot 1"}.`);
+    if (existsSync("dist")) {
+      rmSync(old, { recursive: true, force: true });
+      renameSync("dist", old);
+    }
+    try { renameSync(stage, "dist"); installed = true; }
+    catch (err) {
+      if (existsSync(old)) renameSync(old, "dist");
+      throw err;
+    }
+    run("sudo", ["systemctl", "restart", ...units]);
+    for (const unit of units) check(active(unit), `${unit} belum aktif. Periksa status layanan.`);
+    writeFileSync(marker, target + "\n" + info);
+  } finally {
+    if (!installed) rmSync(stage, { recursive: true, force: true });
+  }
   if (existsSync(maintenance) && !readFileSync(maintenance).equals(readFileSync("scripts/maintain-server.sh"))) {
     console.warn("Skrip maintenance berubah. Tinjau salinan root sesuai DEPLOY.md sebelum memperbaruinya.");
   }

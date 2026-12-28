@@ -73,7 +73,7 @@ Log operasional Pino menyamarkan identitas WhatsApp, alamat media sementara dan 
   - Penyimpanan sesi Baileys & Signal keys atomik di SQLite WAL terpisah (`./data/auth.db` via `pnpm auth:migrate`).
   - Logout sesi tertaut (401) atau koneksi digantikan (440) dapat menghentikan proses dengan kode `42`. Unit systemd memakai `RestartPreventExitStatus=42` untuk mencegah restart berulang.
   - Skrip operasional siap pakai:
-    - [Update Bot 1](DEPLOY.md#4-memperbarui-bot-1) — setelah setup, jalankan `ssh -t muhayara-vm ./update-wa` dari laptop atau `~/update-wa` di VPS. Update mencakup backup, GitHub, dependensi, build dan restart Bot 1 beserta dashboard yang aktif.
+    - [Update Bot 1](DEPLOY.md#4-memperbarui-bot-1) — AI menyiapkan `release.json` di laptop. Setelah commit dan push, masuk dengan `ssh muhayara-vm` lalu jalankan `update wa-bot`. VPS memakai paket siap jalan tanpa pnpm.
     - `./scripts/backup-db.sh` — snapshot atomik `bot.db` (`VACUUM INTO`, aman saat bot hidup), verifikasi arsip sebelum rotasi 4 arsip lokal dan upload otomatis ke Google Drive via `rclone` (`gdrive:Backup-wabot/<hostname>`).
     - `./scripts/maintain-server.sh` — pemeliharaan mingguan otomatis tanpa reboot VPS (backup `bot.db` + `yt-dlp -U` + upgrade `ffmpeg`/`nodejs`/`fonts` saja). Jika unggahan Drive gagal setelah snapshot lokal terverifikasi, maintenance tetap lanjut. Arsip yang gagal diverifikasi tidak diunggah.
     - `./scripts/heartbeat.sh` — ping ke healthchecks.io tiap 5 menit (`HEALTHCHECK_PING_URL`), dengan status koneksi WhatsApp dari `wa-health.json` di direktori `DB_PATH`. Gunakan `WA_HEALTH_FILE` di konfigurasi cron jika service memakai jalur database khusus yang tidak ada di `.env`.
