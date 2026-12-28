@@ -60,6 +60,7 @@ export class ApiQuota {
       return this.issue(service, now);
     };
     const first = args[0]?.toLowerCase();
+    if (name === "receipt" && first === "api" && args.length === 1 && media) return check("gemini");
     if (name === "compress" && media) return check("cloudconvert");
     if (name === "transcribe" && media) return check("groq");
     if (["compresspdf", "pdf", "mergepdf"].includes(name) && args.at(-1)?.toLowerCase() === "api")

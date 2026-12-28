@@ -5,7 +5,7 @@ import { LocalMediaError } from "../media/local-media.js";
 
 export type Analyzer = Pick<AiService, "isConfigured" | "analyzeStateless">;
 
-export async function analyze(ai: Analyzer, mode: "prompt" | "summary", input: string) {
+export async function analyze(ai: Analyzer, mode: "prompt" | "summary" | "receipt", input: string) {
   try {
     return await ai.analyzeStateless(mode, input);
   } catch (error) {

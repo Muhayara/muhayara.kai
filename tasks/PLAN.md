@@ -18,14 +18,10 @@ Ikuti [aturan proyek](../AGENTS.md), termasuk izin untuk dependensi atau perubah
 
 | Kelompok | Fitur |
 |---|---|
-| Dokumen dan pribadi | `.receipt`, `.redact` |
+| Dokumen dan pribadi | `.redact` |
 | Infrastruktur | VPS kedua |
 
-## Struk dan privasi
-
-### `.receipt`
-
-Ekstrak toko, tanggal, item, jumlah, diskon, pajak, biaya layanan, total. Cek selisih sebelum menyimpan, izinkan koreksi dan bagi tagihan. Angka buram tidak ditebak. Proses di DM. **Foto dihapus setelah selesai** dan ringkasan disimpan hanya bila diminta. Nomor kartu, rekening, dan ID transaksi tidak dicatat.
+## Privasi dokumen
 
 ### `.redact`
 
@@ -59,7 +55,6 @@ Ini bukan jadwal. Gunakan untuk melihat apa yang ikut dikerjakan saat memilih sa
 
 | Fitur | Butuh lebih dulu | Bisa berdiri sendiri |
 |---|---|---|
-| `.receipt` | Pembacaan struk, konfirmasi dan koreksi di DM | Ya |
 | `.redact` | Pemeriksaan hasil dan persetujuan untuk OCR eksternal | Ya |
 | VPS kedua | Data beban nyata | Tidak |
 

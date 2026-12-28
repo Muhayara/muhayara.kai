@@ -34,7 +34,7 @@ Pengguna ingin menyelesaikan pekerjaan singkat langsung di WhatsApp. Satu grup b
 
 ## 3. Katalog fitur
 
-Ada **80 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode self serta `.errors` dan `.wrapped` di luar mode self. Alias seperti `.sac` dihitung bersama nama utamanya. Gunakan `.help <nama>` untuk sintaks lengkap pada instans yang sedang dipakai.
+Ada **81 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode self serta `.errors`, `.wrapped` dan `.receipt` di luar mode self. Alias seperti `.sac` dihitung bersama nama utamanya. Gunakan `.help <nama>` untuk sintaks lengkap pada instans yang sedang dipakai.
 
 ### Bantuan dan alat sehari-hari
 
@@ -48,9 +48,22 @@ Ada **80 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 | `.remind` | Pengingat sekali jalan, mendukung jeda atau waktu WIB, `list` dan `del <id>`. Rentang 10 detik hingga 365 hari, maksimal 10 aktif per pengguna. |
 | `.calc`, `.tr` | Hitung ekspresi atau terjemahkan teks langsung maupun pesan kutipan. |
 | `.qr`, `.scanqr` | Buat atau baca QR secara lokal. Hasil pemindaian berupa teks tanpa membuka tautan. |
+| `.receipt`, `.receipt bantuan` | Di DM, tampilkan panduan dan peringatan privasi tanpa mengunggah foto. |
+| `.receipt api` | Balas atau beri caption pada satu foto struk rupiah biasa. Bot mengirim foto ke Gemini, menampilkan toko, tanggal, rincian, diskon, pajak, layanan dan total tercetak. |
+| `.receipt lihat`, `.receipt batal` | Baca atau hapus draf pribadi. Draf berlaku 10 menit sejak pemindaian. |
+| `.receipt bagi 3`, `.receipt simpan` | Bagi rata untuk 2–100 orang atau kirim ringkasan teks ke DM. Hanya bila semua item dan nominal lengkap serta jumlah cocok. |
 | `.pdf`, `.mergepdf`, `.compresspdf` | Ubah foto menjadi PDF, gabungkan PDF atau kompres PDF. Pemrosesan lokal menjadi pilihan awal. Opsi `api` mengizinkan pengiriman ke iLoveAPI. |
 
 **Contoh dokumen.** Balas satu foto dengan `.pdf`. Untuk beberapa halaman, mulai dengan `.pdf mulai`, balas setiap foto dengan `.pdf tambah`, cek `.pdf status`, lalu `.pdf selesai` atau `.pdf selesai api`. Alur `.mergepdf` memakai berkas PDF sebagai masukan. Gunakan `batal` pada perintah yang sama untuk menghapus draf. Draf bersifat sementara dan terpisah per pengirim serta chat.
+
+### Membaca struk
+
+Tutupi nomor kartu, rekening, identitas transaksi dan informasi pribadi di foto sebelum memakai `.receipt api`. Area yang masih terlihat ikut dikirim ke Gemini. Gunakan JPEG, PNG atau WebP statis maksimal 35 MiB dan 24 megapiksel. Batasi satu struk hingga 30 baris barang, jumlah 1–999 unit dan nominal rupiah bulat hingga Rp999.999.999 per nilai. Hanya DM masuk yang diizinkan. Foto sekali lihat dan grup ditolak.
+
+- Jika ada tanda `?`, periksa sumber dan koreksi data yang kurang. Gunakan `.receipt koreksi toko Kedai Pagi`, `.receipt koreksi tanggal 2026-12-28` atau `.receipt koreksi pajak 4.500`. Kolom nominal lain adalah `diskon`, `layanan` dan `total`.
+- `.receipt item 1 2 36000 Kopi` mengubah baris pertama menjadi dua kopi seharga Rp36.000 untuk seluruh baris. Gunakan `.receipt tambah 1 12000 Roti` atau `.receipt hapus 2` untuk menambah atau menghapus baris.
+- Bot menjumlahkan nilai baris, mengurangi diskon, lalu menambahkan pajak dan layanan terpisah. Periksa hasil dengan struk asli meskipun jumlah cocok. Pembagian menyebarkan sisa satu rupiah per orang hingga habis.
+- Hanya pemindaian memakai API. Draf hilang saat restart, akses dicabut, kedaluwarsa, atau diganti pemindaian baru. `.receipt simpan` mengirim `ringkasan-struk.txt` ke chat yang sama. Pesan dan dokumen WhatsApp tetap berada di chat setelah draf bot dihapus.
 
 ### Unduhan dan tautan publik
 
@@ -145,7 +158,7 @@ Tidak ada log mentah, isi chat atau kontrol operasional di web. Operator bisa me
 
 ## 4. Privasi dan biaya
 
-- **Layanan pihak ketiga.** Teks, konteks terkait atau gambar dapat diproses Gemini untuk fitur AI dan terjemahan. Groq memproses audio pada transkripsi dan jalur audio YouTube. CloudConvert menerima media `.compress`. iLoveAPI menerima dokumen atau foto saat opsi PDF `api` dipilih. Provider unduhan dapat menerima tautan atau identitas sumber. Hindari input pribadi tanpa izin.
+- **Layanan pihak ketiga.** Teks, konteks terkait atau gambar dapat diproses Gemini untuk fitur AI, terjemahan dan pemindaian struk dengan persetujuan `.receipt api`. Groq memproses audio pada transkripsi dan jalur audio YouTube. CloudConvert menerima media `.compress`. iLoveAPI menerima dokumen atau foto saat opsi PDF `api` dipilih. Provider unduhan dapat menerima tautan atau identitas sumber. Hindari input pribadi tanpa izin.
 - **Batas penggunaan.** Kunci yang tidak tersedia, batas harian lokal, kuota penyedia atau waktu tunggu habis dapat membuat suatu fitur gagal. `.health quota` mencatat penggunaan yang diukur bot. Saldo resmi mengikuti dashboard penyedia. `.health provider` hanya mencakup jalur dengan pengukuran. Peringkat di antara jalur setara mengikuti hasil nyata setelah minimal lima sampel per jalur. Pilihan kualitas, urutan biaya dan batas akses tetap berlaku.
 - **Insiden.** Jurnal lokal menyimpan penghitung dan jejak teknis tersaring hingga 30 hari, lebih singkat saat ruang jurnal menipis. Tanpa isi chat, identitas, URL, nama file atau respons mentah. Ekspor hanya berisi statistik kelompok.
 - **Penyimpanan.** Whitelist, pengaturan, audit dan pengingat dapat bertahan setelah restart serta masuk arsip. Draf dan tiket antrean dapat hilang. Jangan memasukkan kredensial atau isi percakapan asli ke laporan pengujian. Lihat [siklus hidup data](ARCHITECTURE.md#4-data-dan-siklus-hidup).
@@ -158,6 +171,7 @@ Gunakan Bot 2, identitas uji, data sementara dan media sintetis. Tabel ini mengh
 |---|---|---|---|
 | AK-01 | Pengguna tak terdaftar, anggota, admin dan Owner mencoba aksi terbatas | Tidak ada aksi tanpa izin. Grup di luar daftar tetap senyap kecuali pendaftaran yang sah. | [Router](tests/core/router.test.ts), [grup](tests/commands/group.test.ts) |
 | AK-02 | Akses grup dicabut saat ada draf, AI atau pengingat | Pekerjaan lama tidak aktif kembali saat akses diberikan ulang. Tidak ada pengingat baru ke grup yang dicabut. | [Akses grup](tests/core/group-access.test.ts), [scheduler](tests/services/tools-scheduler-auth.test.ts) |
+| RC-01 | Struk buram, selisih, koreksi, batas DM dan kuota | Tolak unggahan tanpa opsi api, jangan bagi atau ekspor saat selisih, hapus berkas sementara dan pisahkan draf. | [Struk](tests/commands/receipt.test.ts) |
 | WR-01 | DM, tiga grup, jeda, penghapusan dan pergantian PN/LID | Pisahkan rekap, batasi akses grup, hitung unduhan lengkap sekali, hapus kontribusi dan sembunyikan identitas dari Analitik. | [Wrapped](tests/services/wrapped.test.ts) |
 | AN-01 | Dua grup mengantrekan pekerjaan berat dan satu chat mengirim teks | Teks tetap diproses, giliran tersedia bagi kedua grup, antrean penuh memberi pesan. Pembatalan lintas pengguna atau chat ditolak. | [Antrean](tests/commands/media-queue.test.ts), [sumber daya](tests/services/resources.test.ts) |
 | DL-01 | Dua permintaan YouTube identik, satu dibatalkan | Pencarian bersama tidak membatalkan pelanggan lain. Tidak ada pilihan kualitas yang tertukar. | [Metadata](tests/services/youtube-metadata-queue.test.ts) |
@@ -182,6 +196,6 @@ Pembukaan akses publik tanpa kontrol, broadcast massal, eksekusi shell dari chat
 
 Muhayara Radar ditunda dan masuk [backlog](tasks/backlog.md#muhayara-radar).
 
-`.receipt`, `.redact` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
+`.redact` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
 
 Penyusunan tujuan, pengguna, ukuran keberhasilan dan batas lingkup mengacu pada [panduan PRD Atlassian](https://www.atlassian.com/agile/product-management/requirements). Rincian fitur mengikuti repositori ini.

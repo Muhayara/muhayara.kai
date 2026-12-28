@@ -71,6 +71,7 @@ import { createCompressCommand } from "./commands/media/compress.js";
 import { createBratCommand } from "./commands/media/brat.js";
 import { createBratVidCommand } from "./commands/media/bratvid.js";
 import { createQrCommand } from "./commands/tools/qr.js";
+import { createReceiptCommand } from "./commands/tools/receipt.js";
 import { createScanQrCommand } from "./commands/tools/scanqr.js";
 import { createPdfCommand } from "./commands/tools/pdf.js";
 import { createMergePdfCommand } from "./commands/tools/mergepdf.js";
@@ -360,6 +361,7 @@ async function main(): Promise<void> {
   registry.register(createBratVidCommand(stickerService, defaultPrefix));
   registry.register(createQrCommand(stickerService, defaultPrefix));
   registry.register(createScanQrCommand(stickerService, defaultPrefix));
+  if (!isSelfMode) registry.register(createReceiptCommand(stickerService, aiService, defaultPrefix));
   const pdfApi = createPdfApi(env.ilovePdfPublicKey);
   const pdfBatches = new PdfBatches(stickerService, defaultPrefix, pdfApi);
   registry.register(createPdfCommand(pdfBatches));

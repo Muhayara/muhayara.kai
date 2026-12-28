@@ -41,6 +41,10 @@ Owner mengonfirmasi [login tunggal Cloudflare Access](../DEPLOY.md#login-owner-m
 
 [Dashboard hanya baca](../DEPLOY.md#dashboard-web-opsional) tersedia di Bot 1 dan Bot 2. Menu `pnpm dev` menyediakan dashboard lokal Bot 2 di 3848 (pilihan 3) dan tunnel SSH Bot 1 di 3847 (pilihan 4) dalam dua terminal. Mode demo dihapus. [Hasil uji](../docs/history/2026-12.md#dua-dashboard-bersamaan).
 
+## Struk di DM
+
+[`.receipt`](../PRD.md#membaca-struk) tersedia lokal di Bot 2. Pembacaan foto melalui Gemini dengan opsi `api`, koreksi dan pembagian tanpa permintaan tambahan. [Uji struk sintetis](../docs/history/2026-12.md#struk-di-dm). Belum diterapkan ke VPS.
+
 ## Wrapped dan Analitik
 
 [Rekap pribadi dan grup](../PRD.md#3-katalog-fitur) dan tab Analitik tersedia lokal di Bot 2. Data mulai terkumpul sejak aktivasi, tanpa rekonstruksi statistik lama. [Pengujian lokal](../docs/history/2026-12.md#wrapped-dan-analitik). Belum diterapkan ke VPS.
@@ -53,4 +57,4 @@ Penyimpanan pribadi Drive dan Vault dibatalkan. Backup rclone tetap terpisah. Pa
 
 [Update Bot 1](../DEPLOY.md#4-memperbarui-bot-1) memakai `release.json` hasil build laptop. Setelah push, gunakan `ssh muhayara-vm` dan `update wa-bot`. Updater transisi sudah terpasang. Paket pertama sudah tersedia di commit d670687.
 
-[Muhayara Radar](backlog.md#muhayara-radar) ditunda. Rencana koleksi stiker dibatalkan. Lihat [struk dan privasi](PLAN.md#struk-dan-privasi) dan [keputusan terbuka](PLAN.md#yang-belum-diputuskan).
+[Muhayara Radar](backlog.md#muhayara-radar) ditunda. Rencana koleksi stiker dibatalkan. Lihat [privasi dokumen](PLAN.md#privasi-dokumen) dan [keputusan terbuka](PLAN.md#yang-belum-diputuskan).

@@ -113,6 +113,14 @@ Jika hasil kirim tidak pasti, pengingat tetap `unconfirmed` untuk mencegah kirim
 
 [active-temp.ts](src/services/active-temp.ts) melindungi file yang masih dipakai dari pembersihan. Gunakan nama acak di direktori instans dan bersihkan di `finally`. Saat draf dipindahkan ke pemrosesan, tandai sudah dikonsumsi sebelum menghapus entri LRU agar callback pembuangan tidak menghapus file aktif.
 
+### Struk di DM
+
+[Handler receipt](src/commands/tools/receipt.ts) tersedia di luar mode self. Hanya `.receipt api` dari DM pengirim yang diizinkan memakai jalur analisis. Periksa kuota Gemini sebelum unduh dan reservasi saat meminta API. Antrean analisis memakai satu slot. Slot komputasi hanya dipakai saat Sharp memvalidasi dan mengubah gambar menjadi JPEG tanpa metadata hingga 1600 × 2400 dan 3 MiB. Bersihkan berkas sumber sebelum menunggu Gemini. Teks caption dan pesan kutipan tidak masuk prompt.
+
+[Gemini](src/services/ai/ai-service.ts) memakai Interactions API, `gemini-3.5-flash-lite`, `store: false`, tanpa sesi, maksimal 3.500 token keluaran, batas waktu terkecil antara 35 detik dan konfigurasi Gemini, tanpa percobaan ulang otomatis. [Skema dan perhitungan](src/services/ai/receipt.ts) memvalidasi JSON ketat dengan Zod. Nilai buram diminta sebagai null. Respons mentah, identitas pembayaran dan argumen koreksi tidak disalin ke audit. Pemeriksaan label tidak menyamarkan piksel dalam foto yang dikirim.
+
+Draf terstruktur hanya di RAM, maksimal 64 entri dengan TTL tetap 10 menit, satu per identitas DM dan versi izin. Selama pemindaian atau ekspor berlangsung, pengguna diminta menunggu sebelum mengubah draf yang sama. Periksa akses setelah API kembali. Pencabutan menghapus draf. Penghitungan rupiah, koreksi dan pembagian berjalan tanpa API. Ekspor teks hanya atas permintaan, memakai antrean ringan dan konfirmasi kirim. Hapus berkas sementara juga saat pengiriman gagal. Tidak ada tabel atau salinan struk dalam backup aplikasi.
+
 ### Wrapped dan Analitik
 
 [Router](src/core/router.ts) mencatat satu hasil akhir per eksekusi melalui [Wrapped](src/services/wrapped.ts) di luar mode self jika perintah aktif. Nama alias disatukan ke nama utama. Hasil sukses termasuk cadangan berhasil. Kegagalan, antrean penuh, hasil parsial dan kiriman belum terkonfirmasi tetap masuk penyebut. Abaikan Wrapped sendiri, penolakan akses, input yang ditandai keliru, pembatasan dan pembatalan. Platform berasal dari konfirmasi pengiriman lengkap di jalur yang sama dengan `.mystats`. Kegagalan pencatatan dilaporkan tanpa isi perintah dan tidak mengubah hasil kirim.

@@ -118,6 +118,8 @@ Uji parser hasil build tanpa membuka sesi. Ini memeriksa format konfigurasi, bel
 /usr/bin/node --input-type=module -e "import {parseEnv} from './dist/config/env.js'; parseEnv(); console.log('Konfigurasi valid')"
 ```
 
+**Pemindaian struk.** `.receipt api` menggunakan `GEMINI_API_KEY` dan kuota `GEMINI_DAILY_LIMIT` yang sama dengan analisis Gemini. Bila memakai daftar `ENABLED_COMMANDS`, sertakan `receipt` di Bot 1 dan Bot 2. Mode self tidak mendaftarkannya. Gunakan paket rilis laptop dan prosedur update biasa. Tidak ada OCR lokal, paket tambahan atau migrasi. Uji panduan lewat `.receipt` tanpa biaya. Untuk uji API yang disetujui, gunakan satu foto sintetis di DM dan periksa `.health quota`. [Cara membaca struk](PRD.md#membaca-struk).
+
 ### Penautan pertama dan aktivasi unit
 
 1. Pastikan tidak ada proses lain memakai sesi yang sama. Jika unit sudah aktif dengan sesi yang valid, lewati penautan. Untuk migrasi penyimpanan lama lihat bagian 7.
