@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync,
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { dashboard, dashboardPort } from "../src/dashboard/server.js";
-import { snapshot } from "../src/dashboard/data.js";
+import { snapshot, dashboardSnapshot, readIssues } from "../src/dashboard/data.js";
 import { CommandTrace } from "../src/services/health/command-trace.js";
 import { IncidentJournal } from "../src/services/health/incidents.js";
 import { ProviderMetrics } from "../src/services/downloader/provider-metrics.js";
@@ -89,6 +89,7 @@ it("reads aggregate audit fields without altering SQLite or reflecting errors an
     const result = snapshot(root,false,1,"general",now);
     expect(result).toMatchObject({source:"audit",alerts:1,p95:19,mean:11,top:[["ping",20]]});
     expect(JSON.stringify(result)).not.toContain("private");
+    expect(result.issues).toBeNull();
     expect(readFileSync(path).equals(bytes)).toBe(true);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
@@ -181,6 +182,12 @@ it("Bot 2 accepts signed Owner navigation from Access, isolates SSH and denies f
     const nav={...remote,"sec-fetch-site":"cross-site","sec-fetch-mode":"navigate","sec-fetch-dest":"document"};
     expect(await call("/",nav)).toBe(200);
     expect(await call(api,nav)).toBe(403);
+    for (const path of ["/api/issues","/api/issue?id=E001"]) {
+      expect(await call(path,remote)).toBe(200);
+      expect(await call(path,{})).toBe(401);
+      expect(await call(path,{...remote,[field]:jwt({email:"other@example.invalid"})})).toBe(403);
+      expect(await call(path,{...remote,origin:"https://example.invalid"})).toBe(403);
+    }
     expect(await call(api,{...remote,origin:"https://bot.muhayara.my.id"})).toBe(200);
     expect(await call(api,{...remote,origin:"https://example.invalid"})).toBe(403);
     expect(await call(api,{})).toBe(401);
@@ -193,4 +200,98 @@ it("Bot 2 accepts signed Owner navigation from Access, isolates SSH and denies f
     writeFileSync(keys,JSON.stringify({issuer:iss,at:0,jwks}));
     expect(await call(api,remote)).toBe(403);
   } finally { server.closeAllConnections(); server.close(); rmSync(root,{recursive:true,force:true}); }
+});
+
+it("Bot 2 counts all open groups and applies status and filters before pagination even beyond the newest 100", async () => {
+  const root=temp(), file=join(root,"diagnostics","incidents.db");
+  const at=Date.now()-60000;
+  const journal=new IncidentJournal(file,"dev",()=>at);
+  const token=crypto.randomUUID();
+  const server=dashboard({root,token});
+  try {
+    writeFileSync(join(root,"wa-health.json"),JSON.stringify({updatedAtMs:at,connected:true,monitoring:{
+      uptime:200,rss:15000,profile:"web",providers:[],categories:{dl:"downloader",s:"media"},
+    }}));
+    const fail=(cmd:string, code:string)=>{
+      const t=new CommandTrace(cmd);
+      t.attempt("TikWM",120,code,false);
+      t.fail();
+      journal.record(t);
+    };
+    for(let i=0;i<101;i++){
+      fail("dl","http_"+(400+i));
+      if(i) journal.detail(i+1,true);
+    }
+    fail("s","empty");
+    expect(journal.missed).toBe(0);
+    const initial=snapshot(root,false,1,"downloader");
+    expect(initial.issues).toMatchObject({open:1,rows:[{id:"E001",n:1,total:101}]});
+    expect(initial.issues?.rows[0]).not.toHaveProperty("events");
+    expect(snapshot(root,false,1,"all").issues?.open).toBe(2);
+    server.listen(0,"127.0.0.1");
+    await once(server,"listening");
+    const addr=server.address();
+    if(!addr || typeof addr==="string") throw Error();
+    const base="http://127.0.0.1:"+addr.port+"/api/";
+    const get=(path:string)=>fetch(base+path,{headers:{authorization:"Bearer "+token}});
+    for(const path of ["issues","issue?id=E001"]) expect((await fetch(base+path)).status).toBe(401);
+    const list=async (params:string)=>(await get("issues?category=downloader&"+params)).json();
+    expect(await list("status=open")).toMatchObject({matched:1,open:1,rows:[{id:"E001"}]});
+    expect(await list("status=done&sort=latest&page=5")).toMatchObject({matched:100,pageSize:20});
+    expect(await list("page=6&sort=latest")).toMatchObject({matched:101,rows:[{id:"E001"}]});
+    expect(await list("id=E001&cmd=dl&provider=TikWM&code=http_400")).toMatchObject({matched:1,rows:[{code:"http_400"}]});
+    for (const param of ["cmd=s","provider=JereXD","code=timeout","status=done&id=E001"])
+      expect(await list(param)).toMatchObject({matched:0,rows:[]});
+    expect(await (await get("issue?id=E001&category=media")).json()).toBeNull();
+    expect(await (await get("issue?id=E001")).json()).toMatchObject({id:"E001",events:[{build:"dev"}]});
+    for (const path of ["issue","issue?id=E001&id=E002","issue?id=E00!","issues?status=test","issues?page=-1",
+      "issues?page=0","issues?sort=raw","issues?cmd=../db","issues?provider=private","issues?code=abc","issues?x=1"])
+      expect((await get(path)).status,path).toBe(400);
+    fail("dl","http_400");
+    expect(await list("sort=impact")).toMatchObject({matched:101,open:1});
+    const result=await list("sort=impact") as {rows: {id:string,n:number}[]};
+    expect(result.rows[0]).toMatchObject({id:"E001",n:2});
+    expect(result.rows.length).toBe(20);
+  } finally {
+    server.closeAllConnections(); server.close(); journal.close(); rmSync(root,{recursive:true,force:true});
+  }
+});
+
+it("compares a single incident against all requests for its command across periods and versions", () => {
+  const root=temp(),file=join(root,"diagnostics","incidents.db");
+  try {
+    for (const [version,at,total,bad] of [["abcdef1",now-86400000,40,8],["abcdef2",now,10,4]] as const) {
+      const journal=new IncidentJournal(file,version,()=>at);
+      try {
+        for (let i=0;i<total;i++){
+          const t=new CommandTrace("dl");
+          if (i<bad) {
+            for(let j=0;j<10;j++) t.attempt("TikWM",5,"timeout",true);
+            t.fail();
+          } else t.outcome=i===bad?"cancelled":i===bad+1?"denied":"fallback";
+          journal.record(t);
+        }
+        journal.record(new CommandTrace("yt"));
+      } finally {journal.close();}
+    }
+    const {scope}=dashboardSnapshot(root,false,1,"all",now);
+    const detail=readIssues(root,scope,"E001");
+    expect(detail).toMatchObject({
+      current:{n:4,total:10,denied:1,cancelled:1,incomplete:false}, previous:{n:8,total:40,incomplete:false},
+      versions:[{build:"abcdef2",n:4,total:10},{build:"abcdef1",n:8,total:40}],
+    });
+    if(!detail || !("events" in detail)) throw Error();
+    expect(detail.events[0]?.detail?.omitted).toBe(2);
+    expect(detail.events[0]?.detail?.attempts).toHaveLength(8);
+    const db=new DatabaseSync(file);
+    try {
+      db.exec("DELETE FROM events WHERE rowid=1; UPDATE events SET detail='invalid',execution='privateString' WHERE rowid=12");
+    } finally {db.close();}
+    const partial=readIssues(root,scope,"E001");
+    expect(partial).toMatchObject({previous:{incomplete:true},versions:[{incomplete:false},{incomplete:true}]});
+    expect(JSON.stringify(partial)).not.toContain("privateString");
+    const journal=new IncidentJournal(file,"abcdef3",()=>now+60000);
+    try {journal.record(new CommandTrace("dl"));} finally {journal.close();}
+    expect(readIssues(root,scope,"E001")).toMatchObject({versions:[{build:"abcdef3",n:0,total:1},{build:"abcdef2",n:4,total:10}]});
+  } finally {rmSync(root,{recursive:true,force:true});}
 });

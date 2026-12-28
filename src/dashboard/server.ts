@@ -6,9 +6,23 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as z from "zod/mini";
 import { categories } from "./status.js";
-import { snapshot } from "./data.js";
+import { dashboardSnapshot, readIssues } from "./data.js";
+import type { IssueScope } from "./issues.js";
+import { safeProvider } from "../services/health/command-trace.js";
+import { safeCode } from "../services/health/incidents.js";
 
-const params = z.strictObject({ days: z.enum(["1","7"]), category: z.enum(categories) });
+const base = { days: z.enum(["1","7"]), category: z.enum(categories) };
+const params = z.strictObject({ ...base, route: z.literal("/api/snapshot") });
+const issueId = z.string().check(z.regex(/^E[A-Z0-9]{3,9}$/));
+const detailParams = z.strictObject({ ...base, route: z.literal("/api/issue"), id: issueId });
+const listParams = z.strictObject({
+  ...base, route: z.literal("/api/issues"), id: z.optional(issueId),
+  status: z.enum(["all","open","done"]), sort: z.enum(["impact","latest"]),
+  page: z.string().check(z.regex(/^[1-9]\d{0,4}$/)),
+  cmd: z.optional(z.string().check(z.regex(/^(?!.*\d{6})[a-z][a-z0-9_]{0,31}$/))),
+  code: z.optional(z.string().check(z.refine(value => safeCode(value) === value))),
+  provider: z.optional(z.string().check(z.refine(value => safeProvider(value) === value))),
+});
 const digest = (s: string) => createHash("sha256").update(s).digest();
 const assets = new Map([
   ["/", ["index.html", "text/html"]], ["/dashboard.css", ["dashboard.css", "text/css"]],
@@ -22,7 +36,7 @@ const headers = {
 
 export function dashboard(options: { root: string; production?: boolean; token?: string; access?: AccessVerifier }) {
   const auth = options.token ? digest("Bearer " + options.token) : null;
-  const cache = new Map<string, { until: number; body: string }>();
+  const cache = new Map<string, { until: number; body: string; scope: IssueScope }>();
   let reset = 0, requests = 0;
   const server = createServer({ maxHeaderSize: 16384, requestTimeout: 8000, headersTimeout: 5000 }, (req, res) => {
     const reply = (status: number, type = "text/plain", body: string | Buffer = "") => {
@@ -34,7 +48,7 @@ export function dashboard(options: { root: string; production?: boolean; token?:
       if (![`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`].includes(host ?? "")) return reply(403);
       if (req.method !== "GET") return reply(405);
       const url = req.url ?? "";
-      if (url.length > 128) return reply(400);
+      if (url.length > 256) return reply(400);
       const now = Date.now();
       if (now >= reset) { reset = now + 10000; requests = 0; }
       if (++requests > 60) return reply(429);
@@ -51,19 +65,28 @@ export function dashboard(options: { root: string; production?: boolean; token?:
       for (const [route,[file,type]] of assets) {
         if (route === url) return reply(200, type, readFileSync(new URL("../../dashboard/" + file, import.meta.url)));
       }
-      if (!/^\/api\/snapshot(?:\?|$)/.test(url)) return reply(404);
+      const [path, search, extra] = url.split("?");
+      if (path !== "/api/snapshot" && path !== "/api/issues" && path !== "/api/issue") return reply(404);
       if (!sso && auth && !timingSafeEqual(auth, digest(req.headers.authorization ?? ""))) return reply(401);
-      const query = new URLSearchParams(url.split("?")[1]);
-      const args = params.safeParse({ days:"1", category:"all", ...Object.fromEntries(query) });
-      if (!args.success || query.size !== new Set(query.keys()).size) return reply(400);
+      const query = new URLSearchParams(search);
+      if (extra !== undefined || query.has("route") || query.size !== new Set(query.keys()).size) return reply(400);
+      const input = { route: path, days:"1", category:"all", ...Object.fromEntries(query) };
+      const args = path === "/api/issues" ? listParams.safeParse({ status:"all", sort:"impact", page:"1", ...input })
+        : path === "/api/issue" ? detailParams.safeParse(input) : params.safeParse(input);
+      if (!args.success) return reply(400);
       const { days, category } = args.data;
       const key = days + category;
       let entry = cache.get(key);
       if (!entry || entry.until <= now) {
-        const data = snapshot(options.root, !!options.production, Number(days), category, now);
-        entry = { until: now + 5000, body: JSON.stringify(data) };
+        const { data, scope } = dashboardSnapshot(options.root, !!options.production, Number(days), category, now);
+        entry = { until: now + 5000, body: JSON.stringify(data), scope };
         if (cache.size >= 3) cache.delete(cache.keys().next().value!);
         cache.set(key,entry);
+      }
+      if (args.data.route !== "/api/snapshot") {
+        const target = args.data.route === "/api/issues" ? { ...args.data, page: Number(args.data.page) } : args.data.id;
+        const result = readIssues(options.root, entry.scope, target);
+        return reply(200, "application/json", JSON.stringify(result));
       }
       reply(200, "application/json", entry.body);
     } catch { reply(503); }

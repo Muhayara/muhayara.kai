@@ -2,7 +2,7 @@
 
 **Acuan perencanaan untuk semua agen AI.** Dokumen ini menggabungkan dua rancangan pada 27 Desember 2026. Lihat [progres](progress.md) untuk pekerjaan berjalan, [PRD](../PRD.md) untuk fitur aktif dan [backlog](backlog.md) untuk ide yang ditunda.
 
-Jejak eksekusi, kotak masuk insiden, Downloader generasi kedua dan dashboard web dasar sudah diterapkan lokal untuk uji Bot 2. Fitur baru lainnya menunggu persetujuan pengguna. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum memilih pekerjaan.
+Jejak eksekusi, kotak masuk insiden dan Downloader generasi kedua sudah diterapkan. Dashboard dasar Bot 1 sudah bisa diakses Owner lewat Cloudflare Access. [Pengembangan dashboard bagian C](#33-bagian-c-pengembangan-dashboard) dimulai dengan Pusat insiden di Bot 2. Tahap berikutnya menunggu persetujuan. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum memilih pekerjaan.
 
 ## 0. Keputusan dan batasan
 
@@ -10,7 +10,7 @@ Jejak eksekusi, kotak masuk insiden, Downloader generasi kedua dan dashboard web
 |---|---|
 | Tempat fitur baru | Bot #1 saja. Bot 2 di PC tetap untuk pengujian, Bot #3 di luar rencana ini |
 | Ukuran file | Ringan sampai sedang, umumnya di bawah 1 GB (PDF, ZIP, dan sejenisnya) |
-| Cara mengecek bot | DM WhatsApp dan SSH dari laptop ke VPS |
+| Cara mengecek bot | Dashboard Owner lewat Cloudflare Access, DM WhatsApp dan SSH dari laptop ke VPS |
 | VPS (dari rencana Antigravity) | 2 vCPU, RAM 887 MiB, swap 4 GiB, disk 29 GB |
 
 Ikuti [aturan proyek](../AGENTS.md), termasuk izin untuk dependensi atau perubahan skema yang tidak kompatibel, isolasi Bot 2 dan pengujian dengan data sintetis. Cocokkan kondisi kode dengan [arsitektur](../ARCHITECTURE.md) dan implementasi saat mulai bekerja.
@@ -91,24 +91,68 @@ Tidak ada DM otomatis per error atau ringkasan terjadwal secara default. Peringa
 
 **Versi dasar tersedia di Bot 1 dan lokal.** [Cara menjalankan](../DEPLOY.md#dashboard-web-opsional). Melengkapi `.errors` saat laptop terbuka. Indeks Drive/Vault dan cermin Telegram menunggu penghasil metadata. Dua tab terpisah untuk Bot 1 (3847 melalui SSH) dan Bot 2 (3848 lokal) tersedia lewat menu `pnpm dev`.
 
-Domain Bot 1 memakai Cloudflare Tunnel dan Access. [Login tunggal Owner](../DEPLOY.md#login-owner-melalui-cloudflare-access) tersedia di kode lokal dan menunggu pemasangan operator. Pertahankan SSH sebagai cadangan.
+Owner sudah mengonfirmasi [login tunggal](../DEPLOY.md#login-owner-melalui-cloudflare-access) di [dashboard Bot 1](https://bot.muhayara.my.id/) tanpa memasukkan token kedua. Pertahankan SSH dengan token sebagai cadangan.
 
 - Service terpisah `wa-bot-dashboard.service`, `node:http`, HTML dan CSS minimal tanpa framework. Target RAM 25–40 MiB, `MemoryMax=96M`.
 - Akses lewat SSH port-forward: `ssh -L 3847:127.0.0.1:3847 <host-vps>`. Jalur domain menggunakan Cloudflare Tunnel.
 - Bind hanya `127.0.0.1`, hanya baca, tanpa tombol restart atau hapus. Database dibuka dengan `new DatabaseSync(path, { readOnly: true })`.
-- Pasang header `Content-Security-Policy`, `nosniff`, `X-Frame-Options: DENY`, `no-referrer`, `no-store`, batasi koneksi, dan `DASHBOARD_TOKEN` opsional.
-- Tidak pernah membaca `.env`, `auth.db`, token, nomor, atau JID penuh.
+- Pertahankan header keamanan, batas koneksi dan validasi akses untuk halaman maupun seluruh API.
+- Server tidak memuat `.env` atau `auth.db`. Token dan JWT hanya untuk autentikasi. Jangan tampilkan kredensial, nomor atau JID pada panel, data statistik maupun log.
 
 | Panel | Isi |
 |---|---|
-| Service | Status Bot #1, uptime, restart, profil browser, RAM, swap, disk |
-| Kesehatan | Backup lokal, Drive, dan cermin Telegram, waktu verifikasi, heartbeat, file temp |
-| Telemetri | Sukses, gagal, ditolak, alert, top 10 command, rata-rata dan P95, filter kategori, 24 jam dan 7 hari |
-| Kuota | CloudConvert, Groq, iLoveAPI, Gemini, HTTP 429, cooldown, kesehatan provider |
-| Indeks | Cari metadata Drive dan Vault (nama, ukuran, tag, waktu) |
-| Insiden | Data yang sama dengan `.errors` |
+| Ringkasan | Aktivitas, sukses, insiden, penolakan, alert, perintah teratas, rata-rata dan P95. Filter kategori dan periode 24 jam atau 7 hari |
+| Insiden | Pusat insiden di Bot 2 dengan filter, 20 kelompok per halaman, detail sesuai permintaan serta perbandingan periode dan versi |
+| Layanan | WhatsApp, tunnel, heartbeat, restart, RAM, swap, disk, file sementara dan laporan backup terakhir |
+| Kuota & API | Pemakaian API harian, HTTP 429, percobaan provider downloader, kegagalan, cadangan, P95 dan cooldown |
+| Indeks | Antarmuka pencarian tersedia. Isi Drive dan Vault masih menunggu sumber metadata |
 
 Rencana awal memuat panel log mentah yang disensor otomatis. Di sini diganti panel insiden, karena sensor pola bisa meloloskan data dan log asli sudah bisa dibaca lewat `journalctl` di SSH.
+
+### 3.3 Bagian C. Pengembangan dashboard
+
+**Tahap pertama diterapkan lokal, tahap lanjutan masih usulan.** Targetnya Owner bisa membuka dashboard di HP dan dalam dua menit mengetahui perintah mana yang paling sering bermasalah, tahap yang gagal, serta apakah hasilnya membaik setelah pembaruan. Manfaatkan lima tab yang ada. Dashboard tetap hanya baca dan tidak mengirim DM otomatis.
+
+#### Ketepatan angka dan Pusat insiden
+
+**Diperbaiki di Bot 2.** [Pembaca jurnal](../src/dashboard/issues.ts) menghitung kelompok terbuka sebelum pembatasan halaman. [Uji regresi](../tests/dashboard.test.ts) dengan 100 kelompok terbaru selesai dan satu kelompok lama terbuka kini menghasilkan 1 kelompok terbuka. [Antarmuka](../dashboard/dashboard.js) menandai sampel di bawah 20 permintaan dan membatasi daftar menjadi 20 kelompok per halaman.
+
+- Hitung total kelompok terbuka di server untuk seluruh periode dan kategori terpilih. Terapkan filter status, perintah, ID insiden, provider dan kode sebelum membatasi halaman. Sediakan urutan terbanyak atau terbaru dengan urutan ID yang konsisten bila nilainya sama. Ambil detail hanya ketika dibuka.
+- Di Ringkasan, tampilkan tiga masalah terbuka dengan kejadian terbanyak. Ketuk satu baris untuk membuka Insiden dengan filter tetap aktif. Tampilkan jumlah kejadian, jumlah permintaan perintah itu, waktu terakhir, tahapan, kode, dan saran pemeriksaan. Bedakan fakta yang tercatat dari dugaan penyebab. Sediakan salin `.errors <ID>` untuk tindak lanjut di DM Owner.
+- Gunakan [jurnal yang ada](../src/services/health/incidents.ts) tanpa migrasi untuk membandingkan periode sebelumnya dan dua versi terakhir yang punya sampel untuk perintah tersebut. Hitung satu hasil akhir per permintaan meski beberapa provider dicoba. Sesuai `.errors`, insiden meliputi gagal, parsial, belum terkonfirmasi dan antrean penuh. Cadangan yang berhasil masuk sukses. Pisahkan pembatalan dan penolakan.
+- Contoh sintetis untuk `.dl` dengan penyebab yang sama. Versi A mengalami 8 kejadian dari 40 permintaan (20%), versi B mengalami 4 dari 10 (40%). Tampilkan kedua pecahan beserta peringatan sampel kecil. Jangan simpulkan pembaruan sebagai penyebab. Tandai versi tak dikenal, data terpotong dan pembanding kosong.
+
+**Lulus bila** contoh 101 kelompok menghasilkan 1 terbuka yang bisa ditemukan, status selesai yang kambuh muncul kembali, dan angka cocok dengan jurnal pada rentang serta perintah yang sama. Bila jurnal tidak tersedia, tampilkan keterbatasan data dan pertahankan ringkasan dari audit bila tersedia.
+
+#### Berikutnya, pantau provider dan backup
+
+| Panel | Pengembangan | Bukti yang diperlukan |
+|---|---|---|
+| Kuota & API | Tampilkan per platform berapa kali provider dicoba, memberi hasil, beralih ke cadangan dan menghasilkan kiriman. Tampilkan latensi, jumlah sampel, alasan gagal dan sisa cooldown | Perluas ringkasan [metrik provider](../src/services/downloader/provider-metrics.ts) dengan angka yang benar-benar tersedia. Pisahkan jumlah file dari jumlah permintaan. Sampel bergulir hingga 100 per rute dapat hilang saat restart. Jangan menjumlahkan ulang sampel yang tumpang tindih |
+| Layanan | Tampilkan umur backup lokal terverifikasi dan unggahan Drive terakhir yang berhasil, percobaan terakhir, keterlambatan jadwal dan riwayat manual atau mingguan | [Laporan backup](../scripts/backup-status.mjs) perlu menyimpan riwayat terbatas. Bedakan verifikasi lokal, unggahan, pemeriksaan salinan jarak jauh dan uji pemulihan. Hanya beri tanda berhasil jika ada bukti untuk langkah itu. Dashboard tidak menjalankan rclone |
+
+**Lulus bila** provider pertama gagal lalu cadangan mengirim satu file tercatat sebagai dua percobaan dan satu permintaan sukses. Backup lokal sukses dengan Drive gagal tetap menampilkan kegagalan terbaru dan tanggal unggahan sukses sebelumnya.
+
+#### Setelah itu, riwayat rilis dan grafik performa
+
+- **Riwayat rilis di Layanan.** Catat waktu, versi lama dan baru, hasil update serta versi yang benar-benar aktif menurut heartbeat. Bedakan update gagal, restart biasa dan koneksi WhatsApp pulih. Penanda versi terakhir dan waktu perintah pertama belum cukup untuk menyimpulkan waktu deploy. Gunakan catatan ringkas dari proses update, tanpa akses shell dari web.
+- **Grafik di Ringkasan.** Tambahkan tren CPU, RSS bot, RAM host, swap, volume, rasio insiden dan P95 untuk 24 jam, 7 dan 30 hari. Tandai rilis di grafik. Latensi mengukur pemrosesan bot hingga tahap yang dicatat audit. Waktu tampil di HP tidak terukur. Saat ini audit dibatasi 20.000 baris sebelum filter kategori, sehingga cakupan sampel perlu terlihat.
+- **Biaya penyimpanan.** Usulkan sampel per menit dari proses yang sudah berjalan, ringkasan per jam untuk periode panjang dan penyimpanan terpisah dengan batas awal 16 MiB termasuk WAL. Ukur dulu di Bot 2. Simpan puncak dan jumlah sampel. Gunakan histogram gabungan untuk perkiraan P95 jangka panjang, hindari merata-ratakan P95. Tampilkan jeda data bila bot mati atau retensi lebih pendek dari 30 hari.
+
+**Lulus bila** restart tidak menambah rilis palsu, lonjakan RAM tetap terlihat setelah agregasi, dan interval tanpa data terlihat kosong. Kegagalan pencatatan metrik tidak boleh menghentikan bot.
+
+#### Terakhir, aktivitas antrean saat ini
+
+Tampilkan jumlah pekerjaan berjalan, menunggu, umur tunggu terlama dan tahap per jenis pekerjaan yang sudah terpantau. Sertakan waktu sampel dan status kedaluwarsa. Jangan tampilkan isi pesan, URL media, nama grup atau identitas pengirim. Pertahankan pembaruan umum 30 detik. Jika perlu pembaruan 5–10 detik, gunakan ringkasan kecil terpisah ketika panel terlihat dan sumber cukup segar. Hindari membaca ulang seluruh audit tiap kali.
+
+**Lulus bila** pekerjaan selesai atau batal hilang dari hitungan, heartbeat lama tidak dianggap antrean kosong, dan pembaruan berhenti ketika tab tersembunyi atau dijeda.
+
+#### Verifikasi untuk setiap tahap setelah disetujui
+
+- Uji Bot 2 dengan beberapa grup sintetis dan skenario tanpa data, restart, sumber terlambat, kegagalan parsial dan pemulihan. Bandingkan RAM, CPU, waktu respons dashboard dan P95 perintah dengan beban yang sama sebelum dan sesudah perubahan.
+- Simulasikan 2 CPU dan 768 MiB untuk bot. Uji dashboard terpisah dengan batas [unit layanan](../deploy/systemd/wa-bot-dashboard.service) 96 MiB dan kuota CPU 30%. Ukur juga beban gabungan terhadap RAM host 887 MiB.
+- Periksa layar HP 320 dan 390 piksel serta desktop. Uji login tunggal Owner, penolakan akses tanpa autentikasi, token jalur SSH dan penyamaran data pada setiap respons API. Pertahankan isolasi Bot 1 dan Bot 2.
+- Kerjakan tiap tahap terpisah. Belum ada persetujuan untuk menambah layanan, mengubah konfigurasi VPS atau mengaktifkan indeks Drive/Vault.
 
 ## 4. Penyimpanan
 
@@ -336,7 +380,7 @@ Ini bukan jadwal. Gunakan untuk melihat apa yang ikut dikerjakan saat memilih sa
 
 ## 10. Yang belum diputuskan
 
-1. Fitur berikutnya setelah dashboard web dasar.
+1. Persetujuan untuk melanjutkan [bagian C](#33-bagian-c-pengembangan-dashboard) ke pemantauan provider dan backup.
 2. Berapa `MAX_MEDIA_MB` di VPS, dan untuk file di atasnya: dibagi per bagian atau diberi tautan.
 3. `.vault` masih diperlukan, atau cukup cermin backup dan stiker. Channel privatnya sudah ada atau belum.
 4. Sumber Radar dan siapa yang boleh menyetujui publikasi.

@@ -37,7 +37,7 @@
 
 ## Dashboard web
 
-[Login tunggal Cloudflare Access](../DEPLOY.md#login-owner-melalui-cloudflare-access) menunggu deploy dan setup satu kali oleh operator. Tes Bot 2 menggunakan JWT sintetis. [Panduan perbaikan keyring MySQL](../DEPLOY.md#memperbaiki-expkeysig-mysql-pada-ubuntu-noble) sudah tersedia. VPS hanya dibaca.
+Owner mengonfirmasi [login tunggal Cloudflare Access](../DEPLOY.md#login-owner-melalui-cloudflare-access) di Bot 1. [Pusat insiden](PLAN.md#33-bagian-c-pengembangan-dashboard) tersedia lokal sebelum commit. Uji Bot 2 menggunakan tiga grup sintetis. [Hasil uji dan batas pengukuran](../docs/history/2026-12.md#pusat-insiden-dashboard). [Panduan perbaikan keyring MySQL](../DEPLOY.md#memperbaiki-expkeysig-mysql-pada-ubuntu-noble) sudah tersedia. VPS hanya dibaca.
 
 [Dashboard hanya baca](../DEPLOY.md#dashboard-web-opsional) tersedia di Bot 1 dan Bot 2. Menu `pnpm dev` menyediakan dashboard lokal Bot 2 di 3848 (pilihan 3) dan tunnel SSH Bot 1 di 3847 (pilihan 4) dalam dua terminal. Mode demo dihapus. [Hasil uji](../docs/history/2026-12.md#dua-dashboard-bersamaan). Pencarian indeks nyata dan status cermin Telegram menunggu penghasil data.
 

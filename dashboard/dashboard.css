@@ -196,3 +196,41 @@ body:has(dialog[open]){overflow:hidden}
   .tools{align-items:flex-start;flex-wrap:nowrap}
   .segment button{flex:1}
 }
+
+/* Pusat insiden */
+#issues {scroll-margin-top:90px}
+#issues[aria-busy=true] {opacity:.65;pointer-events:none}
+#issueForm {display:grid;grid-template-columns:repeat(6,minmax(0,1fr)) auto;align-items:end;gap:12px}
+#issueForm label {min-width:0;color:var(--muted);font-size:.88rem}
+#issueForm input,#issueForm select {width:100%;margin-top:6px;padding-left:10px;color:var(--ink);background:var(--bg);font-size:.94rem;text-overflow:ellipsis}
+#issueForm svg:last-child {display:block;left:auto;top:19px;right:10px}
+.issueInfo,.pager {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;color:var(--muted);margin:18px 0 12px;font-size:.91rem}
+.issueInfo b,.issueInfo code {color:var(--ink)}
+.issueRow {display:grid;grid-template-columns:1fr 2fr 1.5fr 100px 16px;gap:14px;align-items:center;width:100%;padding:14px 4px;text-align:left;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.issueRow.brief {grid-template-columns:1fr 2fr 1.5fr 16px}
+.issueRow:hover {background:var(--field)}
+.issueRow b {font-family:monospace;color:var(--teal);font-size:1rem}
+.issueRow small {display:block;margin-top:3px;font-size:.86rem}
+.issueRow strong {font-weight:560}
+.issueRow .impact strong {color:var(--ink)}
+.issueRow svg {color:var(--muted)}
+.pager {margin-bottom:0;border-top:1px solid var(--line);padding-top:15px}
+.pager button:disabled {cursor:default}
+#details .issueInfo {border-radius:10px;background:var(--bg);padding:10px 12px}
+#details .row strong small {display:block}
+#details h3 {margin:18px 0 10px}
+@media(max-width:1050px) {
+  #issueForm {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media(max-width:760px) {
+  #issueForm {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  #issueForm input,#issueForm select {font-size:16px;height:44px;padding-right:26px}
+  #issueForm button {grid-column:1/-1}
+  .issueRow,.issueRow.brief {grid-template-columns:1fr auto;gap:8px}
+  .issueRow>span:first-child,.issueRow .impact {display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px}
+  .issueRow .chip,.issueRow.brief svg {grid-area:1/2;justify-self:end}
+  .issueRow>span:nth-child(2),.issueRow .impact {grid-column:1/-1}
+  .issueRow:not(.brief)>svg {display:none}
+  .issueRow small {margin:0}
+  .pager button {padding:0 10px}
+}

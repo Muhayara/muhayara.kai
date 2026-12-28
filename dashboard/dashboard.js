@@ -47,7 +47,7 @@ const more = (action,text) => `<button class="textLink" data-action="${action}">
 const table = (head,rows) => `<div class="table"><table><thead><tr>${head.map(h=>`<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
 const tr = cells => `<tr>${cells.map(c=>`<td>${c}</td>`).join("")}</tr>`;
 const route = () => Object.hasOwn(pages,location.hash.slice(1)) ? location.hash.slice(1) : "ringkasan";
-let data, token="", days=1, paused=false, loading, query="", issueFilter="all", chartObserver;
+let data, token="", days=1, paused=false, loading, query="", chartObserver;
 const main = $("#view");
 const modal = $("dialog");
 
@@ -138,17 +138,85 @@ function resources() {
 function ranking() {
   return data.top.length ? data.top.slice(0,5).map(([cmd,n])=>`<div class="top"><code>.${esc(cmd)}</code>${meter(100*n/data.top[0][1],"teal")}<b>${fmt(n)}</b></div>`).join("") : empty("Belum ada perintah.");
 }
-function issueRows(short) {
-  if (!data.issues) return empty("Jurnal insiden belum tersedia.");
-  const items=data.issues.rows.filter(r=>short || issueFilter==="all" || (issueFilter==="done")===r.resolved);
-  if (!items.length) return empty("Tidak ada insiden untuk filter ini.");
-  return `<div class="table"><table><thead><tr><th>Perintah</th><th>Penyebab</th><th class="hideSmall">Provider</th>
-    <th class="hideSmall">Jumlah</th>${short?"":"<th>Status</th>"}<th>Terakhir</th><th></th></tr></thead><tbody>`+
-    items.slice(0,short?5:100).map(r=>`<tr class="click" data-issue="${r.id}"><td><button class="command" aria-label="Detail ${r.id}, .${esc(r.cmd)}">.${esc(r.cmd)}</button></td>
-    <td><span class="chip ${r.code==="http_429"?"amber":r.resolved?"muted":"red"}">${esc(reasons[r.code]??r.code)}</span></td>
-    <td class="hideSmall muted">${esc(r.provider)}</td><td class="hideSmall">${fmt(r.n)}×</td>
-    ${short?"":`<td>${r.resolved?chip("Selesai","teal"):chip("Terbuka","amber")}</td>`}
-    <td class="muted">${data.now-r.last<86400000?time(r.last):date(r.last)}</td><td>${icon("right",15)}</td></tr>`).join("")+"</tbody></table></div>";
+const initialFilters = () => ({ status:"all", sort:"impact", page:1 });
+let filters=initialFilters(), listing, inspecting, pendingIssue;
+function ratio(n,total) {
+  return total && total>=n ? fmt(n)+" / "+fmt(total)+" · "+fmt(100*n/total,1)+"%" : fmt(n)+" kejadian · total tidak tersedia";
+}
+function issueRows(items,short=false) {
+  if (!items.length) return empty(short?"Tidak ada kelompok terbuka pada periode ini.":"Tidak ada insiden untuk filter ini.");
+  return items.map(r=>`<button class="issueRow${short?" brief":""}" data-issue="${r.id}">
+    <span><b>.${esc(r.cmd)}</b><small>${r.id}</small></span>
+    <span><strong>${esc(reasons[r.code]??r.code)}</strong><small>${esc(r.stage)} · ${esc(r.provider)}</small></span>
+    <span class="impact"><strong>${ratio(r.n,r.total)}</strong><small>${date(r.last)}</small></span>
+    ${short?"":r.resolved?chip("Selesai","teal"):chip("Terbuka","amber")}${icon("right",16)}
+  </button>`).join("");
+}
+function chooser(name,label,values) {
+  return `<label>${label}<span class="select"><select name="${name}">${values.map(([v,t])=>
+    `<option value="${esc(v)}" ${(filters[name]??"")===v?"selected":""}>${esc(t)}</option>`).join("")}</select>${icon("down",15)}</span></label>`;
+}
+function issuePage(list) {
+  const facet=(key,title,values)=>chooser(key,title,[["","Semua"],...[...new Set([...values,...(filters[key]?[filters[key]]:[])])]
+    .map(v=>[v,key==="cmd"?"."+v:v])]);
+  const pages=Math.max(1,Math.ceil(list.matched/list.pageSize));
+  return panel("Pusat insiden",`<form id="issueForm">
+    ${chooser("status","Status",[["all","Semua"],["open","Terbuka"],["done","Selesai"]])}
+    ${facet("cmd","Perintah",list.commands)}${facet("provider","Provider",list.providers)}${facet("code","Kode",list.codes)}
+    ${chooser("sort","Urutkan",[["impact","Terbanyak"],["latest","Terbaru"]])}
+    <label>ID insiden<input type="search" name="id" value="${esc(filters.id??"")}" maxlength="10" pattern="[Ee][a-zA-Z0-9]{3,9}" title="Contoh E001" placeholder="E001" autocomplete="off"></label>
+    <button class="primary">Cari</button></form>
+    <div class="issueInfo"><b>${fmt(list.matched)} kelompok</b><span>Kejadian / permintaan perintah · terakhir dalam WIB</span></div>
+    ${issueRows(list.rows)}
+    ${pages>1?`<div class="pager"><button class="primary" data-step="-1" ${list.page<=1?"disabled":""}>Kembali</button>
+    <span>${fmt(list.page)} / ${fmt(pages)}</span><button class="primary" data-step="1" ${list.page>=pages?"disabled":""}>Lanjut</button></div>`:""}`,
+    '<button class="textLink" data-action="reset">Atur ulang</button>');
+}
+async function readIssueApi(path,params,controller) {
+  const q=new URLSearchParams({days:data.days,category:data.category,...params});
+  const response=await fetch("/api/"+path+"?"+q,{
+    signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]),
+    headers:token?{Authorization:"Bearer "+token}:{},cache:"no-store",redirect:"error",
+  });
+  if (response.status===401 || response.status===403) {
+    if (!controller.signal.aborted) {
+      modal.close();
+      data=null;
+      main.replaceChildren();
+      $("#details").replaceChildren();
+      $("#status").innerHTML=chip("Akses ditolak","red");
+      $("#stamp").textContent="Sesi tidak tersedia";
+      $("#error").textContent="Muat ulang dashboard untuk masuk kembali.";
+      $("#error").hidden=false;
+      token="";
+    }
+    throw Error();
+  }
+  if (!response.ok) throw Error();
+  return response.json();
+}
+async function loadIssues(focusName) {
+  listing?.abort();
+  const request=listing=new AbortController(), box=$("#issues");
+  box.setAttribute("aria-busy","true");
+  try {
+    const list=await readIssueApi("issues",filters,request);
+    if (request.signal.aborted || !box.isConnected) return;
+    if (!list) { box.innerHTML=empty("Jurnal insiden belum tersedia."); return; }
+    if (!list.rows.length && list.page>1) { filters.page=1; return loadIssues(); }
+    box.innerHTML=issuePage(list);
+    if (focusName) $("#issueForm").elements.namedItem(focusName)?.focus({preventScroll:true});
+  } catch {
+    if (!request.signal.aborted && box.isConnected) {
+      box.innerHTML=empty("Daftar tidak dapat dimuat. Perbarui dashboard atau masuk kembali.");
+    }
+  } finally { if (request===listing) box.removeAttribute("aria-busy"); }
+}
+function applyFilters(form,focusName) {
+  if (!form.reportValidity()) return;
+  filters=initialFilters();
+  for (const [key,value] of new FormData(form)) if (value) filters[key]=key==="id"?value.toUpperCase():value;
+  loadIssues(focusName);
 }
 function summary() {
   const points=data.series??[];
@@ -158,14 +226,14 @@ function summary() {
     card("Total perintah","command","sky",fmt(total),"",fmt(ok)+" berhasil",points.map(p=>p.total)),
     card("Tingkat sukses","ok","teal",total?fmt(ok/total*100,1)+"%":"—","","Dari semua perintah",points.map(p=>p.total?p.ok/p.total*100:0)),
     card("Latensi P95","clock","purple",fmt(data.p95),data.p95!=null?"ms":"","Rata-rata "+fmt(data.mean)+" ms",points.map(p=>p.p95)),
-    card("Insiden","insiden","red",fmt(bad),"",fmt(data.issues?.rows.filter(r=>!r.resolved).length)+" kelompok terbuka",points.map(p=>p.failed)),
+    card("Insiden","insiden","red",fmt(bad),"",fmt(data.issues?.open)+" kelompok terbuka",points.map(p=>p.failed)),
   ].join("");
   const plot=total?'<div class="chart"></div>':empty(data.series?"Belum ada perintah pada periode ini.":"Telemetri belum tersedia.");
   const legend='<div class="legend"><span><i class="teal"></i> Berhasil</span><span><i class="red"></i> Gagal</span></div>';
   const foot=`<div class="chartFoot"><small>Ditolak<strong>${fmt(sum("denied"))}</strong></small><small>Alert global<strong>${fmt(data.alerts)}</strong></small>
     ${total?more("series","Lihat data"):""}</div>`;
   return `<div class="cards">${cards}</div><div class="grid">${panel("Aktivitas perintah",plot+foot,legend)}${resources()}
-    ${panel("Insiden terbaru",issueRows(true),link("insiden","Lihat semua"))}
+    ${panel("Insiden terbuka terbanyak",data.issues?issueRows(data.issues.rows,true):empty("Jurnal insiden belum tersedia."),link("insiden","Lihat semua"))}
     ${panel("Perintah teratas",ranking(),data.top.length?more("top","Lihat semua"):"")}</div>`;
 }
 function servicePage() {
@@ -202,21 +270,76 @@ function show(title,body) {
   modal.showModal();
   modal.scrollTop=0;
 }
+function comparison(r) {
+  const value=v=>v.incomplete ? '<span class="amber">Data tidak lengkap</span>' : v.total ? ratio(v.n,v.total)+(v.total<20?' <small class="amber">Sampel kecil</small>':"") :
+    v.n ? ratio(v.n,v.total) : "Belum ada data";
+  const change=(a,b)=>{
+    if (!a || !b || a.incomplete || b.incomplete || a.total<20 || b.total<20) return "";
+    const delta=100*(a.n/a.total-b.n/b.total);
+    const trend=Math.abs(delta)<0.05?"Stabil":(delta>0?"Naik ":"Turun ")+fmt(Math.abs(delta),1)+" poin persentase";
+    return row("Perubahan rasio",trend);
+  };
+  const period=data.days===1?"24 jam":"7 hari";
+  const partial=!r.historyStart || r.historyStart>r.since-(r.until-r.since);
+  const [latest,before]=r.versions;
+  const comparable=before && latest.last!==before.last && r.versions.every(v=>/^[a-f0-9]{7,10}$/.test(v.build));
+  const label=v=>v.build==="unknown"?"Tidak diketahui":v.build==="dev"?"Pengembangan":v.build;
+  return `<h3>Frekuensi masalah ini</h3>
+    <p class="muted">Kejadian kelompok ini dibagi semua permintaan .${esc(r.cmd)}. Sampel di bawah 20 permintaan masih kecil.</p>
+    ${row(period+" terakhir",value(r.current))}${row(period+" sebelumnya",value(r.previous))}
+    ${partial?'<p class="amber">Riwayat belum mencakup seluruh rentang perbandingan.</p>':change(r.current,r.previous)}
+    <p class="muted">Periode aktif mencakup ${fmt(r.current.denied)} penolakan dan ${fmt(r.current.cancelled)} pembatalan. Keduanya tidak dihitung sebagai insiden.</p>
+    <h3>Versi terakhir di jurnal</h3>
+    ${r.versions.map(v=>row(esc(label(v)),value(v))).join("")}
+    ${r.versions.length<2?'<p class="muted">Belum ada versi pembanding.</p>':comparable?change(latest,before):'<p class="amber">Urutan versi tidak dapat dipastikan.</p>'}
+    <p class="muted">Menggunakan seluruh riwayat tersimpan, tanpa filter waktu. Perbedaan angka saja belum membuktikan penyebabnya.</p>`;
+}
+async function inspectIssue(id) {
+  inspecting?.abort();
+  const request=inspecting=new AbortController();
+  show(id,empty("Memuat detail…"));
+  try {
+    const r=await readIssueApi("issue",{id},request);
+    if (!request.signal.aborted && modal.open) {
+      if (r) incident(r);
+      else $("#details").innerHTML=empty("Insiden tidak tersedia dalam periode ini. Perbarui daftar.");
+    }
+  } catch {
+    if (!request.signal.aborted && modal.open) {
+      $("#details").innerHTML=empty("Detail tidak dapat dimuat. Perbarui dashboard atau masuk kembali.");
+    }
+  }
+}
+modal.onclose=()=>inspecting?.abort();
+$("#details").onclick=async e=>{
+  const btn=e.target.closest("[data-copy]");
+  if (!btn) return;
+  try { await navigator.clipboard.writeText(".errors "+btn.dataset.copy); btn.textContent="Tersalin"; }
+  catch { btn.textContent="Salin manual dari teks di samping"; }
+};
 function incident(r) {
-  show(`${r.id} · .${r.cmd}`,row("Status",r.resolved?"Selesai":"Terbuka")+row("Penyebab",esc(r.code))+
-    row("Tahap",esc(r.stage))+row("Provider",esc(r.provider))+row("Kejadian",fmt(r.n)+"×")+row("Pertama dalam periode",date(r.first))+
-    `<p>${esc(r.guidance??"Periksa tahap terakhir dan status layanan terkait.")}</p><h3>Kejadian terakhir</h3>`+
+  show(`${r.id} · .${r.cmd}`,row("Status",r.resolved?"Selesai":"Terbuka")+row("Kode tercatat",esc(r.code))+
+    row("Tahap",esc(r.stage))+row("Provider",esc(r.provider))+row("Kejadian",fmt(r.n)+"×")+row("Terakhir",date(r.last))+row("Pertama dalam periode",date(r.first))+
+    `<h3>Saran pemeriksaan</h3><p>${esc(r.guidance??"Periksa tahap terakhir dan status layanan terkait.")}</p><div class="issueInfo">DM Owner <code>.errors ${r.id}</code><button class="primary" data-copy="${r.id}">Salin</button></div>${comparison(r)}<h3>Kejadian terakhir</h3>`+
     r.events.map(e=>{
       const d=e.detail;
       return `<div class="event">${date(e.at)} · ${esc(e.outcome)} · build ${esc(e.build)}${d?`
       <div class="line">${fmt(d.ms)} ms · RAM ${fmt(d.rss)} MiB · Konfirmasi ${fmt(d.confirmed)}/${fmt(d.expected)}</div>
       ${d.stages.map(s=>row(esc(s.label),fmt(s.ms)+" ms")).join("")}
+      ${d.omitted?`<p class="muted">${fmt(d.omitted)} percobaan awal tidak ditampilkan.</p>`:""}
       ${d.attempts.map(a=>row(esc(a.provider)+(a.fallback?" · cadangan":""),esc(a.code)+" · "+fmt(a.ms)+" ms")).join("")}`:""}</div>`;
-    }).join("")+`<p class="muted">Detail di DM Owner <code>.errors ${r.id}</code></p>`);
+    }).join(""));
 }
 main.onclick=e=>{
   const id=e.target.closest("[data-issue]")?.dataset.issue, action=e.target.closest("[data-action]")?.dataset.action;
-  if (id) incident(data.issues.rows.find(r=>r.id===id));
+  if (id && route()==="ringkasan") {
+    filters={...initialFilters(),status:"open"};
+    pendingIssue=id; location.hash="insiden"; return;
+  }
+  if (id) inspectIssue(id);
+  if (action==="reset") { filters=initialFilters(); loadIssues(); }
+  const step=e.target.closest("[data-step]")?.dataset.step;
+  if (step) { filters.page+=Number(step); loadIssues(); $("#issues").scrollIntoView({block:"start"}); }
   if (action==="top") show("10 perintah teratas",table(["Perintah","Jumlah"],data.top.map(([cmd,n])=>tr(["."+esc(cmd),fmt(n)])).join("")));
   if (action==="series") show("Aktivitas perintah",`<p>Interval ${data.days===1?1:6} jam WIB. Gagal mencakup hasil parsial, antrean penuh dan kiriman tanpa konfirmasi. Total juga mencakup input keliru, pembatalan dan pembatasan.</p>`+
     table(["Mulai","Total","Berhasil","Gagal","Ditolak","P95"],data.series.map(p=>tr([date(p.at),fmt(p.total),fmt(p.ok),fmt(p.failed),fmt(p.denied),p.p95==null?"—":fmt(p.p95)+" ms"])).join("")));
@@ -225,8 +348,9 @@ $("#close").onclick=()=>modal.close();
 main.oninput=e=>{
   if (e.target.id==="search") { query=e.target.value; $("#items").innerHTML=indexRows(); }
 };
+main.onsubmit=e=>{e.preventDefault(); applyFilters(e.target,"id");};
 main.onchange=e=>{
-  if (e.target.id==="issueFilter") { issueFilter=e.target.value; $("#issues").innerHTML=issueRows(false); }
+  if (e.target.matches("#issueForm select")) applyFilters(e.target.form,e.target.name);
 };
 function navigate() {
   const page=route();
@@ -250,16 +374,20 @@ function render() {
     if (data.sampled) notes.push("Audit dibatasi ke 20.000 perintah terbaru.");
     if (s.missed) notes.push(fmt(s.missed)+" catatan terlewat sejak restart.");
   }
-  if (page==="insiden" && data.issues?.truncated) notes.push("Menampilkan 100 kelompok insiden terbaru.");
+
   const views={
     ringkasan:summary,layanan:servicePage,kuota:quotaPage,
-    insiden:()=>panel("Kelompok insiden",`<div id="issues">${issueRows(false)}</div>`,
-      '<label class="select"><select id="issueFilter" aria-label="Status insiden"><option value="all">Semua status</option><option value="open">Terbuka</option><option value="done">Selesai</option></select>'+icon("down",16)+"</label>"),
+    insiden:()=>`<div id="issues" aria-live="polite">${empty(data.issues?"Memuat insiden…":"Jurnal insiden belum tersedia.")}</div>`,
     indeks:()=>panel("Indeks Drive & Vault",data.index?`<div id="items">${indexRows()}</div>`:empty("Indeks belum terhubung. Metadata akan muncul setelah sumber Drive atau Vault tersedia."),
       data.index?'<input type="search" placeholder="Cari nama, sumber, atau tag" aria-label="Cari metadata" id="search">':""),
   };
   main.innerHTML=notes.map(n=>`<p class="note">${n}</p>`).join("")+views[page]();
-  if ($("#issueFilter")) $("#issueFilter").value=issueFilter;
+  listing?.abort();
+  if ($("#issues") && data.issues) {
+    loadIssues();
+    if (pendingIssue) inspectIssue(pendingIssue);
+  }
+  pendingIssue=null;
   if ($("#search")) $("#search").value=query;
   if ($(".chart")) {
     chartObserver=new ResizeObserver(entries=>drawChart(entries[0].target));
@@ -287,6 +415,7 @@ async function update() {
     if (!r.ok) throw new Error();
     const result=await r.json();
     if (request!==loading) return;
+    if (data && (data.days!==result.days || data.category!==result.category)) filters=initialFilters();
     data=result;
     $("#auth").hidden=$("#error").hidden=true;
     render();
