@@ -1,8 +1,29 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { CommandPerf, markCommandFailure, markFirstResponse, measure } from "../../src/services/health/command-perf.js";
+import { CommandPerf, markCommandFailure, markFirstResponse, measure, preparationNotice } from "../../src/services/health/command-perf.js";
 import { MediaJobQueue } from "../../src/services/media-job-queue.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
+
+it("uses only recent successful interactive first responses for the five-minute P95", async () => {
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const perf = new CommandPerf();
+  const sample = (name: string, delay: number, fail = false) => perf.track(name, async () => {
+    await preparationNotice(async () => markFirstResponse());
+    now += delay;
+    markFirstResponse();
+    if (fail) markCommandFailure();
+  });
+  await sample("dl", 30_000);
+  await sample("info", 9000, true);
+  for (let i = 1; i <= 19; i++) await sample("ping", i * 100);
+  expect(perf.recentResponseP95Ms()).toBeUndefined();
+  await sample("help", 8000);
+  expect(perf.recentResponseP95Ms()).toBe(1900);
+  now += 300_000;
+  expect(perf.recentResponseP95Ms()).toBeUndefined();
+  expect(perf.report(".", "ping")).toContain("19 • 0");
+});
 
 it("reports nearest-rank P50/P95 for the last 100 commands, counting handled and thrown failures", async () => {
   const perf = new CommandPerf();

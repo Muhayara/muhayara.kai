@@ -229,6 +229,9 @@ export function resolveAuditFilterPreset(
   }
 }
 
+const dayMs = 86_400_000;
+const batchSize = 250;
+
 export class AuditService {
   private readonly store: BotDatabase;
   private readonly logger?: Logger;
@@ -237,6 +240,7 @@ export class AuditService {
   private readonly deniedWindowMs: number;
   private readonly alertCooldownMs: number;
   private readonly retentionDays: number;
+  private retentionTimer?: NodeJS.Timeout;
 
   private readonly alertCooldownByActor = new LRUCache<string, number>({
     max: 1_000,
@@ -257,13 +261,41 @@ export class AuditService {
     this.notifyOwnerFn = fn;
   }
 
-  public purgeExpired(): number {
-    try {
-      return this.store.purgeOldAuditLogs(this.retentionDays);
-    } catch (err) {
-      this.logger?.warn({ err: String(err) }, "Gagal memangkas audit_logs lama");
-      return 0;
-    }
+  public startRetention(): void {
+    if (this.retentionTimer) return;
+    this.sweep();
+  }
+
+  public stopRetention(): void {
+    clearTimeout(this.retentionTimer);
+    this.retentionTimer = undefined;
+  }
+
+  // One timer per database. Fix the cutoff for the entire run and yield
+  // between transactions so the socket and other SQLite users can progress.
+  private sweep(): void {
+    const cutoff = Date.now() - this.retentionDays * dayMs;
+    const started = performance.now();
+    let deleted = 0;
+    const step = () => {
+      try {
+        const n = this.store.purgeAuditBatch(cutoff, batchSize);
+        deleted += n;
+        if (n === batchSize) {
+          this.retentionTimer = setTimeout(step, 25).unref();
+          return;
+        }
+        this.logger?.info({ deleted, retentionDays: this.retentionDays, ...this.store.fileSizes() },
+          "Pembersihan audit selesai");
+      } catch {
+        this.logger?.warn({ deleted }, "Pembersihan audit terhenti, coba ulang dalam satu jam");
+        this.retentionTimer = setTimeout(() => this.sweep(), 3_600_000).unref();
+        return;
+      }
+      const delay = Math.max(1, dayMs - (performance.now() - started));
+      this.retentionTimer = setTimeout(() => this.sweep(), delay).unref();
+    };
+    step();
   }
 
   public record(params: RecordAuditParams): number | null {

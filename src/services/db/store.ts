@@ -1084,9 +1084,12 @@ export class BotDatabase {
     return Number(row?.cnt ?? 0);
   }
 
-  public purgeOldAuditLogs(retentionDays: number = 90): number {
-    const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
-    const res = this.sqlite.prepare(`DELETE FROM audit_logs WHERE ts_ms < ?`).run(cutoffMs);
+  public purgeAuditBatch(cutoffMs: number, limit: number): number {
+    if (!Number.isSafeInteger(limit) || limit <= 0) throw new RangeError("Invalid audit batch size");
+    // The subquery uses idx_audit_logs_ts, including when timestamps tie.
+    const res = this.sqlite.prepare(`DELETE FROM audit_logs WHERE id IN (
+      SELECT id FROM audit_logs WHERE ts_ms < ? ORDER BY ts_ms, id LIMIT ?
+    )`).run(cutoffMs, limit);
     return Number(res.changes);
   }
 
@@ -1316,28 +1319,11 @@ export class BotDatabase {
       journalMode = "error";
     }
 
-    let dbSizeBytes = 0;
-    let walSizeBytes = 0;
-    if (this.resolvedDbPath) {
-      try {
-        if (fs.existsSync(this.resolvedDbPath)) {
-          dbSizeBytes = fs.statSync(this.resolvedDbPath).size;
-        }
-        const walPath = `${this.resolvedDbPath}-wal`;
-        if (fs.existsSync(walPath)) {
-          walSizeBytes = fs.statSync(walPath).size;
-        }
-      } catch {
-        // Ignore stat errors
-      }
-    }
-
     return {
       ok,
       message,
       journalMode,
-      dbSizeBytes,
-      walSizeBytes,
+      ...this.fileSizes(),
       tableCounts: {
         whitelistedUsers: this.countRowsInTable("whitelisted_users"),
         whitelistedGroups: this.countRowsInTable("whitelisted_groups"),
@@ -1348,6 +1334,15 @@ export class BotDatabase {
         aiSessions: this.countRowsInTable("ai_sessions"),
       },
     };
+  }
+
+  public fileSizes() {
+    const size = (suffix: string) => {
+      if (!this.resolvedDbPath) return 0;
+      try { return fs.statSync(this.resolvedDbPath + suffix).size; }
+      catch { return 0; }
+    };
+    return { dbSizeBytes: size(""), walSizeBytes: size("-wal") };
   }
 
   public upsertProfileName(

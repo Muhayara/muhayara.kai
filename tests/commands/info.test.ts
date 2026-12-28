@@ -3,6 +3,7 @@ import * as system from "../../src/utils/system-info.js";
 import { createInfoCommand } from "../../src/commands/general/info.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
 import { CommandRegistry } from "../../src/core/registry.js";
+import { CommandRouter } from "../../src/core/router.js";
 import type { BotContext } from "../../src/core/types.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 
@@ -130,6 +131,57 @@ describe("createInfoCommand", () => {
     expect(out).toContain("⌗ `!menu`");
   });
 
+  it("Bot 2: reports current load in three groups, then returns to normal without a restart", async () => {
+    const unit = 1024 ** 2;
+    const snapshot = { ...await system.collectSystemSnapshot(), processCpuPercent: 0, eventLoopLagMs: 0 };
+    vi.spyOn(system, "collectSystemSnapshot").mockResolvedValue(snapshot);
+    const memory = { current: 750 * unit, inactive: 300 * unit, limit: 768 * unit };
+    const queue = { name: "Media", queued: 0, running: 1, oldestMs: 60_000 };
+    const load = { memory, queues: [queue], responseP95Ms: 0 };
+    registry.register(createInfoCommand({
+      botName: "Muhayara.Kai", prefixes: ["."], dmOnly: true, accessMode: "whitelist",
+      ownersCount: 1, startedAtMs: Date.now(), registry, store: db, getLoad: () => load,
+      getConnectionStatus: () => ({ connected: true, botUserJid: null, reconnectCount: 0 }),
+    }));
+    const router = new CommandRouter({ registry, store: db, accessMode: "whitelist", prefixes: ["."] });
+    const groups = ["101@g.us", "102@g.us", "103@g.us"];
+    for (const jid of groups) db.addWhitelistedGroup({ jid, addedBy: "owner", name: "test" });
+    const check = async (level: string) => {
+      await Promise.all(groups.map(async chatId => {
+        const replies: string[] = [];
+        await router.dispatch(buildMockCtx({ chatId, isGroup: true, text: ".info" }, replies));
+        expect(replies[0]).toContain("> Performa: " + level);
+      }));
+    };
+    await check("Normal");
+    snapshot.processCpuPercent = 75;
+    await check("Sedang");
+    snapshot.processCpuPercent = 90;
+    await check("Sibuk");
+    snapshot.processCpuPercent = 0;
+    memory.inactive = 0;
+    await check("Sibuk");
+    memory.current = 576 * unit;
+    await check("Sedang");
+    memory.current = 200 * unit;
+    queue.queued = 1;
+    await check("Sibuk");
+    queue.oldestMs = 5000;
+    await check("Sedang");
+    queue.queued = 0;
+    load.responseP95Ms = 5000;
+    await check("Sibuk");
+    load.responseP95Ms = 1500;
+    await check("Sedang");
+    load.responseP95Ms = 0;
+    snapshot.eventLoopLagMs = 20;
+    await check("Sedang");
+    snapshot.eventLoopLagMs = 100;
+    await check("Sibuk");
+    snapshot.eventLoopLagMs = 0;
+    await check("Normal");
+  });
+
   it("strictly blocks non-owner and non-whitelisted callers even if invoked directly", async () => {
     const infoCmd = createInfoCommand({
       botName: "Muhayara.Kai",
@@ -160,4 +212,36 @@ describe("createInfoCommand", () => {
     await infoCmd.run(strangerCtx, [], "");
     expect(replies).toHaveLength(0);
   });
+});
+
+it("forgets long uptime, weights each delay sample and includes the live second without consuming it", () => {
+  const window = new system.RuntimeWindow();
+  const at = 14 * 86_400_000;
+  const idle = { at, cpuUs: 0, count: 50, meanNs: 20e6 };
+  expect(window.read({ ...idle, count: 0, meanNs: NaN }, 2)).toEqual({ lagMs: undefined, cpuPercent: undefined });
+  for (let i = -120; i <= 0; i++) window.push({ ...idle, at: at + i * 1000 });
+  for (let i = 1; i <= 59; i++) {
+    window.push({ at: at + i * 1000, cpuUs: i * 1_800_000, count: 8, meanNs: 125e6 });
+  }
+  const live = { at: at + 60_000, cpuUs: 108_000_000, count: 4, meanNs: 250e6 };
+  const result = window.read(live, 2);
+  expect(result.lagMs).toBeCloseTo(60_000 / (59 * 8 + 4) - 20);
+  expect(result.cpuPercent).toBe(90);
+  expect(window.read(live, 2)).toEqual(result);
+  expect(window.read({ ...idle, at: at + 121_000 }, 2)).toEqual({ lagMs: 0, cpuPercent: undefined });
+});
+
+it("starts and stops the runtime sampler idempotently", () => {
+  vi.useFakeTimers();
+  try {
+    system.startRuntimeMonitor();
+    system.startRuntimeMonitor();
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(65_000);
+    system.stopRuntimeMonitor();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    system.stopRuntimeMonitor();
+    vi.useRealTimers();
+  }
 });

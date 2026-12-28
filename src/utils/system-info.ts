@@ -18,6 +18,7 @@ export interface SystemSnapshot {
   readonly deviceUptimeMs: number;
   readonly batteryStatus: string;
   readonly eventLoopLagMs: number;
+  readonly processCpuPercent?: number;
   readonly botCpuUserSec: number;
   readonly botCpuSystemSec: number;
   readonly botRssBytes: number;
@@ -87,15 +88,78 @@ export function readBatteryStatus(): string {
   return "Tidak terdeteksi";
 }
 
-const loopHistogram = monitorEventLoopDelay({ resolution: 20 });
-loopHistogram.enable();
+const resolution = 20;
+const loopHistogram = monitorEventLoopDelay({ resolution });
+type Reading = { at: number; cpuUs: number; count: number; meanNs: number };
 
-export async function measureEventLoopLagMs(): Promise<number> {
-  const meanNs = loopHistogram.mean;
-  if (Number.isFinite(meanNs) && meanNs > 0) {
-    const lagMs = Math.max(0, meanNs / 1e6 - 20);
-    return Number(lagMs.toFixed(2));
+// Completed one-second buckets, plus the live histogram. Readers never reset
+// one another's measurements. Time is monotonic even if the wall clock changes.
+export class RuntimeWindow {
+  private readonly samples: Reading[] = [];
+
+  push(sample: Reading) {
+    this.samples.push(sample);
+    while (this.samples.length > 61 || this.samples[0]!.at < sample.at - 60_000) this.samples.shift();
   }
+
+  read(live: Reading, cores: number) {
+    let baseline: Reading | undefined;
+    let count = 0;
+    let sumNs = 0;
+    for (const row of [...this.samples, live]) {
+      const age = live.at - row.at;
+      if (age < 0 || age > 60_000) continue;
+      baseline ??= row;
+      if (age < 60_000 && row.count && Number.isFinite(row.meanNs)) {
+        count += row.count;
+        sumNs += row.meanNs * row.count;
+      }
+    }
+    const elapsed = baseline ? live.at - baseline.at : 0;
+    return {
+      lagMs: count ? Math.max(0, sumNs / count / 1e6 - resolution) : undefined,
+      // CPU as a share of available cores. Ignore very short startup spikes.
+      cpuPercent: baseline && elapsed >= 5_000
+        ? (live.cpuUs - baseline.cpuUs) / (elapsed * 10 * Math.max(1, cores)) : undefined,
+    };
+  }
+}
+
+let runtime: RuntimeWindow | undefined;
+let sampler: NodeJS.Timeout | undefined;
+
+function reading(): Reading {
+  const cpu = process.cpuUsage();
+  return { at: performance.now(), cpuUs: cpu.user + cpu.system, count: loopHistogram.count, meanNs: loopHistogram.mean };
+}
+
+export function startRuntimeMonitor() {
+  if (sampler) return;
+  const window = new RuntimeWindow();
+  runtime = window;
+  loopHistogram.reset();
+  loopHistogram.enable();
+  window.push(reading());
+  sampler = setInterval(() => {
+    window.push(reading());
+    loopHistogram.reset();
+  }, 1000);
+  sampler.unref();
+}
+
+export function stopRuntimeMonitor() {
+  clearInterval(sampler);
+  sampler = undefined;
+  runtime = undefined;
+  loopHistogram.disable();
+}
+
+function recentRuntime() {
+  return runtime?.read(reading(), os.availableParallelism());
+}
+
+export async function measureEventLoopLagMs(metrics = recentRuntime()): Promise<number> {
+  if (metrics?.lagMs !== undefined) return Number(metrics.lagMs.toFixed(2));
 
   // Fallback instan saat baru menyala (sebelum sampel histogram terkumpul)
   const start = performance.now();
@@ -125,7 +189,8 @@ export async function collectSystemSnapshot(): Promise<SystemSnapshot> {
 
   const mem = process.memoryUsage();
   const cpu = process.cpuUsage();
-  const eventLoopLagMs = await measureEventLoopLagMs();
+  const metrics = recentRuntime();
+  const eventLoopLagMs = await measureEventLoopLagMs(metrics);
 
   return {
     hostname: os.hostname(),
@@ -142,6 +207,7 @@ export async function collectSystemSnapshot(): Promise<SystemSnapshot> {
     deviceUptimeMs: os.uptime() * 1000,
     batteryStatus: readBatteryStatus(),
     eventLoopLagMs,
+    processCpuPercent: metrics?.cpuPercent,
     botCpuUserSec: Number((cpu.user / 1e6).toFixed(2)),
     botCpuSystemSec: Number((cpu.system / 1e6).toFixed(2)),
     botRssBytes: mem.rss,

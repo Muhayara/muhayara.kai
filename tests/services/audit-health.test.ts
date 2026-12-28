@@ -3,7 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { backupReport } from "../../src/services/health/backup-status.js";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Logger } from "pino";
 import { createHealthCommand } from "../../src/commands/owner/health.js";
 import { createLogExportCommand } from "../../src/commands/owner/logexport.js";
 import { createLogsCommand } from "../../src/commands/owner/logs.js";
@@ -35,6 +36,69 @@ describe("AAA / Syslog AuditService & Auto Security Alert", () => {
   afterEach(() => {
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("prunes only expired rows in batches across daily ticks, preserving the exact cutoff and live writes", () => {
+    vi.useFakeTimers();
+    const day = 86_400_000;
+    const now = Date.now();
+    const cutoff = now - 90 * day;
+    const info = vi.fn();
+    const audit = new AuditService({ store: db, logger: { info } as unknown as Logger });
+    const batch = vi.spyOn(db, "purgeAuditBatch");
+    const write = (tsMs: number) => db.insertAuditLog({ tsMs, actorId: "test", action: "COMMAND", status: "ok" });
+    try {
+      for (let i = 0; i < 601; i++) write(cutoff - 1);
+      write(cutoff);
+      write(cutoff + day);
+      audit.startRetention();
+      audit.startRetention();
+      expect(batch).toHaveBeenCalledTimes(1);
+      expect(db.queryAuditLogs().total).toBe(353);
+      write(now);
+      vi.advanceTimersByTime(25);
+      expect(db.queryAuditLogs().total).toBe(104);
+      vi.advanceTimersByTime(25);
+      expect(db.queryAuditLogs().rows.map(r => r.tsMs)).toEqual([now, cutoff + day, cutoff]);
+      expect(info).toHaveBeenCalledWith({ deleted: 601, retentionDays: 90, dbSizeBytes: 0, walSizeBytes: 0 }, expect.any(String));
+      vi.advanceTimersByTime(day - 51);
+      expect(db.queryAuditLogs().total).toBe(3);
+      vi.advanceTimersByTime(1);
+      expect(db.queryAuditLogs().rows.map(r => r.tsMs)).toEqual([now, cutoff + day]);
+      vi.advanceTimersByTime(day);
+      expect(db.queryAuditLogs().rows.map(r => r.tsMs)).toEqual([now]);
+      audit.stopRetention();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      audit.stopRetention();
+      batch.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a failed audit sweep after an hour and cancels work before closing SQLite", () => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    const audit = new AuditService({ store: db, logger: { warn } as unknown as Logger });
+    const batch = vi.spyOn(db, "purgeAuditBatch").mockImplementationOnce(() => { throw Error("private detail"); });
+    try {
+      for (let i = 0; i < 300; i++) db.insertAuditLog({ tsMs: 1, actorId: "test", action: "COMMAND", status: "ok" });
+      audit.startRetention();
+      expect(warn).toHaveBeenCalledOnce();
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("private detail");
+      vi.advanceTimersByTime(3_599_999);
+      expect(batch).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(1);
+      expect(db.queryAuditLogs().total).toBe(50);
+      audit.stopRetention();
+      vi.advanceTimersByTime(86_400_000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(batch).toHaveBeenCalledTimes(2);
+    } finally {
+      audit.stopRetention();
+      batch.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   function mockOwnerCtx(replies: string[], docs: OutboundMediaPayload[] = []): BotContext {

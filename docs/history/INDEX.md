@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Indikator .info mengikuti beban terkini dan audit dibersihkan bertahap setiap hari | [2026-12.md](2026-12.md#performa-terkini-dan-retensi-audit) |
 | 2026-12-28 | Hasil perintah, transfer gambar terbatas dan jadwal pengingat, 589 tes lulus | [2026-12.md](2026-12.md#hasil-perintah-transfer-gambar-dan-pengingat) |
 | 2026-12-28 | Jadwal tes .redact dengan dua worker dan verifikasi penolakan saat RAM terbatas | [2026-12.md](2026-12.md#tes-redact-dengan-dua-worker) |
 | 2026-12-28 | Konfirmasi moderasi grup, uji pemulihan backup dan penyatuan identitas PN/LID | [2026-12.md](2026-12.md#moderasi-grup-pemulihan-backup-dan-identitas) |

@@ -68,7 +68,19 @@ Buka satu kategori dengan `.menu media`, `.menu downloader`, `.menu ai`, `.menu 
 
 ### Informasi bot
 
-`.info` (alias `.status` dan `.runtime`) tersedia bagi Owner dan pengguna whitelist. Sapaan WIB dan jumlah perintah mengikuti `.menu`. Ringkasan memuat status koneksi, performa berdasarkan jeda event loop dan waktu aktif bot. Enam bagian berikutnya menampilkan informasi bot, performa, server, statistik akses, lima perintah teratas dan profil pemanggil. Identitas cukup berupa jenis pengenal tanpa nomor atau JID mentah.
+`.info` (alias `.status` dan `.runtime`) tersedia bagi Owner dan pengguna whitelist. Sapaan WIB dan jumlah perintah mengikuti `.menu`. Ringkasan memuat status koneksi, performa terkini dan waktu aktif bot. Enam bagian berikutnya menampilkan informasi bot, performa, server, statistik akses, lima perintah teratas dan profil pemanggil. Identitas cukup berupa jenis pengenal tanpa nomor atau JID mentah.
+
+Indikator **Performa** mengambil tingkat tertinggi dari sinyal yang tersedia. Jika semua di bawah ambang, hasilnya **Normal**. Batas berikut bersifat inklusif.
+
+| Sinyal | Sedang | Sibuk |
+|---|---:|---:|
+| Rata-rata jeda event loop, 60 detik terakhir | 20 ms | 100 ms |
+| CPU proses dibanding kapasitas inti yang tersedia, hingga 60 detik | 75% | 90% |
+| Penggunaan RAM layanan saat ini | 75% | 90% |
+| Waktu tunggu terlama di antrean aktif | 5 detik | 30 detik |
+| P95 balasan pertama perintah ringan, 5 menit terakhir | 1,5 detik | 5 detik |
+
+P95 memerlukan minimal 20 sampel sukses dari `.ping`, `.help` termasuk `.menu`, `.info`, `.mystats`, `.antrean` dan `.calc`. Waktu dihitung sejak pesan diterima bot hingga balasan pertama dikirim ke WhatsApp. Waktu tampil di HP tidak diukur. Indikator ini hanya memberi informasi dan tidak membatasi eksekusi perintah.
 
 Bar RAM Bot dan RAM server memakai 10 segmen ▰▱. Keduanya memakai total RAM server sebagai pembagi. RAM Bot mengukur RSS proses. Bar heap memakai 20 segmen █░ dan membandingkan heap terpakai dengan heap yang dialokasikan. Jika kapasitas tidak tersedia, persentase tidak ditampilkan.
 
@@ -162,7 +174,7 @@ Untuk `.addmember`, `.kick`, `.promote` dan `.demote`, bot hanya melaporkan suks
 | `.add`, `.wl` (alias `.whitelist`) | Kirim `.add` tanpa argumen atau kutipan untuk mendaftarkan grup tempat Owner mengetik. Gunakan `.wl add`, `.wl del` dan `.wl list` melalui DM Owner. |
 | `.errors` | DM Owner, di luar mode self. Lihat 24 jam, `.errors 7d` untuk tren atau `.errors mediafire` untuk satu command selama tujuh hari. Ringkasan menampilkan hingga 10 kelompok dengan yang terbuka lebih dulu. |
 | `.errors E001`, `.errors selesai E001`, `.errors export 7d` | Ganti E001 dengan ID laporan. Periksa detail, tandai selesai atau ambil CSV hingga 5.000 kelompok. Masalah yang terulang terbuka kembali. Tidak ada DM otomatis per insiden. |
-| `.logs`, `.logexport`, `.backup` | Audit, ekspor dan backup manual hanya lewat DM Owner. Lindungi hasil ekspor seperti data pribadi. |
+| `.logs`, `.logexport`, `.backup` | Audit, ekspor dan backup manual hanya lewat DM Owner. Saat mulai dan setiap 24 jam, bot membersihkan catatan audit berumur lebih dari 90 hari. Arsip backup dan ekspor lama tetap memiliki masa simpan sendiri. Lindungi hasil ekspor seperti data pribadi. |
 | `.health` | Diagnostik Owner. Gunakan DM untuk `perf`, `provider`, `resources`, `quota`, `backup` dan `clean`. Izin Owner pada perintah ini sendiri tidak memaksa DM. |
 | `.bl` | Kelola daftar grup yang diabaikan dalam mode self. |
 

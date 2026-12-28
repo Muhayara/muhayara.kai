@@ -401,6 +401,7 @@ Jika memakai cron, pastikan layanan cron aktif dan periksa dulu `crontab -l` ser
 - [Heartbeat](scripts/heartbeat.sh) memakai `HEALTHCHECK_PING_URL` dari lingkungan atau `.env`. Bila kosong, ping dilewati. Status berasal dari unit dan `wa-health.json` di samping database. Untuk lokasi khusus, atur `WA_HEALTH_FILE`. Toleransi awal dan rekoneksi bawaan `WA_RECONNECT_GRACE_MS=180000`. Status hilang sesudah masa awal, kedaluwarsa atau logout perlu diperiksa.
 - [Maintenance](scripts/maintain-server.sh) sudah memanggil backup. Jika dipilih, jadwalkan sebagai pengganti pekerjaan backup mingguan tersebut. Skrip dapat menjalankan pembaruan paket dengan sudo, mencoba memperbarui yt-dlp dan me-restart layanan bila versi Node berubah. Kode backup `2` masih memungkinkan maintenance berjalan. Tinjau hak akses dan dampak ke seluruh host sebelum mengaktifkannya.
 - [Batas journald](deploy/journald/wa-bot-journal.conf) berlaku pada jurnal **seluruh host** bila dipasang. Tinjau retensi layanan lain lebih dahulu. Batasi akses ke keluaran cron dan jurnal.
+- **Audit SQLite.** Timer internal aktif saat startup dan setiap 24 jam tanpa cron tambahan. Pada level log `info`, cari `Pembersihan audit selesai` untuk melihat jumlah baris terhapus serta ukuran database dan WAL dalam byte. SQLite dapat memakai ulang ruang kosong sehingga ukuran berkas belum tentu turun. Bot tidak menjalankan `VACUUM` otomatis. Jika pembersihan gagal, bot mencatat peringatan dan mencoba lagi satu jam kemudian.
 
 ### Migrasi cron root Bot 1
 

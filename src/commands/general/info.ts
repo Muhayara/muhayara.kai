@@ -4,12 +4,19 @@ import type { CommandRegistry } from "../../core/registry.js";
 import type { Command } from "../../core/types.js";
 import type { BotDatabase } from "../../services/db/store.js";
 import { botHeader, divider } from "../../utils/bot-header.js";
-import { collectSystemSnapshot } from "../../utils/system-info.js";
+import { collectSystemSnapshot, type SystemSnapshot } from "../../utils/system-info.js";
+import type { QueueSnapshot } from "../../services/health/health-service.js";
 
 export interface ConnectionStatusView {
   readonly connected: boolean;
   readonly botUserJid: string | null;
   readonly reconnectCount: number;
+}
+
+interface ServiceLoad {
+  queues: readonly QueueSnapshot[];
+  responseP95Ms?: number;
+  memory?: { current: number; inactive: number; limit?: number };
 }
 
 export interface InfoCommandOptions {
@@ -22,6 +29,7 @@ export interface InfoCommandOptions {
   readonly registry: CommandRegistry;
   readonly store: BotDatabase;
   readonly getConnectionStatus: () => ConnectionStatusView;
+  readonly getLoad?: () => ServiceLoad;
 }
 
 function formatDuration(ms: number): string {
@@ -43,10 +51,17 @@ function mb(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1);
 }
 
-function describeLagHealth(lagMs: number): string {
-  if (lagMs < 20) return "Normal";
-  if (lagMs < 100) return "Sedang";
-  return "Sibuk";
+function describePerformance(sys: SystemSnapshot, load?: ServiceLoad) {
+  const mem = load?.memory;
+  // Ignore reclaimable file cache. Keep the existing RAM bars relative to the host.
+  const ram = mem?.limit ? (mem.current - mem.inactive) / mem.limit
+    : sys.totalMemBytes > 0 ? sys.botRssBytes / sys.totalMemBytes : 0;
+  const cpu = sys.processCpuPercent ?? 0;
+  const wait = (load?.queues ?? []).reduce((max, q) => q.queued > 0 ? Math.max(max, q.oldestMs ?? 0) : max, 0);
+  const response = load?.responseP95Ms ?? 0;
+  if (sys.eventLoopLagMs >= 100 || cpu >= 90 || ram >= 0.9 || wait >= 30_000 || response >= 5000) return "Sibuk";
+  if (sys.eventLoopLagMs >= 20 || cpu >= 75 || ram >= 0.75 || wait >= 5000 || response >= 1500) return "Sedang";
+  return "Normal";
 }
 
 function describeCallerVia(senderPn: string | null, senderLid: string | null): string {
@@ -86,7 +101,7 @@ export function createInfoCommand(options: InfoCommandOptions): Command {
       const lines = [
         ...header.lines,
         "> Status: " + (conn.connected ? "Online" : "Offline"),
-        "> Performa: " + describeLagHealth(sys.eventLoopLagMs),
+        "> Performa: " + describePerformance(sys, options.getLoad?.()),
         "> Uptime: " + formatDuration(Date.now() - options.startedAtMs),
         "",
         "```Bot Information```",

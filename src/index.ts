@@ -119,6 +119,8 @@ import { StickerService } from "./services/media/sticker-service.js";
 import { ViewOnceCache } from "./services/media/view-once.js";
 import { startGoldBridge } from "./services/gold.js";
 import { SchedulerService } from "./services/scheduler/scheduler-service.js";
+import { serviceMemory } from "./services/media/resources.js";
+import { startRuntimeMonitor, stopRuntimeMonitor } from "./utils/system-info.js";
 import { toPnJid } from "./utils/jid.js";
 import { createLogger, safeLogText } from "./utils/logger.js";
 
@@ -163,7 +165,8 @@ async function main(): Promise<void> {
     isOwner: jid => connectionRef?.isOwnerPeer(jid) ?? false,
   });
   const audit = new AuditService({ store, logger });
-  audit.purgeExpired();
+  startRuntimeMonitor();
+  audit.startRetention();
   store.purgeStaleAiSessions();
 
   const isSelfMode = env.accessMode === "self";
@@ -298,6 +301,7 @@ async function main(): Promise<void> {
       startedAtMs,
       registry,
       store,
+      getLoad: () => ({ queues: getQueues(), memory: serviceMemory(), responseP95Ms: router.perf.recentResponseP95Ms() }),
       getConnectionStatus: () => connection.getConnectionStatus(),
     }),
   );
@@ -480,6 +484,8 @@ async function main(): Promise<void> {
     logger.info({ signal, exitCode }, "Menerima sinyal berhenti, menutup koneksi dan menyimpan WAL SQLite...");
     try {
       const commands = connection.stopAccepting();
+      audit.stopRetention();
+      stopRuntimeMonitor();
       const reminders = scheduler.stop();
       const goldClosed = gold && new Promise<void>((resolve) => gold.close(() => resolve()));
       audit.record({

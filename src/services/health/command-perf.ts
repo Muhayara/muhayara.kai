@@ -16,6 +16,9 @@ type Result = { confirmed?: number };
 type Sample = { trace?: CommandTrace; auditId?: number; received: number; notice?: number; first?: number; result?: Result; total: number; failed: boolean; stages: Partial<Record<Phase, number>> };
 const current = new AsyncLocalStorage<Sample>();
 const LIMIT = 100;
+// Only local, interactive commands. A long transcode or provider request
+// should not by itself make the whole bot look unresponsive.
+const interactive = ["ping", "help", "info", "mystats", "antrean", "calc"];
 const preparing = new AsyncLocalStorage<boolean>();
 
 export function preparationNotice<T>(send: () => Promise<T>): Promise<T> {
@@ -156,6 +159,21 @@ export class CommandPerf {
         this.history.set(name, rows);
       }
     }
+  }
+
+  recentResponseP95Ms(): number | undefined {
+    const now = performance.now();
+    const values: number[] = [];
+    for (const cmd of interactive) {
+      for (const row of this.history.get(cmd) ?? []) {
+        if (row.failed || row.first === undefined) continue;
+        const age = now - (row.received + row.first);
+        if (age >= 0 && age < 300_000) values.push(row.first);
+      }
+    }
+    if (values.length < 20) return undefined;
+    values.sort((a, b) => a - b);
+    return values[Math.ceil(values.length * 0.95) - 1];
   }
 
   queueSummary(): string {
