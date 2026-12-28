@@ -16,6 +16,23 @@
 ### 3. Server HP Android Rooted ARM64 (Xiaomi)
 - **Alasan ditangguhkan:** Proses *unlock bootloader* Xiaomi sulit, sehingga besar kemungkinan tidak dijalankan. Server produksi utama tetap **Azure VM**.
 
+### VPS kedua
+
+Ditunda pada 28 Desember 2026 atas keputusan Owner. Sebelum meninjau kembali, tentukan tujuannya (kapasitas, pemulihan atau nomor lain) dan ukur beban nyata Bot 1 saat ramai. Catat CPU, RAM, puncak swap, ruang disk dan waktu tunggu antrean. Batas memori unit Bot 1, Bot 3 dan dashboard bila dijumlahkan melebihi RAM fisik. Gunakan pengukuran aktual untuk menilai kebutuhan.
+
+Jika perlu kapasitas tambahan, rancangan awal membagi tugas sebagai berikut.
+
+| VPS A | VPS B |
+|---|---|
+| Sesi WhatsApp, whitelist, router, SQLite utama, antrean, konfirmasi kirim | Baca metadata, OCR pilihan, tugas berat |
+| Otorisasi sebelum mulai dan sebelum kirim | Jenis tugas, waktu, RAM, dan ukuran dibatasi |
+| Pemilik status akhir dan statistik | Mengembalikan hasil dengan ID tugas, tanpa sesi WhatsApp |
+
+- Kanal privat terautentikasi, ID tugas unik, masa berlaku, pembatalan, pembersihan file.
+- B mati: A tetap melayani perintah ringan. A mati: B tidak otomatis mengambil alih.
+- Jika tujuannya ketersediaan: A aktif, B cadangan dengan pemulihan teruji, satu penulis database, proses lama dipastikan berhenti. Jangan berbagi SQLite aktif atau menjalankan sesi yang sama dua kali.
+- Hitung lalu lintas antarserver. ZIP 3,88 GiB yang diunduh di B menambah sekitar 3,88 GiB transfer ke A sebelum unggah ke WhatsApp.
+
 ### Muhayara Radar
 
 Mengubah sumber publik pilihan menjadi daftar kabar yang bisa ditelusuri. Sasaran awal grup Info AI. Gold tetap terpisah agar tidak tertahan proses ringkasan.

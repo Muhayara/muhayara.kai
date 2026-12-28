@@ -229,6 +229,6 @@ Pembukaan akses publik tanpa kontrol, broadcast massal, eksekusi shell dari chat
 
 Muhayara Radar ditunda dan masuk [backlog](tasks/backlog.md#muhayara-radar).
 
-Pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
+Pemisahan tugas berat ke [VPS kedua](tasks/backlog.md#vps-kedua) ditunda. Evaluasi ulang memerlukan data beban nyata dan persetujuan Owner.
 
 Penyusunan tujuan, pengguna, ukuran keberhasilan dan batas lingkup mengacu pada [panduan PRD Atlassian](https://www.atlassian.com/agile/product-management/requirements). Rincian fitur mengikuti repositori ini.
