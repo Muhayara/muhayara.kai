@@ -228,6 +228,10 @@ export class DownloaderService {
     return this.metrics.run("mediafire", task, this.jerexdPool.health);
   }
 
+  public providerSnapshot() {
+    return this.metrics.snapshot(this.jerexdPool.health);
+  }
+
   public providerReport(): string {
     return this.metrics.report(this.jerexdPool.health, this.jerexdPool.cooldowns(), this.jerexdPool.size);
   }

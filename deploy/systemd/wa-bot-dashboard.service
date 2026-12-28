@@ -1,0 +1,25 @@
+[Unit]
+Description=Muhayara.Kai read-only dashboard
+
+[Service]
+Type=simple
+User=kai
+WorkingDirectory=/opt/wa-bot
+EnvironmentFile=-/etc/wa-bot-dashboard.conf
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning --max-old-space-size=40 dist/dashboard/server.js --production
+Restart=on-failure
+RestartSec=10
+MemoryMax=96M
+MemorySwapMax=0
+CPUQuota=30%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=-/opt/wa-bot/.env -/opt/wa-bot/.env.self -/opt/wa-bot/data-self -/opt/wa-bot/data/auth.db -/opt/wa-bot/data/auth
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

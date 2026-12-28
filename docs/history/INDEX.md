@@ -11,6 +11,8 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Dashboard Bot 2 lokal dan tunnel Bot 1 di menu dev, port terpisah dan pesan konflik port. Uji dua tab dengan SSH simulasi | [2026-12.md](2026-12.md#dua-dashboard-bersamaan) |
+| 2026-12-28 | Dashboard web hanya baca, uji tiga grup, 503/503 dan unit lokal 96 MiB | [2026-12.md](2026-12.md#dashboard-web-hanya-baca) |
 | 2026-12-28 | Prioritas 55, Downloader generasi kedua. Transfer bersama, progres dan lanjutan MediaFire. Uji 499/499 | [2026-12.md](2026-12.md#prioritas-55-downloader-generasi-kedua) |
 | 2026-12-28 | Prioritas 53–54, jejak eksekusi dan `.errors` di DM Owner. Uji tiga grup tanpa DM otomatis | [2026-12.md](2026-12.md#prioritas-53-dan-54) |
 | 2026-12-28 | Verifikasi 13 dokumen di remote, penamaan rencana aktif menjadi [tasks/PLAN.md](../../tasks/PLAN.md) dan perbaikan tautan | [2026-12.md](2026-12.md#pemeriksaan-dokumentasi-dan-penamaan-rencana-aktif) |

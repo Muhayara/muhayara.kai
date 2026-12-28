@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { CommandRegistry } from "../../src/core/registry.js";
+import { snapshot } from "../../src/dashboard/data.js";
 import { CommandRouter } from "../../src/core/router.js";
 import { normalizeInboundMessage } from "../../src/core/normalizer.js";
 import { DeliveryError } from "../../src/core/delivery.js";
@@ -25,7 +26,7 @@ const id = (text: string) => text.match(/\bE[A-Z0-9]{3,}\b/)![0];
 
 it("Bot 2 • three groups, four attempts per request, one private incident and no unsolicited DMs", async () => {
   const root = mkdtempSync(join(tmpdir(), "bot2-incidents-"));
-  const db = new BotDatabase(":memory:");
+  const db = new BotDatabase(join(root, "bot.db"));
   const file = join(root, "diagnostics", "incidents.db");
   const incidents = new IncidentJournal(file, "abc12345");
   try {
@@ -96,6 +97,13 @@ it("Bot 2 • three groups, four attempts per request, one private incident and 
     expect(summary).toContain("100×");
     expect(summary.match(/\.synthetic/g)).toHaveLength(1);
     const key = id(summary);
+    const panel = snapshot(root, false, 1, "tools");
+    expect(panel.issues?.rows).toMatchObject([{ id: key, n: 100, resolved: false, code: "http_429" }]);
+    expect(panel.issues?.rows[0]?.events).toHaveLength(3);
+    expect(panel.top).toEqual([["synthetic", 100]]);
+    expect(panel.series?.reduce((n,p) => n + p.failed, 0)).toBe(100);
+    expect(panel.p95).toEqual(expect.any(Number));
+    expect(JSON.stringify(panel)).not.toMatch(/@g\.us|@lid|@s\.whatsapp|sensitive-sample|111111111/);
     await trigger(".errors " + key);
     expect(replies.at(-1)!.match(/cadangan/g)).toHaveLength(3);
     expect(replies.at(-1)).toContain("metadata");
@@ -123,7 +131,7 @@ it("Bot 2 • three groups, four attempts per request, one private incident and 
     expect(reports[0]).not.toContain(",errors,");
     const partial = reports[0]!.split("\r\n").find(r => r.includes(",unconfirmed,"));
     expect(partial).toContain(",2,");
-    expect(readdirSync(root)).toEqual(["diagnostics"]);
+    expect(readdirSync(root).sort()).toEqual(["bot.db", "bot.db-shm", "bot.db-wal", "diagnostics"]);
     expect(notify).not.toHaveBeenCalled();
     const disk = readdirSync(join(root, "diagnostics")).map(p => readFileSync(join(root, "diagnostics", p)).toString()).join("");
     for (const value of [secret, pn, lid, owner, member, ...groups]) {

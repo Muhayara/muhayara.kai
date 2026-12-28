@@ -215,6 +215,22 @@ git rev-parse HEAD && /usr/bin/node -p "require('./dist/build-info.json').commit
 
 ## 5. Backup dan pemantauan
 
+### Dashboard web opsional
+
+**PC dan Bot 2.** Dari root, pilih 3 di `pnpm dev` atau jalankan `node --import tsx src/dashboard/server.ts`. Buka [Bot 2](http://127.0.0.1:3848). Dashboard membaca `data/dev/bot.db`, jurnal dan status di sebelahnya tanpa memulai sesi WhatsApp. Aset `dashboard/` harus ada di root repo bersama hasil `pnpm build`.
+
+**Dua dashboard sekaligus.** Gunakan terminal interaktif terpisah untuk tiap pilihan. Pilihan 4 hanya membuka tunnel ke layanan Bot 1 yang sudah aktif. Port 3847 dicadangkan untuk Bot 1. Pilihan 3 menerima `DASHBOARD_PORT` dari lingkungan proses lokal, angka 1024–65535 selain 3847. Contoh `DASHBOARD_PORT=3850 pnpm dev` lalu pilih 3 dan buka [port pengganti](http://127.0.0.1:3850). Server tidak memuat `.env`.
+
+**Port sibuk.** Periksa `lsof -nP -iTCP:3848 -sTCP:LISTEN` atau ganti angkanya dengan 3847 untuk tunnel. Keluaran kosong berarti tidak ada listener yang terlihat oleh lsof saat diperiksa. Cek juga `curl --noproxy '*' --max-time 3 -sS -o /dev/null -w 'HTTP %{http_code}\n' http://127.0.0.1:3848/`. Jika koneksi ditolak, jalankan menu terkait. Untuk proses dashboard lama milik sendiri, tutup dengan Ctrl+C di terminal asal. Jangan menghentikan proses lain hanya berdasarkan nomor port.
+
+**Bot 1, langkah operator bila ingin mengaktifkan.** Periksa ruang memori host saat ramai sebelum menambah unit. Sesuaikan `User`, direktori dan jalur Node pada [template](deploy/systemd/wa-bot-dashboard.service). Mode `--production` mengasumsikan `/opt/wa-bot/data/bot.db` dan membaca jumlah restart `wa-bot.service`. Akun perlu izin baca termasuk WAL dan SHM. Unit membatasi memori ke 96 MiB dan CPU ke 30% satu inti. Jangan membuka port publik. Pembaruan bot diperlukan untuk metrik heartbeat tambahan.
+
+1. Bila ada pengguna lain di host, aktifkan token tambahan. Buat file khusus dengan `sudo install -m 600 -o root -g root /dev/null /etc/wa-bot-dashboard.conf` hanya jika belum ada. Gunakan `sudoedit /etc/wa-bot-dashboard.conf` dan isi `DASHBOARD_TOKEN` dengan nilai acak 32 karakter alfanumerik atau lebih, maksimal 256. Tanpa file ini, proses lokal yang dapat mengakses loopback bisa membaca statistik. Jangan gunakan token bot atau URL sebagai tempat menyimpan token.
+2. Sesudah build, pasang unit dari root proyek dengan `sudo install -m 644 deploy/systemd/wa-bot-dashboard.service /etc/systemd/system/wa-bot-dashboard.service && sudo systemctl daemon-reload`.
+3. Jalankan saat perlu melalui `sudo systemctl start wa-bot-dashboard.service`. Periksa `systemctl show wa-bot-dashboard.service -p ActiveState -p MemoryCurrent -p MemoryPeak -p NRestarts`. Setelah pembaruan kode atau token, gunakan `sudo systemctl restart wa-bot-dashboard.service`.
+4. Di terminal laptop lain, pilih 4 di `pnpm dev` atau jalankan `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:3847:127.0.0.1:3847 muhayara-vm`. Buka [alamat lokal](http://127.0.0.1:3847) dan masukkan token jika diminta. Cocokkan label Bot 1, heartbeat, `.errors` dan `.health quota`. Tampilan diperbarui setiap 30 detik dan dapat dijeda.
+5. Tutup tunnel dengan Ctrl+C. Untuk menghentikan dashboard saja, jalankan `sudo systemctl stop wa-bot-dashboard.service`. Tidak perlu me-restart WhatsApp.
+
 ### Jurnal insiden Bot 1 dan Bot 2
 
 Tidak ada dependensi, kunci atau migrasi `bot.db` tambahan. Bila memakai daftar `ENABLED_COMMANDS`, sertakan `errors` untuk mengakses laporan. Di luar mode self, proses membuat `diagnostics/incidents.db` di direktori induk `DB_PATH` (umumnya `data/` atau `data/dev/`). Pastikan akun layanan dapat menulis direktori ini. Sediakan sekitar 32 MiB termasuk WAL, ditambah ruang kerja ekspor. Jurnal terpisah dari snapshot `bot.db` dan tidak dipulihkan oleh prosedur backup biasa.

@@ -2,7 +2,7 @@
 
 **Acuan perencanaan untuk semua agen AI.** Dokumen ini menggabungkan dua rancangan pada 27 Desember 2026. Lihat [progres](progress.md) untuk pekerjaan berjalan, [PRD](../PRD.md) untuk fitur aktif dan [backlog](backlog.md) untuk ide yang ditunda.
 
-Prioritas 53 (ID eksekusi dan status hasil), 54 (kotak masuk insiden) dan 55 (Downloader generasi kedua) sudah diterapkan lokal untuk uji Bot 2. Fitur baru lainnya menunggu persetujuan pengguna. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum menentukan prioritas.
+Jejak eksekusi, kotak masuk insiden, Downloader generasi kedua dan dashboard web dasar sudah diterapkan lokal untuk uji Bot 2. Fitur baru lainnya menunggu persetujuan pengguna. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum memilih pekerjaan.
 
 ## 0. Keputusan dan batasan
 
@@ -89,7 +89,7 @@ Tidak ada DM otomatis per error atau ringkasan terjadwal secara default. Peringa
 
 ### 3.2 Dashboard web (opsional)
 
-Melengkapi `.errors` saat laptop terbuka, bukan menggantikannya.
+**Versi dasar diterapkan lokal.** [Cara menjalankan](../DEPLOY.md#dashboard-web-opsional). Melengkapi `.errors` saat laptop terbuka. Indeks Drive/Vault dan cermin Telegram menunggu penghasil metadata. Dua tab terpisah untuk Bot 1 (3847 melalui SSH) dan Bot 2 (3848 lokal) tersedia lewat menu `pnpm dev`.
 
 - Service terpisah `wa-bot-dashboard.service`, `node:http`, HTML dan CSS minimal tanpa framework. Target RAM 25–40 MiB, `MemoryMax=96M`.
 - Akses lewat SSH port-forward: `ssh -L 3847:127.0.0.1:3847 <host-vps>`. Tailscale dan Cloudflare Tunnel tidak diperlukan untuk kebutuhan sekarang.
@@ -334,7 +334,7 @@ Ini bukan jadwal. Gunakan untuk melihat apa yang ikut dikerjakan saat memilih sa
 
 ## 10. Yang belum diputuskan
 
-1. Fitur berikutnya setelah prioritas 55.
+1. Fitur berikutnya setelah dashboard web dasar.
 2. Berapa `MAX_MEDIA_MB` di VPS, dan untuk file di atasnya: dibagi per bagian atau diberi tautan.
 3. `.vault` masih diperlukan, atau cukup cermin backup dan stiker. Channel privatnya sudah ada atau belum.
 4. Sumber Radar dan siapa yang boleh menyetujui publikasi.

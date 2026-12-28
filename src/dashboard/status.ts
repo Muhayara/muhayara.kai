@@ -1,0 +1,117 @@
+import { execFileSync } from "node:child_process";
+import { lstatSync, opendirSync, readFileSync, statfsSync } from "node:fs";
+import { freemem, totalmem } from "node:os";
+import { join } from "node:path";
+import * as z from "zod/mini";
+import { safeProvider } from "../services/health/command-trace.js";
+import { PLATFORM_LABELS } from "../services/downloader/types.js";
+
+export const categories = ["all", "general", "media", "downloader", "ai", "group", "owner", "tools"] as const;
+export type Category = typeof categories[number];
+export const services = ["cloudconvert", "groq", "iloveapi", "gemini"] as const;
+const uint = z.int().check(z.minimum(0));
+const monitor = z.object({
+  profile: z.enum(["web", "desktop", "android"]), uptime: uint, rss: uint, missed: z.optional(uint),
+  categories: z.record(z.string(), z.enum(categories)),
+  limits: z.optional(z.partialRecord(z.enum(services), uint)),
+  providers: z.array(z.object({
+    platform: z.enum([...Object.values(PLATFORM_LABELS), "Play", "MediaFire", "YouTube metadata"]),
+    provider: z.string(), calls: uint, failed: uint, fallback: uint, p95: z.number(), cooldown: z.number(),
+  })),
+});
+const heartbeat = z.object({ updatedAtMs: uint, connected: z.boolean(), monitoring: z.catch(z.optional(monitor), undefined) });
+const backup = z.object({
+  updatedAt: uint, failed: z.boolean(),
+  snapshot: z.nullable(z.object({
+    size: uint, verifiedAt: uint, drive: z.enum(["pending", "uploaded", "skipped", "failed"]),
+    telegram: z.optional(z.enum(["pending", "uploaded", "skipped", "failed"])),
+  })),
+});
+
+// Optional, display-only projection. Never enumerate user files or open the vault.
+const label = z.string().check(z.regex(/^(?!.*\d{6})(?!.*[a-zA-Z0-9_-]{28})[\p{L}\p{N} ._()-]{1,100}$/u));
+const index = z.object({
+  items: z.array(z.object({
+    source: z.enum(["Drive", "Vault"]), name: label, size: uint, at: uint,
+    tags: z.array(label).check(z.maxLength(8)),
+  })).check(z.maxLength(250)),
+});
+
+export function attempt<T>(read: () => T) {
+  try { return read(); } catch { return null; }
+}
+
+export function regular(file: string) {
+  const stat = lstatSync(file);
+  if (!stat.isFile()) throw new Error("Berkas tidak tersedia");
+  return stat.size;
+}
+
+function sidecar<T>(root: string, file: string, schema: z.ZodMiniType<T>) {
+  return attempt(() => {
+    const path = join(root, file);
+    if (regular(path) > 65536) return null;
+    return schema.parse(JSON.parse(readFileSync(path, "utf8")));
+  });
+}
+
+function temp(root: string) {
+  const path = join(root, "tmp");
+  if (!lstatSync(path).isDirectory()) return null;
+  const dir = opendirSync(path);
+  let files = 0, bytes = 0;
+  try {
+    for (let i = 0; i < 1000; i++) {
+      const entry = dir.readSync();
+      if (!entry) return { files, bytes, truncated: false };
+      if (entry.isFile()) {
+        const size = attempt(() => regular(join(path, entry.name)));
+        if (size !== null) { files++; bytes += size; }
+      }
+    }
+    return { files, bytes, truncated: true };
+  } finally { dir.closeSync(); }
+}
+
+export function readStatus(root: string, production: boolean, now: number) {
+  const beat = sidecar(root, "wa-health.json", heartbeat);
+  const age = beat && now - beat.updatedAtMs;
+  const fresh = age !== null && age >= 0 && age <= 180000;
+  const info = beat?.monitoring;
+  const ram = { total: totalmem(), used: totalmem() - freemem() };
+  const swap = attempt(() => {
+    const mem = readFileSync("/proc/meminfo", "utf8");
+    const total = Number(/^SwapTotal:\s+(\d+)/m.exec(mem)?.[1]) * 1024;
+    const free = Number(/^SwapFree:\s+(\d+)/m.exec(mem)?.[1]) * 1024;
+    return Number.isFinite(total + free) ? { total, used: total - free } : null;
+  });
+  const disk = attempt(() => {
+    const fs = statfsSync(root);
+    return { total: fs.blocks * fs.bsize, used: (fs.blocks - fs.bfree) * fs.bsize };
+  });
+  const restarts = production ? attempt(() => {
+    const n = execFileSync("/usr/bin/systemctl", ["show", "wa-bot.service", "-p", "NRestarts", "--value"],
+      { timeout: 750, maxBuffer: 256, encoding: "utf8", stdio: ["ignore","pipe","ignore"], env: { LANG: "C" } }).trim();
+    return /^\d+$/.test(n) ? Number(n) : null;
+  }) : null;
+  const diagnostics = join(root, "diagnostics");
+  const hasDiagnostics = attempt(() => lstatSync(diagnostics).isDirectory());
+  const record = sidecar(root, "bot.db.backup-status.json", backup);
+  const validBackup = record && record.updatedAt <= now && (record.snapshot
+    ? record.snapshot.verifiedAt <= record.updatedAt && record.snapshot.size > 0
+    : record.failed);
+  return {
+    categories: info?.categories ?? {}, limits: info?.limits, hasDiagnostics,
+    service: {
+      name: production ? "Bot 1" : "Bot 2", heartbeat: beat?.updatedAtMs, restarts,
+      status: !beat ? "unknown" : !fresh ? "stale" : beat.connected ? "online" : "offline",
+      uptime: fresh ? info?.uptime : null, profile: info?.profile, rss: fresh ? info?.rss : null,
+      ram, swap, disk, temp: attempt(() => temp(root)), missed: info?.missed,
+      backup: validBackup ? record : null,
+    },
+    providers: fresh ? info?.providers.map(p => ({
+      ...p, provider: safeProvider(p.provider), retryAt: p.cooldown ? beat!.updatedAtMs + p.cooldown : 0,
+    })) : undefined,
+    index: hasDiagnostics ? sidecar(diagnostics, "index.json", index)?.items ?? null : null,
+  };
+}

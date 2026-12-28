@@ -8,7 +8,7 @@ const MiB = 1024 * 1024;
 const issues: Outcome[] = ["failed", "full", "partial", "unconfirmed"];
 const codes = new Set(["unknown", "timeout", "queue_full", "unconfirmed", "rejected", "connection", "verification",
   "storage_full", "format", "size", "empty", "ok", "preflight", "backup_drive", "backup_local", "config", "incomplete"]);
-const safeCode = (code: string) => codes.has(code) || /^http_[45]\d\d$/.test(code) ? code : "unknown";
+export const safeCode = (code: string) => codes.has(code) || /^http_[45]\d\d$/.test(code) ? code : "unknown";
 const safeName = (name: string) => /^[a-z][a-z0-9_]{0,31}$/.test(name) ? name : "unknown";
 const percent = (n: number, total: number) => total ? (100 * n / total).toFixed(1) + "%" : "–";
 const wib = (ms: number) => new Date(ms + 7 * 3600000).toISOString().slice(0, 19).replace("T", " ");
@@ -22,7 +22,7 @@ type Detail = {
   ms: number; rss: number; omitted: number
 };
 type Event = { at: number; build: string; outcome: Outcome; execution: string; detail: string };
-const guidance: Record<string, string> = {
+export const guidance: Record<string, string> = {
   queue_full: "Cek waktu tunggu dan pekerjaan aktif di .health resources.",
   unconfirmed: "Periksa kiriman di chat sebelum mencoba lagi agar tidak ganda.",
   rejected: "Server menolak kiriman. Periksa ukuran dan jenis media.",

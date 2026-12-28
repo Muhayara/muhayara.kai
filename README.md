@@ -4,6 +4,17 @@ Bot WhatsApp modular berbasis **TypeScript** dan **`@whiskeysockets/baileys` v7*
 
 [Fitur dan izin](PRD.md) · [Arsitektur](ARCHITECTURE.md) · [Deploy dan pemulihan](DEPLOY.md) · [Rencana aktif](tasks/PLAN.md) · [Progres](tasks/progress.md) · [Panduan agen](AGENTS.md)
 
+## Dashboard pemantauan
+
+Jalankan `pnpm dev` di terminal interaktif. Gunakan dua terminal bila ingin membuka kedua dashboard bersamaan.
+
+| Pilihan | Dashboard | Alamat di laptop |
+|---|---|---|
+| 3 | Bot 2, membaca data lokal | [127.0.0.1:3848](http://127.0.0.1:3848) |
+| 4 | Bot 1, tunnel SSH ke `muhayara-vm` | [127.0.0.1:3847](http://127.0.0.1:3847) |
+
+Pilihan 4 memerlukan layanan dashboard yang sudah berjalan di VPS. Kedua pilihan terpisah dari sesi WhatsApp. Tekan Ctrl+C untuk menutup dashboard lokal atau tunnel terkait. Lihat [panduan dashboard](DEPLOY.md#dashboard-web-opsional) untuk instalasi dan penggantian port Bot 2.
+
 ## Antrean dan reset AI
 
 `.ai` memproses satu giliran per chat dengan maksimal tiga permintaan termasuk yang aktif. Gemini berbagi dua slot aktif dan delapan tempat total dengan terjemahan, ringkasan serta prompt foto. Foto `.ai` baru diunduh setelah mendapat giliran. `.ai reset` mengabaikan jawaban lama dan pekerjaan yang menunggu dari sesi itu. Permintaan yang telanjur terkirim ke provider masih mungkin menggunakan kuota. Chat lain tidak ikut direset. Saat Owner mencabut whitelist grup, bot menghapus referensi sesi AI lokal grup itu dalam transaksi yang sama. Respons yang terlambat diabaikan. Grup yang diberi akses kembali memulai percakapan baru.
@@ -254,7 +265,7 @@ Skrip memeriksa nama file privat, pola kredensial umum dan nilai sensitif dari
 diperiksa. Tinjau perubahan sebelum commit.
 
 ## Scripts
-- `pnpm dev` — Menjalankan bot dalam mode development (`tsx watch`)
+- `pnpm dev` — Menu interaktif bot dan dashboard. Tanpa terminal interaktif, langsung menjalankan bot biasa.
 - `pnpm build` — Kompilasi TypeScript ke `dist/`
 - `pnpm start` — Menjalankan hasil build produksi (`node dist/index.js`)
 - `pnpm typecheck` — Pemeriksaan tipe TypeScript ketat (`tsc --noEmit`)

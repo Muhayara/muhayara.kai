@@ -63,7 +63,7 @@
 - **Dependensi Inti:** `zod`, `pino`, `p-queue`, `lru-cache`, `qrcode`, `vitest`
 
 ### Perintah Penting
-- `pnpm dev` — Mode development (`tsx watch --exclude './data/**' src/index.ts`)
+- `pnpm dev` — Menu interaktif di `scripts/dev.sh`. Mode bot memakai `tsx watch`, pilihan 3 membuka dashboard Bot 2, pilihan 4 menjalankan tunnel SSH Bot 1. Tanpa TTY, bot biasa tetap menjadi bawaan.
 - `pnpm typecheck` — Pemeriksaan tipe TypeScript (`tsc --noEmit`)
 - `pnpm test` — Jalankan seluruh test suite (`vitest run`)
 - `pnpm build` — Kompilasi produksi ke `dist/` (`node scripts/build.mjs` / `tsc -p tsconfig.build.json`)
@@ -93,6 +93,7 @@ Gunakan bagian ini sebagai peta singkat. Rujuk [katalog fitur](PRD.md#3-katalog-
 3. **Media & Stiker (`src/services/media/`, `src/commands/media/`):** `.s` (default `full`), `.ssound`/`.sa`/`.sac` (batas default `30s`, `950 KB`, `24 FPS`; animasi bisu `180s`, `950 KB`, `24 FPS`), `.wm`, `.smeme`, `.ttp`, `.brat`, `.bratvid`, `.qc`/`.qct`, `.toimg`, `.tovn`, `.tomp3`, `.compress` (CloudConvert), `.hd`, `.removebg`, `.mediainfo`, `.rvo` (View-Once).
 4. **AI, Tools & Grup:** `.ai`/`.aimodel` (Interactions API + IPv4 keep-alive), `.transcribe`/`.ytsummary` (Groq Whisper), `.imgprompt`, `.pdf`/`.mergepdf`/`.compresspdf` (lokal + iLoveAPI), `.qr`/`.scanqr`, `.remind`, `.calc`, `.tr`, `.antrean`, `.batal`, serta 15 command moderasi grup whitelist.
 5. **Observabilitas & Operasional Azure VM:**
+   - [Dashboard web](DEPLOY.md#dashboard-web-opsional) opsional di `src/dashboard/` dan `dashboard/`. Jalankan terpisah dari bot, hanya baca pada loopback. Bot 2 memakai port 3848 atau `DASHBOARD_PORT` lokal. Port 3847 untuk Bot 1 melalui SSH. Gunakan folder sementara dan simulasi SSH saat pengujian. Periksa tampilan, kontrak heartbeat dan batas unit `wa-bot-dashboard.service` bila terkait.
    - `.health` (perf, provider, resources, quota, backup, clean), `.errors` (DM Owner di luar mode self, jurnal terpisah di `diagnostics/incidents.db`), `.logs`, `.logexport`, `.backup`, `.bl` (Bot #3).
    - Unit systemd & skrip nyata: `deploy/systemd/wa-bot.service`, `deploy/systemd/wa-bot-self.service`, `deploy/journald/wa-bot-journal.conf`, `scripts/update-bot.sh`, `scripts/backup-db.sh`, `scripts/verify-backup.mjs`, `scripts/heartbeat.sh`, `scripts/maintain-server.sh`, `scripts/check-secrets.mjs`. *(File `deploy/chroot/run-wabot.sh` dipertahankan hanya sebagai arsip.)*
 

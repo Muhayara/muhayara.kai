@@ -114,6 +114,12 @@ Batas acuan stiker animasi bisu 180 detik dan stiker bersuara 30 detik, dengan t
 
 **Gold** adalah integrasi opsional yang dijalankan terpisah. Tujuannya mengirim tautan referral dari pemantau ke grup dan komunitas yang sudah ditentukan. Lihat [panduan Gold](gold/README.md).
 
+### Dashboard web Owner
+
+[Dashboard opsional](DEPLOY.md#dashboard-web-opsional) melengkapi `.errors` di laptop. Operator dapat memeriksa koneksi, heartbeat, uptime, restart, file sementara, sumber daya host, hasil backup, kuota harian, HTTP 429 serta jeda provider. Ringkasan dan insiden mendukung periode bergulir 24 jam atau tujuh hari dan filter kategori. Alert keamanan tetap global. Persentase sukses mencakup hasil melalui cadangan dan memakai semua perintah tercatat sebagai penyebut. P95 dan rata-rata mengukur durasi perintah yang masuk audit, tanpa mengukur waktu sampai layar penerima.
+
+ID kelompok sama dengan `.errors`. Buka detail untuk memeriksa tahap, penyebab, jumlah, percobaan dan saran pemeriksaan. Penyelesaian tetap melalui DM Owner. Tidak ada log mentah, isi chat atau kontrol operasional di web. Pencarian nama dan tag Drive/Vault serta status cermin Telegram menunggu sumber metadata. Operator bisa membuka kedua dashboard di tab terpisah melalui pilihan 3 dan 4 di `pnpm dev`. Judul tab dan halaman menampilkan identitas bot setelah data dimuat. Konflik port lokal memberi pesan singkat dan opsi port lain untuk Bot 2.
+
 ## 4. Privasi dan biaya
 
 - **Layanan pihak ketiga.** Teks, konteks terkait atau gambar dapat diproses Gemini untuk fitur AI dan terjemahan. Groq memproses audio pada transkripsi dan jalur audio YouTube. CloudConvert menerima media `.compress`. iLoveAPI menerima dokumen atau foto saat opsi PDF `api` dipilih. Provider unduhan dapat menerima tautan atau identitas sumber. Hindari input pribadi tanpa izin.
@@ -136,7 +142,8 @@ Gunakan Bot 2, identitas uji, data sementara dan media sintetis. Tabel ini mengh
 | DL-04 | MediaFire terputus sesudah bagian 22 dari 32 | Saat dilanjutkan, ambil bagian 23. Tolak kode lintas chat, file berubah, respons Range salah atau hash berbeda. Jangan ulangi kiriman dengan konfirmasi tak pasti. | [Lanjutan MediaFire](tests/commands/public-links.test.ts) |
 | MD-01 | Berkas rusak, terlalu besar, atau draf PDF di dua grup | Tolak input tidak valid dengan aman, pisahkan draf dan bersihkan file setelah pekerjaan selesai. | [Media](tests/commands/local-media.test.ts), [PDF](tests/commands/pdf.test.ts), [tautan](tests/commands/public-links.test.ts) |
 | OP-01 | Arsip rusak atau tujuan Drive gagal | Verifikasi menolak arsip rusak. Backup lokal valid dipertahankan jika upload gagal dan status ditandai parsial. | [Verifikasi](tests/deploy/verify-backup.test.ts), [operasi](tests/deploy/operations.test.ts) |
-| OP-02 | 100 command gagal di tiga grup, masing-masing mencoba empat provider | Satu kelompok dengan 100 insiden dan nol DM otomatis. Hanya DM Owner dapat membuka laporan. Kegagalan jurnal terlihat di `.health`. | [Jurnal](tests/services/incidents.test.ts) |
+| OP-02 | 100 command gagal di tiga grup, masing-masing mencoba empat provider | Satu kelompok dengan 100 insiden dan nol DM otomatis. Laporan WhatsApp hanya lewat DM Owner. Kegagalan jurnal terlihat di `.health`. | [Jurnal](tests/services/incidents.test.ts) |
+| OP-03 | Operator memeriksa dashboard dengan jurnal aktif, hilang atau kedaluwarsa | ID cocok dengan DM, data kosong ditandai dan heartbeat lama tidak dianggap online. Tolak penulisan, asal asing dan akses API tanpa token jika dikonfigurasi. | [Dashboard](tests/dashboard.test.ts) |
 
 Untuk perubahan berat, simulasikan beberapa grup pada batas **768 MiB dan dua CPU** di Bot 2. Laporkan puncak memori, antrean, kegagalan serta median/P95 sebelum dan sesudah. Gunakan hanya tujuan dan kuota uji yang disetujui. Ikuti [prosedur rilis](DEPLOY.md#4-memperbarui-bot-1).
 
@@ -144,6 +151,6 @@ Untuk perubahan berat, simulasikan beberapa grup pada batas **768 MiB dan dua CP
 
 Pembukaan akses publik tanpa kontrol, broadcast massal, eksekusi shell dari chat dan pengelakan verifikasi layanan tidak termasuk tujuan produk. Bot tidak menjamin ketersediaan semua URL, ketepatan semua jawaban AI atau pemulihan setiap pekerjaan setelah restart.
 
-Dashboard, `.drive`, `.vault`, Muhayara Radar, Sticker Universe, `.receipt`, `.redact`, `.wrapped` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
+`.drive`, `.vault`, Muhayara Radar, Sticker Universe, `.receipt`, `.redact`, `.wrapped` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
 
 Penyusunan tujuan, pengguna, ukuran keberhasilan dan batas lingkup mengacu pada [panduan PRD Atlassian](https://www.atlassian.com/agile/product-management/requirements). Rincian fitur mengikuti repositori ini.

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Muhayara.Kai · Dashboard</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/dashboard.css">
+  <script defer src="/dashboard.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <a class="brand" href="#ringkasan"><img src="/mark.svg" alt="" width="37" height="37">Muhayara<span>.Kai</span></a>
+  <nav aria-label="Halaman utama"></nav>
+  <div class="actions">
+    <button id="live" class="plain"></button>
+    <button id="theme" class="icon" aria-label="Ganti tema"></button>
+  </div>
+</div></header>
+<main class="wrap">
+  <div class="heading">
+    <div><div class="headline"><h1>Ringkasan</h1><span id="status"></span></div>
+      <div id="stamp" class="muted">Menghubungkan ke dashboard…</div>
+    </div>
+    <div class="tools">
+      <div id="filters">
+        <label class="select"><select id="category" aria-label="Kategori perintah">
+          <option value="all">Semua kategori</option><option value="media">Media</option>
+          <option value="downloader">Downloader</option><option value="ai">AI</option><option value="tools">Alat</option>
+          <option value="general">Umum</option><option value="owner">Owner</option><option value="group">Grup</option>
+        </select></label>
+        <div class="segment" role="group" aria-label="Periode">
+          <button data-days="1" aria-pressed="true">24 jam</button><button data-days="7" aria-pressed="false">7 hari</button>
+        </div>
+      </div>
+      <button class="icon" id="refresh" aria-label="Perbarui data" title="Perbarui data"></button>
+    </div>
+  </div>
+  <p id="error" role="alert" hidden></p>
+  <form hidden id="auth" class="panel">
+    <h2>Akses dashboard</h2>
+    <label>Token dashboard<input type="password" autocomplete="current-password" name="token" required maxlength="256"></label>
+    <button class="primary">Masuk</button>
+  </form>
+  <div id="view"></div>
+  <footer><span id="readonly"></span><span>Waktu Indonesia Barat (WIB)</span></footer>
+</main>
+<dialog aria-labelledby="detail-title"><div class="panelHead"><h2 id="detail-title"></h2>
+  <button class="icon" id="close" aria-label="Tutup"></button></div><div id="details"></div></dialog>
+</body></html>

@@ -210,6 +210,11 @@ async function main(): Promise<void> {
       logger,
       audit,
       viewOnceCache,
+      monitoring: isSelfMode ? undefined : () => ({
+        profile: env.waBrowserProfile, uptime: Math.floor(process.uptime()), rss: process.memoryUsage.rss(),
+        limits: env.dailyLimits, providers: downloader.providerSnapshot(), missed: incidents?.missed,
+        categories: Object.fromEntries(registry.listAll().map(c => [c.name, c.category])),
+      }),
       onFatalLoggedOut: () => {
         if (triggerShutdown) {
           void triggerShutdown("WA_LOGGED_OUT_401", EXIT_CODE_LOGGED_OUT);

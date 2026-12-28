@@ -121,6 +121,16 @@ Jika hasil kirim tidak pasti, pengingat tetap `unconfirmed` untuk mencegah kirim
 
 **Retensi dan kegagalan.** Pembersihan saat dibuka dan digunakan membuang data di atas 30 hari atau yang tertua saat ruang menipis. Anggaran 32 MiB mencakup WAL, dengan batas basis data 24 MiB dan upaya checkpoint saat WAL mencapai 5 MiB. Ini target operasional, bukan kuota sistem berkas. Gagal tulis membatalkan transaksi jurnal dan menaikkan penghitung terlewat di `.health`. Jika gagal dibuka, percobaan berikutnya paling cepat 60 detik kemudian. Riwayat dimulai saat fitur aktif, tanpa impor audit lama.
 
+### Dashboard pemantauan
+
+[Proses HTTP](src/dashboard/server.ts) terpisah dari klien WhatsApp. Ia menyajikan [aset statis](dashboard/) dan `GET /api/snapshot` di loopback. Permintaan hanya menerima periode dan kategori terdaftar. Batasnya 16 koneksi, 60 permintaan per 10 detik secara global dan tiga hasil tersimpan selama lima detik di RAM. Akses browser dibatasi dengan pemeriksaan Host dan origin, CSP, larangan iframe, no-store dan token Bearer opsional. Token hanya ada di memori halaman. Batas akses utama adalah akun lokal dan tunnel SSH.
+
+[Menu pengembang](scripts/dev.sh) menjalankan satu proses per terminal. Pilihan 3 membuka server Bot 2 pada port 3848 atau `DASHBOARD_PORT` lokal dengan data `data/dev/`. Pilihan 4 meneruskan port 3847 melalui SSH ke port yang sama di VPS. Server `--production` memakai `data/` dan port tetap 3847. Host dan origin harus sesuai dengan port listener masing-masing. Jika port sibuk, proses baru gagal tanpa mengambil alih port atau menghentikan proses lain.
+
+- [Pembaca data](src/dashboard/data.ts) membuka SQLite dengan `readOnly` dan `query_only`, lalu menutupnya setelah kueri. Jurnal menyediakan jumlah per menit, maksimal 100 kelompok terbaru dan tiga kejadian per kelompok dengan delapan percobaan per kejadian. Audit menyumbang latensi dari maksimal 20.000 perintah terbaru dalam periode sebelum filter kategori. Tanpa jurnal, angka audit diberi label tersendiri. Kegagalan satu sumber tidak menyembunyikan panel lain.
+- Di luar mode self, heartbeat `wa-health.json` membawa profil, uptime, RSS, jumlah catatan terlewat, kategori perintah, batas API dan ringkasan provider. Saat umur melewati 180 detik, dashboard menandai kedaluwarsa. [Status host](src/dashboard/status.ts) meliputi RAM, swap, volume data, hingga 1.000 entri temp tingkat pertama serta restart otomatis unit Bot 1. Backup mengikuti catatan verifikasi terakhir.
+- Tidak ada pemindaian isi arsip, sesi, log, pesan, atau konfigurasi bot. Indeks opsional `diagnostics/index.json` dibatasi 64 KiB, berisi `items` hingga 250 entri tersaring dengan `source` (Drive atau Vault), `name`, `size` dalam byte, `at` dalam milidetik dan `tags`. Produsen indeks dan cermin Telegram belum tersedia.
+
 ## 5. Integrasi dan batas kepercayaan
 
 | Batas | Kontrak |

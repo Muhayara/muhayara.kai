@@ -35,4 +35,8 @@
 
 [Downloader generasi kedua](PLAN.md#5-downloader-generasi-kedua) sudah diterapkan lokal setelah commit `dfca439`. Cakupannya meliputi peringkat jalur setara, transfer publik MediaFire terverifikasi, progres `.antrean` serta tiket lanjut per pengirim dan chat. [Uji Bot 2 dengan tiga grup](../docs/history/2026-12.md#prioritas-55-downloader-generasi-kedua) memakai provider dan WhatsApp simulasi. Belum di-deploy. Hasil sintetis tidak membuktikan ketersediaan tautan MediaFire lama.
 
-Prioritas berikutnya belum disetujui. Lihat [ketergantungan fitur](PLAN.md#9-ketergantungan) dan [keputusan terbuka](PLAN.md#10-yang-belum-diputuskan). Untuk pekerjaan yang menggunakan Google Drive, [verifikasi backup jarak jauh](PLAN.md#1-prasyarat-sebelum-menyentuh-google-drive) masih perlu dikonfirmasi.
+## Dashboard web
+
+[Dashboard hanya baca](../DEPLOY.md#dashboard-web-opsional) sudah tersedia lokal untuk Bot 2. Menu `pnpm dev` menyediakan dashboard lokal Bot 2 di 3848 (pilihan 3) dan tunnel SSH Bot 1 di 3847 (pilihan 4) dalam dua terminal. Mode demo dihapus. Belum di-deploy. [Hasil uji](../docs/history/2026-12.md#dua-dashboard-bersamaan). Pencarian indeks nyata dan status cermin Telegram menunggu penghasil data.
+
+Fitur berikutnya belum disetujui. Lihat [ketergantungan fitur](PLAN.md#9-ketergantungan) dan [keputusan terbuka](PLAN.md#10-yang-belum-diputuskan). Untuk pekerjaan yang menggunakan Google Drive, [verifikasi backup jarak jauh](PLAN.md#1-prasyarat-sebelum-menyentuh-google-drive) masih perlu dikonfirmasi.

@@ -181,6 +181,19 @@ export class ProviderMetrics {
     return choices.map((choice, i) => scores[i] === undefined ? choice : proven[next++]!.choice);
   }
 
+  snapshot(health: ProviderHealth) {
+    return [...this.rows.values()].map(({ platform, route, samples }) => {
+      const times = samples.map(s => s.ms).sort((a, b) => a - b);
+      const shared = ["yt-public", "yt-alt", "yt-auth"].includes(route) ? health.remaining("yt-rate") : 0;
+      return {
+        platform: platforms[platform], provider: routes.get(route) ?? "-",
+        calls: times.length, failed: samples.filter(s => s.failure).length,
+        fallback: samples.filter(s => s.fallback).length, p95: times[Math.ceil(times.length * .95) - 1] ?? 0,
+        cooldown: Math.max(shared, health.remaining(route)),
+      };
+    });
+  }
+
   report(health: ProviderHealth, keyDelays: number[], keyCount = 0): string {
     const lines = ["*Provider downloader*",
       `Maks. ${windowSize} percobaan terakhir per jalur sejak restart.`,

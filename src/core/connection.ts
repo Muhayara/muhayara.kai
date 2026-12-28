@@ -120,6 +120,7 @@ export interface ParticipatingGroupSummary {
 export const EXIT_CODE_LOGGED_OUT = 42;
 
 export interface ConnectionManagerDeps {
+  readonly monitoring?: () => object;
   readonly env: AppEnv;
   readonly authProvider: AuthProvider;
   readonly store: BotDatabase;
@@ -183,7 +184,10 @@ export class ConnectionManager {
     try {
       const dir = path.dirname(this.healthFilePath);
       fs.mkdirSync(dir, { recursive: true });
+      let monitoring;
+      try { monitoring = this.deps.monitoring?.(); } catch { /* Heartbeat remains independent. */ }
       const payload = JSON.stringify({
+        monitoring,
         connected: this.isConnected,
         state,
         statusCode,
