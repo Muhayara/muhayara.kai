@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { InFlight } from "../services/in-flight.js";
 import { accessRevoked, groupAccess, requireAccess } from "../services/group-access.js";
 import fs from "node:fs";
@@ -55,13 +56,17 @@ import type {
   GroupContextOperations,
   GroupMetadataSnapshot,
   GroupParticipantSummary,
-  GroupParticipantsAction,
   GroupSettingAction,
   InboundMediaDescriptor,
   QuotedContext,
   RawInboundMessage,
   ResolvedGroupTarget,
 } from "./types.js";
+
+const participantResponse = z.tuple([z.object({
+  jid: z.string().regex(/^\d+(?::\d+)?@(?:lid|s\.whatsapp\.net|c\.us)$/),
+  status: z.string().regex(/^(200|[45]\d{2})$/),
+})]);
 
 const qrToString: typeof QRCodeNamespace.toString =
   (QRCodeNamespace as unknown as { default?: typeof QRCodeNamespace }).default?.toString ??
@@ -623,18 +628,6 @@ export class ConnectionManager {
         };
       },
 
-      addParticipant: async (pnJid: string): Promise<{ readonly status: string }> => {
-        const sock = this.activeSocket;
-        if (!sock) {
-          throw new Error("Koneksi WhatsApp sedang tidak aktif.");
-        }
-        requireAccess();
-        const results = await sock.groupParticipantsUpdate(groupJid, [pnJid], "add");
-        this.groupMetadataCache.delete(groupJid);
-        const firstStatus = results?.[0]?.status ? String(results[0].status) : "200";
-        return { status: firstStatus };
-      },
-
       getInviteCode: async (): Promise<string | null> => {
         const sock = this.activeSocket;
         if (!sock) {
@@ -655,17 +648,29 @@ export class ConnectionManager {
         return typeof code === "string" && code.trim() ? code.trim() : null;
       },
 
-      updateParticipants: async (
-        participants: readonly string[],
-        action: GroupParticipantsAction,
-      ): Promise<void> => {
+      updateParticipant: async (participant, action) => {
         const sock = this.activeSocket;
-        if (!sock) {
-          throw new Error("Koneksi WhatsApp sedang tidak aktif.");
-        }
+        if (!sock) throw new Error("Koneksi WhatsApp sedang tidak aktif.");
         requireAccess();
-        await sock.groupParticipantsUpdate(groupJid, [...participants], action);
-        this.groupMetadataCache.delete(groupJid);
+        try {
+          const results = await sock.groupParticipantsUpdate(groupJid, [participant], action);
+          // Baileys can resolve normally even when WhatsApp rejected the participant.
+          const parsed = participantResponse.safeParse(results);
+          if (!parsed.success) return "unconfirmed";
+          const [row] = parsed.data;
+          const target = normalizeUserJid(participant);
+          const actual = normalizeUserJid(row.jid);
+          if (!target || !actual) return "unconfirmed";
+          if (target !== actual) {
+            const lid = isLidJid(target) ? target : actual;
+            const pn = isPnJid(target) ? target : actual;
+            if (!isLidJid(lid) || !isPnJid(pn) || this.deps.store.getPnForLid(lid) !== pn)
+              return "unconfirmed";
+          }
+          return row.status;
+        } finally {
+          this.groupMetadataCache.delete(groupJid);
+        }
       },
 
       updateSettings: async (setting: GroupSettingAction): Promise<void> => {

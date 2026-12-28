@@ -465,6 +465,10 @@ read -r -p 'Path arsip bot-*.db.gz: ' ARCHIVE && /usr/bin/node --disable-warning
 
 Periksa hasil gzip, integritas SQLite, foreign key, skema, query baca, jumlah whitelist, pengaturan grup dan status pengingat. Bandingkan dengan kondisi pada tanggal arsip. Bila hasil tidak cocok, pilih arsip lain. Pemeriksaan ini dapat dilakukan di PC tanpa mengaktifkan bot.
 
+Pada rilis terpasang, pastikan muncul `Uji inisialisasi database dan Wrapped OK.` Skrip mandiri tanpa build melewati langkah tersebut dan memberi tahu operator. Gunakan salinan proyek dengan build yang sesuai untuk pengujian lengkap. Arsip lama tanpa tabel Wrapped tetap dapat dipulihkan. Jika tabel Wrapped hanya ada sebagian, verifikasi gagal sebelum rotasi dan unggahan.
+
+Simpan backup terverifikasi sebelum memperbarui bot. Saat database dibuka, bot otomatis menyatukan statistik unduhan dan kepemilikan pengingat aktif untuk pasangan PN dan LID yang sudah diketahui. Tujuan pengiriman tetap sama. Tidak diperlukan migrasi manual, paket atau variabel lingkungan baru.
+
 ### Mengganti database Bot 1 hanya saat pemulihan disetujui
 
 **Risiko kehilangan perubahan setelah tanggal snapshot.** Akses yang sudah dicabut bisa muncul kembali dan pengingat lama dapat terkirim ulang. Tinjau data di salinan terisolasi sebelum menyambungkan WhatsApp. Hentikan penjadwal eksternal terkait dan pastikan tidak ada penulis atau proses backup aktif. Contoh khusus `DB_PATH=./data/bot.db`, dijalankan sebagai pemilik data dari root proyek dalam sesi Bash yang sama setelah verifikasi di atas.

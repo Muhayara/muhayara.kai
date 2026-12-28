@@ -1,4 +1,5 @@
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { changeParticipant } from "./participant.js";
+import { markCommandDenied, markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 import type { BotDatabase } from "../../services/db/store.js";
@@ -37,14 +38,10 @@ export function createAddMemberCommand(
     async run(ctx, _args, rawArgs) {
       const isBotAdmin = (await ctx.group?.isBotAdmin()) ?? false;
       if (!isBotAdmin) {
+        markCommandDenied();
         await ctx.reply(
           "⚠️ Bot harus dijadikan *Admin Grup* terlebih dahulu di HP Anda untuk menambahkan anggota.",
         );
-        return;
-      }
-
-      if (!ctx.group?.addParticipant) {
-        await ctx.reply("⚠️ Operasi penambahan anggota belum tersedia pada koneksi ini.");
         return;
       }
 
@@ -63,6 +60,7 @@ export function createAddMemberCommand(
       }
 
       if (!targetPnJid) {
+        markInvalidInput();
         await ctx.reply(
           [
             "Masukkan nomor WhatsApp yang ingin ditambahkan ke grup (atau reply pesan lama orang tersebut).",
@@ -74,29 +72,15 @@ export function createAddMemberCommand(
       }
 
       const targetDigits = jidToDigits(targetPnJid);
-      const existing = await ctx.group.resolveTargetMember(targetDigits);
+      const existing = await ctx.group?.resolveTargetMember(targetDigits);
       if (existing) {
+        markInvalidInput();
         await ctx.reply(`Nomor \`${targetDigits}\` sudah berada di dalam grup ini.`);
         return;
       }
 
-      const outcome = await ctx.group.addParticipant(targetPnJid);
-      const status = outcome.status;
-
-      audit?.record({
-        actorId: ctx.senderId,
-        actorName: ctx.pushName,
-        action: "GROUP_MOD",
-        target: ctx.chatId,
-        status: status === "200" ? "ok" : "failed",
-        severity: status === "200" ? "info" : "warning",
-        detail: {
-          op: "add_member",
-          member: targetPnJid,
-          waStatus: status,
-        },
-      });
-
+      const status = await changeParticipant(ctx, audit, targetPnJid, "add");
+      if (!status) return;
       if (status === "200") {
         const msg = `✅ Berhasil menambahkan @${targetDigits} ke dalam grup!`;
         if (ctx.replyWithMentions) {
@@ -107,9 +91,8 @@ export function createAddMemberCommand(
         return;
       }
 
-      markCommandFailure();
       if (status === "403") {
-        const code = (await ctx.group.getInviteCode?.().catch(() => null)) ?? null;
+        const code = (await ctx.group?.getInviteCode?.().catch(() => null)) ?? null;
         const lines = [
           `🔒 Privasi WhatsApp \`${targetDigits}\` menolak ditambahkan langsung ke grup oleh nomor yang belum disimpan di kontaknya (Kode \`403\`).`,
         ];

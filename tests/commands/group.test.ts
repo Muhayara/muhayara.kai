@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { ConnectionManager } from "../../src/core/connection.js";
+import { IncidentJournal } from "../../src/services/health/incidents.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
 import { createAddMemberCommand } from "../../src/commands/group/addmember.js";
 import { createAntilinkCommand } from "../../src/commands/group/antilink.js";
@@ -49,7 +51,7 @@ function createFakeGroupContext(params: {
   readonly targetMember?: ResolvedGroupTarget | null;
   readonly quoted?: BotContext["quoted"];
   readonly isQuotedBotMsg?: boolean;
-  readonly addParticipantStatus?: string;
+  readonly participantStatus?: string;
   readonly inviteCode?: string;
 }) {
   const replies: string[] = [];
@@ -90,14 +92,12 @@ function createFakeGroupContext(params: {
     isBotAdmin: async () => params.isBotAdmin ?? true,
     isBotMessage: async () => params.isQuotedBotMsg ?? false,
     resolveTargetMember: async () => params.targetMember ?? null,
-    addParticipant: async (pnJid) => {
-      addedParticipants.push(pnJid);
-      return { status: params.addParticipantStatus ?? "200" };
-    },
     getInviteCode: async () => params.inviteCode ?? "InviteCodeAbc12345",
     revokeInviteCode: async () => "NewRotatedCode99999",
-    updateParticipants: async (participants, action) => {
-      participantUpdates.push({ participants, action });
+    updateParticipant: async (participant, action) => {
+      if (action === "add") addedParticipants.push(participant);
+      else participantUpdates.push({ participants: [participant], action });
+      return params.participantStatus ?? "200";
     },
     updateSettings: async (setting) => {
       settingUpdates.push(setting);
@@ -500,7 +500,7 @@ describe("Slice 3 — Whitelisted Group Moderation, Passive Hooks & Utilities", 
       const addOk = createFakeGroupContext({
         text: ".addmember 081355556666",
         isSenderAdmin: true,
-        addParticipantStatus: "200",
+        participantStatus: "200",
       });
       await createAddMemberCommand(store, audit, ".").run(
         addOk.ctx,
@@ -513,7 +513,7 @@ describe("Slice 3 — Whitelisted Group Moderation, Passive Hooks & Utilities", 
       const addPrivacy403 = createFakeGroupContext({
         text: ".addmember 081377778888",
         isSenderAdmin: true,
-        addParticipantStatus: "403",
+        participantStatus: "403",
         inviteCode: "InviteLinkPrivasi123",
       });
       await createAddMemberCommand(store, audit, ".").run(
@@ -535,4 +535,78 @@ describe("Slice 3 — Whitelisted Group Moderation, Passive Hooks & Utilities", 
       store.close();
     }
   });
+});
+
+it("Bot 2: validates per-member replies and records outcomes across three synthetic groups", async () => {
+  const store = new BotDatabase(":memory:");
+  const audit = new AuditService({ store });
+  const incidents = new IncidentJournal(":memory:", "dev");
+  try {
+    const wrapped = store.enableWrapped();
+    const registry = new CommandRegistry();
+    for (const command of [createKickCommand(audit), createPromoteCommand(audit),
+      createDemoteCommand(audit), createAddMemberCommand(store, audit)]) registry.register(command);
+    const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store, audit, wrapped, incidents });
+    const pn = "12345678@s.whatsapp.net", lid = "101@lid";
+    store.upsertJidMapping(lid, pn);
+    const rooms = ["1@g.us", "2@g.us", "3@g.us"];
+    for (const jid of rooms) store.addWhitelistedGroup({ jid, name: jid, addedBy: "test" });
+
+    async function simulate(cmd: string, result: unknown, room: number) {
+      const groupJid = rooms[room]!;
+      const fixture = createFakeGroupContext({
+        text: "." + cmd + " 12345678", isOwner: true,
+        targetMember: cmd === "addmember" ? null : {
+          participantId: lid, mentionTag: "@test", pn, lid, isAdmin: cmd === "demote",
+          isSuperAdmin: false, isOwner: false, isBotSelf: false,
+        },
+      });
+      let calls = 0;
+      const cache = new Map([[groupJid, true]]);
+      // Exercise the real socket adapter without connecting a WhatsApp account.
+      const connection: ConnectionManager = Object.create(ConnectionManager.prototype);
+      Object.assign(connection, { deps: { store }, groupMetadataCache: cache, activeSocket: {
+        async groupParticipantsUpdate(chat: string, members: string[], action: string) {
+          calls++;
+          expect(chat).toBe(groupJid);
+          expect(members).toEqual([cmd === "addmember" ? pn : lid]);
+          expect(action).toBe(cmd === "kick" ? "remove" : cmd === "addmember" ? "add" : cmd);
+          if (result instanceof Error) throw result;
+          return result;
+        },
+      } });
+      const { updateParticipant } = connection["createGroupOperationsForMessage"]({
+        groupJid, senderPn: null, senderLid: null, mentions: [], quoted: null,
+      });
+      await router.dispatch({ ...fixture.ctx, chatId: groupJid, group: { ...fixture.ctx.group!, updateParticipant } });
+      expect(calls).toBe(1);
+      expect(cache.size).toBe(0);
+      return fixture.replies.join(" ");
+    }
+
+    const outputs = await Promise.all([
+      simulate("kick", [{ jid: lid, status: "403" }], 0),
+      simulate("promote", [{ jid: lid, status: "404" }], 1),
+      simulate("demote", [], 2),
+    ]);
+    expect(outputs[0]).toContain("403");
+    expect(outputs[1]).toContain("404");
+    expect(outputs[2]).toContain("tidak lengkap");
+    for (const result of [[], [{ jid: pn }], [{ jid: "999@lid", status: "200" }],
+      [{ jid: pn, status: "200" }, { jid: pn, status: "403" }]]) {
+      expect(await simulate("addmember", result, 0)).toContain("tidak lengkap");
+    }
+    expect(await simulate("kick", new Error("private"), 1)).toContain("Koneksi");
+    expect(store.getCommandStats()).toHaveLength(0);
+    expect(store.queryAuditLogs({ actions: ["GROUP_MOD"] }).rows.filter(r => r.status === "failed")).toHaveLength(8);
+    expect(incidents.report(false)).toContain("8 insiden");
+    expect(incidents.report(false)).toContain("WhatsApp / http_403");
+    expect(wrapped.report(rooms[0]!, true, "all", false)).toContain("0/5");
+    expect(await simulate("kick", [{ jid: pn, status: "200" }], 0)).toContain("telah dikeluarkan");
+    expect(await simulate("addmember", [{ jid: lid, status: "200" }], 1)).toContain("Berhasil menambahkan");
+    expect(store.getCommandStats()).toHaveLength(2);
+  } finally {
+    incidents.close();
+    store.close();
+  }
 });

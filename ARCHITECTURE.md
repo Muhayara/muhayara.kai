@@ -59,6 +59,9 @@ Ini profil proyek yang dituju. Nilai bawaan parser dan contoh konfigurasi dapat 
 - `permission: "owner"` memeriksa aktor. Handler khusus DM harus memeriksa `ctx.isGroup` secara eksplisit, seperti [backup.ts](src/commands/owner/backup.ts).
 - [group-access.ts](src/services/group-access.ts) memakai versi izin dan sinyal pembatalan. Akses baru tidak menghidupkan kembali pekerjaan lama. Periksa izin sebelum efek eksternal, termasuk setelah menunggu antrean. Pencabutan tidak dapat menarik kembali data yang sudah terkirim ke penyedia.
 
+- [ConnectionManager](src/core/connection.ts) memeriksa satu hasil `groupParticipantsUpdate` untuk peserta yang diminta, termasuk kecocokan PN dan LID yang sudah dipetakan. Hanya status `200` yang mengonfirmasi tindakan. [Handler peserta](src/commands/group/participant.ts) membedakan penolakan dan hasil tanpa konfirmasi untuk balasan, audit dan pelacakan kegagalan. Cache grup dibuang setelah percobaan.
+- [BotDatabase](src/services/db/store.ts) memakai savepoint SQLite saat menautkan LID ke PN, termasuk saat menambahkan pengguna ke whitelist. Jika penautan gagal, penambahan itu ikut dibatalkan. Pasangan yang sudah sinkron melewati penulisan ulang, kecuali ketika beberapa LID memakai PN yang sama dan urutan terakhir perlu dicatat. Statistik per platform dijumlahkan dengan waktu penggunaan terbaru. Hanya pemilik pengingat `pending` dan `unconfirmed` yang diselaraskan, tanpa mengubah chat atau status. Startup menyelaraskan baris lama yang sudah punya pemetaan. Operasi baru juga memeriksa pemetaan agar pekerjaan yang masih berjalan tidak membuat statistik terpisah lagi.
+
 ## 3. Antrean dan batas sumber daya
 
 Tujuannya menjaga balasan ringan tetap berjalan ketika pekerjaan media panjang sedang aktif. [ChatRotation](src/services/chat-queue.ts) membagi giliran chat di dalam antrean bersama. Kapasitas tidak dikalikan jumlah grup.
@@ -153,6 +156,8 @@ Draf terstruktur hanya di RAM, maksimal 64 entri dengan TTL tetap 10 menit, satu
 [Pintasan update](scripts/update-bot.sh) mengunci checkout selama [updater](scripts/update-bot.mjs) memeriksa unit, mengambil commit Git dan membuat backup. Paket dibuka di direktori sementara lalu divalidasi sebelum mengganti `dist/`. Metadata mencatat SHA target dan waktu pemasangan. Versi sebelumnya disimpan di `wa-bot-previous-dist` di direktori Git. Tidak ada rollback otomatis jika restart gagal. Restart mencakup Bot 1 dan dashboard yang aktif. Penanda `dist/.wa-bot-deployed` disimpan setelah pemeriksaan systemd. Lihat [alur rilis](DEPLOY.md#4-memperbarui-bot-1).
 
 ### Identitas proses backup
+
+[Verifier](scripts/verify-backup.mjs) memeriksa salinan sementara. Bila salah satu tabel Wrapped ada, ketiga tabel wajib lengkap. Pemeriksaan mencakup kunci pseudonim, nilai penghitung dan kunci unik untuk pembaruan agregat. Dengan build terpasang, verifier juga membuka salinan melalui `BotDatabase`, menjalankan migrasi dan menguji pembacaan Wrapped, statistik unduhan serta pengingat. Salinan dihapus setelah pemeriksaan, termasuk saat gagal.
 
 [DM Owner](src/commands/owner/backup.ts) dan [maintenance](scripts/maintain-server.sh) memanggil [skrip yang sama](scripts/backup-db.sh) dengan kunci eksklusif per database hingga tahap Drive selesai. Dari cron root, maintenance mengambil pengguna dan direktori kerja unit systemd, membersihkan lingkungan dan memakai `runuser` sebelum membuka SQLite. Jika identitas tidak valid, backup dihentikan. Skrip backup menolak UID 0 dan memakai `umask 077`. Dengan demikian pembaruan token OAuth, arsip dan status tetap milik akun layanan.
 

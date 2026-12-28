@@ -1,4 +1,4 @@
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -37,6 +37,23 @@ function checkApplicationReads(db) {
   check("download_stats", "user_id, platform, count, last_used_at");
   check("audit_logs", "id, ts_ms, actor_id, actor_name, action, target, status, severity, detail_json");
   check("ai_sessions", "chat_id, last_interaction_id, model, turns_count, updated_at");
+  // No Wrapped tables is valid for old or self-mode snapshots. Never regenerate a
+  // missing secret for existing pseudonymous data or silently drop opt-outs.
+  if (["wrapped_meta", "wrapped_counts", "wrapped_off"].some(name => tables.has(name))) {
+    check("wrapped_meta", "id, secret, since", "", true);
+    check("wrapped_counts", "day, hour, actor, room, cmd, category, platform, n, ok", "", true);
+    check("wrapped_off", "actor", "", true);
+    if (!db.prepare(`SELECT 1 FROM wrapped_meta WHERE id=1 AND typeof(secret)='blob'
+        AND length(secret)=32 AND typeof(since)='integer' AND since>0`).get())
+      throw new Error("Metadata wrapped_meta tidak valid.");
+    if (db.prepare(`SELECT 1 FROM wrapped_counts WHERE typeof(n)!='integer' OR n<1
+        OR typeof(ok)!='integer' OR ok<0 OR ok>n OR typeof(hour)!='integer' OR hour NOT BETWEEN 0 AND 23
+        OR typeof(day)!='integer' LIMIT 1`).get())
+      throw new Error("Data wrapped_counts tidak valid.");
+    // Prepare only, to verify the same conflict target used for writes.
+    db.prepare(`INSERT INTO wrapped_counts(day,hour,actor,room,cmd,category,platform,n,ok)
+      VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(day,hour,actor,room,cmd,platform) DO NOTHING`);
+  }
   // The two supported column migrations add settings_json and profile_names.priority.
   return groups.has("settings_json");
 }
@@ -110,6 +127,27 @@ function inspectSnapshot(filePath) {
   }
 }
 
+// Exercise the installed application on the disposable copy only. The verifier
+// can also be copied to a machine without the bot for standalone schema checks.
+async function rehearseStartup(file) {
+  const module = new URL("../dist/services/db/store.js", import.meta.url);
+  if (!existsSync(module) && !existsSync(new URL("../dist/index.js", import.meta.url))) return false;
+  let store;
+  try {
+    const { BotDatabase } = await import(module.href);
+    store = new BotDatabase(file);
+    const wrapped = store.enableWrapped();
+    wrapped.report("verification", false, "all", false);
+    store.getUserDownloadStats("verification");
+    store.listDuePendingReminders();
+    return true;
+  } catch {
+    throw new Error("Inisialisasi database aplikasi atau Wrapped gagal pada salinan sementara.");
+  } finally {
+    store?.close();
+  }
+}
+
 async function verifyArchive(archive) {
   if (!(await stat(archive)).isFile()) throw new Error("Input harus berupa file arsip.");
 
@@ -120,7 +158,9 @@ async function verifyArchive(archive) {
       flags: "wx",
       mode: 0o600,
     }));
-    return inspectSnapshot(restoredFile);
+    const result = inspectSnapshot(restoredFile);
+    const startup = await rehearseStartup(restoredFile);
+    return { ...result, startup };
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
   }
@@ -132,10 +172,12 @@ if (!archive || extra.length > 0 || !/^bot-.+\.db\.gz$/.test(path.basename(archi
   process.exitCode = 1;
 } else {
   try {
-    const { whitelist, groupSettings, reminders } = await verifyArchive(archive);
+    const { whitelist, groupSettings, reminders, startup } = await verifyArchive(archive);
     console.log(`Arsip: ${path.basename(archive)}`);
     console.log("Integritas: gzip dan SQLite OK, tanpa pelanggaran foreign key.");
     console.log("Skema dan kueri baca aplikasi OK.");
+    console.log(startup ? "Uji inisialisasi database dan Wrapped OK." :
+      "Mode mandiri tanpa build. Uji inisialisasi aplikasi dilewati.");
     console.log(`Whitelist: ${whitelist.users} pengguna (${whitelist.usersWithLid} punya LID), ${whitelist.groups} grup.`);
     console.log(`Pengaturan grup: ${groupSettings.custom} berisi opsi, ${groupSettings.defaults} bawaan kosong, ${groupSettings.invalid} tidak valid.`);
     console.log(`Aktif per grup: antilink ${groupSettings.antilink}, welcome ${groupSettings.welcome}, goodbye ${groupSettings.goodbye}, mute ${groupSettings.muted}.`);

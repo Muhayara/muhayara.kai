@@ -76,6 +76,8 @@ Bar RAM Bot dan RAM server memakai 10 segmen ▰▱. Keduanya memakai total RAM 
 
 `.mystats` (alias `.dlstats`) memakai sapaan WIB seperti `.menu`. Ringkasan berisi total unduhan berhasil yang dikonfirmasi WhatsApp, jumlah platform dan platform teratas milik pemanggil. Urutan mengikuti jumlah unduhan terbesar, lalu kode platform secara alfabetis jika seri. Setiap persentase dihitung dari total pribadi dan dibulatkan ke persen terdekat.
 
+Setelah nomor WhatsApp (PN) dan identitas alternatif (LID) terhubung, statistik unduhan dan batas 10 pengingat aktif berlaku untuk satu pengguna. Pengingat tetap dikirim ke chat asal. Di grup, daftar dan pembatalan tetap terbatas pada pengingat sendiri di grup tersebut.
+
 Top Platforms memuat maksimal tiga platform dengan bar 20 segmen █░. Other Platforms hanya muncul mulai platform keempat dengan bar 10 segmen ▰▱. Profil menampilkan nama dan peran. Jika riwayat kosong, bot memberi contoh `.dl` serta pintasan bantuan dan menu downloader.
 
 ### Menyamarkan data pribadi
@@ -149,6 +151,8 @@ Batas acuan stiker animasi bisu 180 detik dan stiker bersuara 30 detik, dengan t
 | `.hidetag`, `.tagall`, `.del` | Penyebutan anggota atau penghapusan pesan dalam grup oleh admin atau Owner. |
 | `.addmember`, `.kick`, `.promote`, `.demote`, `.linkgrup`, `.revokelink` | Kelola peserta, peran dan undangan sesuai izin grup dan akun bot. |
 
+Untuk `.addmember`, `.kick`, `.promote` dan `.demote`, bot hanya melaporkan sukses jika WhatsApp mengonfirmasi peserta yang dituju. Saat hasilnya belum pasti, periksa daftar anggota dan admin sebelum mencoba lagi. Bot tidak mengulangi tindakan secara otomatis.
+
 ### Operasi Owner
 
 | Perintah | Lingkup |
@@ -212,7 +216,7 @@ Gunakan Bot 2, identitas uji, data sementara dan media sintetis. Tabel ini mengh
 | DL-03 | Tiga grup meminta dokumen publik identik, lalu satu membatalkan | Satu transfer terverifikasi dapat dipakai bersama. Izin, konfirmasi dan statistik terpisah. Tautan bertanda tangan tidak digabung. | [Tautan publik](tests/commands/public-links.test.ts) |
 | DL-04 | MediaFire terputus sesudah bagian 22 dari 32 | Saat dilanjutkan, ambil bagian 23. Tolak kode lintas chat, file berubah, respons Range salah atau hash berbeda. Jangan ulangi kiriman dengan konfirmasi tak pasti. | [Lanjutan MediaFire](tests/commands/public-links.test.ts) |
 | MD-01 | Berkas rusak, terlalu besar, atau draf PDF di dua grup | Tolak input tidak valid dengan aman, pisahkan draf dan bersihkan file setelah pekerjaan selesai. | [Media](tests/commands/local-media.test.ts), [PDF](tests/commands/pdf.test.ts), [tautan](tests/commands/public-links.test.ts) |
-| OP-01 | Backup manual dan mingguan | Verifikasi menolak arsip rusak. Setelah penyegaran token mingguan, backup manual tetap dapat memakai konfigurasi yang sama. Jika izin rclone atau unggahan gagal, arsip lokal valid dipertahankan dan DM Owner menampilkan status parsial beserta petunjuk. | [Verifikasi](tests/deploy/verify-backup.test.ts), [operasi](tests/deploy/operations.test.ts) |
+| OP-01 | Backup manual dan mingguan | Verifikasi menolak arsip rusak, tabel Wrapped yang tidak lengkap dan kegagalan inisialisasi salinan sementara pada rilis terpasang. Arsip lama tanpa Wrapped tetap didukung. Setelah penyegaran token mingguan, backup manual tetap dapat memakai konfigurasi yang sama. Jika izin rclone atau unggahan gagal, arsip lokal valid dipertahankan dan DM Owner menampilkan status parsial beserta petunjuk. | [Verifikasi](tests/deploy/verify-backup.test.ts), [operasi](tests/deploy/operations.test.ts) |
 | OP-02 | 100 command gagal di tiga grup, masing-masing mencoba empat provider | Satu kelompok dengan 100 insiden dan nol DM otomatis. Laporan WhatsApp hanya lewat DM Owner. Kegagalan jurnal terlihat di `.health`. | [Jurnal](tests/services/incidents.test.ts) |
 | OP-03 | Operator memeriksa dashboard dengan jurnal aktif, hilang atau kedaluwarsa | ID cocok dengan DM, satu kelompok terbuka di balik 100 kelompok selesai tetap terlihat, data kosong ditandai dan heartbeat lama tidak dianggap online. Tolak penulisan dan akses API lintas situs. Pada mode Access, validasi JWT Owner di domain dan token di SSH. | [Dashboard](tests/dashboard.test.ts) |
 | OP-04 | Provider awal gagal, cadangan mengirim satu file | Dua percobaan, satu permintaan sukses dan satu file. Membuka ulang dashboard tidak menambah angka. | [Tes dashboard](tests/dashboard.test.ts) |

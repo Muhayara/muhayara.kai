@@ -57,6 +57,12 @@ it("validates a snapshot in a temporary copy and rejects corrupted archives", ()
 
 it.each([
   ["current", "", ""],
+  ["wrapped", "", ""],
+  ["wrapped missing column", "ALTER TABLE wrapped_meta RENAME COLUMN secret TO legacy_secret", "wrapped_meta.secret"],
+  ["wrapped invalid key", "UPDATE wrapped_meta SET secret = zeroblob(3)", "wrapped_meta"],
+  ["wrapped partial", "DROP TABLE wrapped_off", "wrapped_off"],
+  ["wrapped counts", "ALTER TABLE wrapped_counts DROP COLUMN ok", "wrapped_counts.ok"],
+  ["wrapped corrupt data", "INSERT INTO wrapped_counts VALUES(1,1,'a','','test','tools','',1,2)", "wrapped_counts"],
   ["legacy", "ALTER TABLE whitelisted_groups DROP COLUMN settings_json; ALTER TABLE profile_names DROP COLUMN priority; DROP TABLE api_usage", ""],
   ["reminders", "ALTER TABLE reminders RENAME COLUMN message TO body", "reminders.message"],
   ["whitelist", "ALTER TABLE whitelisted_users RENAME COLUMN pn TO phone", "whitelisted_users.pn"],
@@ -68,7 +74,10 @@ it.each([
   try {
     const file = path.join(dir, "fixture.db");
     const store = new BotDatabase(file);
-    try { store.addWhitelistedGroup({ jid: "1@g.us", name: "test", addedBy: "fixture" }); }
+    try {
+      store.addWhitelistedGroup({ jid: "1@g.us", name: "test", addedBy: "fixture" });
+      if (_name.startsWith("wrapped")) store.enableWrapped().preference("test", "off");
+    }
     finally { store.close(); }
     const raw = new DatabaseSync(file);
     try { if (sql) raw.exec(sql); }
@@ -88,6 +97,7 @@ it.each([
       expect(result.stdout).toContain("1 bawaan kosong");
       const restored = new BotDatabase(file);
       try {
+        expect(restored.enableWrapped().report("test", false, "all", false).includes("dijeda")).toBe(_name === "wrapped");
         expect(restored.listWhitelistedGroups()).toHaveLength(1);
         expect(restored.getGroupSettings("1@g.us").muted).toBe(false);
         expect(restored.listDuePendingReminders()).toEqual([]);

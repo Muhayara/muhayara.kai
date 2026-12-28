@@ -171,6 +171,16 @@ esac
     const [good] = fs.readdirSync(success.backupDir);
     const goodPath = path.join(success.backupDir, good!);
     const original = fs.readFileSync(goodPath);
+    const corruptWrapped = new DatabaseSync(dbPath);
+    try {
+      corruptWrapped.exec("ALTER TABLE wrapped_meta RENAME COLUMN secret TO legacy_secret");
+      const broken = run("backup-db.sh", dbPath, success.backupDir, "");
+      expect(broken.status).toBe(1);
+      expect(broken.stderr).toContain("wrapped_meta.secret");
+      expect(broken.stdout).not.toContain("ran-upload");
+      expect(fs.readFileSync(goodPath)).toEqual(original);
+      corruptWrapped.exec("ALTER TABLE wrapped_meta RENAME COLUMN legacy_secret TO secret");
+    } finally { corruptWrapped.close(); }
     const bad = new DatabaseSync(dbPath);
     try { bad.exec("ALTER TABLE reminders RENAME COLUMN message TO renamed"); } finally { bad.close(); }
     const rejected = run("backup-db.sh", dbPath, success.backupDir, "");

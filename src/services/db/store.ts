@@ -2,7 +2,7 @@ import { Wrapped } from "../wrapped.js";
 import { groupAccess, GroupGrants } from "../group-access.js";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { Logger } from "pino";
 import { isGroupJid, isLidJid, isPnJid, normalizeUserJid, toPnJid } from "../../utils/jid.js";
 
@@ -180,10 +180,28 @@ export class BotDatabase {
       PRAGMA busy_timeout = 5000;
     `);
 
-    this.migrate();
+    try {
+      this.migrate();
+      // Older builds left already-mapped LIDs in both tables. Only visit affected owners.
+      const legacy = this.sqlite.prepare(`
+        SELECT lid, pn FROM jid_mappings WHERE lid IN (
+          SELECT user_id FROM download_stats WHERE user_id LIKE '%@lid'
+          UNION SELECT user_id FROM reminders WHERE status IN ('pending','unconfirmed') AND user_id LIKE '%@lid'
+        )`).all();
+      if (legacy.length) this.identityTransaction(() => {
+        for (const { lid, pn } of legacy) {
+          if (typeof lid === "string" && typeof pn === "string" && isLidJid(lid) && isPnJid(pn))
+            this.mergeOwner(lid, pn);
+        }
+      });
+    } catch (error) {
+      this.sqlite.close();
+      throw error;
+    }
   }
 
   private wrapped?: Wrapped;
+  private mappingState?: StatementSync;
   public enableWrapped() {
     return this.wrapped ??= new Wrapped(this.sqlite, lid => this.getPnForLid(lid));
   }
@@ -382,26 +400,62 @@ export class BotDatabase {
       .run(key, value);
   }
 
+  private identityTransaction(write: () => void): void {
+    this.sqlite.exec("SAVEPOINT identity_link");
+    try {
+      write();
+      this.sqlite.exec("RELEASE identity_link");
+    } catch (error) {
+      this.sqlite.exec("ROLLBACK TO identity_link; RELEASE identity_link");
+      throw error;
+    }
+  }
+
+  private mergeOwner(lid: string, pn: string): void {
+    this.sqlite.prepare(`INSERT INTO download_stats(user_id, platform, count, last_used_at)
+      SELECT ?, platform, count, last_used_at FROM download_stats WHERE user_id = ?
+      ON CONFLICT(user_id, platform) DO UPDATE SET
+        count = download_stats.count + excluded.count,
+        last_used_at = max(download_stats.last_used_at, excluded.last_used_at)`).run(pn, lid);
+    this.sqlite.prepare("DELETE FROM download_stats WHERE user_id = ?").run(lid);
+    // Do not move the delivery destination or reopen reminders awaiting an ACK.
+    this.sqlite.prepare(`UPDATE reminders SET user_id = ?
+      WHERE user_id = ? AND status IN ('pending','unconfirmed')`).run(pn, lid);
+  }
+
+  // In-flight commands can still submit a LID after the mapping was established.
+  private personalOwner(userId: string): string {
+    const id = normalizeUserJid(userId) ?? userId;
+    return isLidJid(id) ? this.getPnForLid(id) ?? id : id;
+  }
+
   public upsertJidMapping(rawLid: string, rawPn: string): void {
     const lid = normalizeUserJid(rawLid);
-    const pn = toPnJid(rawPn);
+    const pn = rawPn.includes("@") ? normalizeUserJid(rawPn) : toPnJid(rawPn);
     if (!isLidJid(lid) || !isPnJid(pn)) return;
 
-    const now = Date.now();
-    this.sqlite
-      .prepare(
-        `INSERT INTO jid_mappings (lid, pn, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn, updated_at = excluded.updated_at`,
-      )
-      .run(lid, pn, now);
-
-    this.wrapped?.link(lid, pn);
-
-    // Sinkronkan juga kolom lid pada whitelisted_users bila nomor PN sudah terdaftar
-    this.sqlite
-      .prepare(`UPDATE whitelisted_users SET lid = ? WHERE pn = ? AND (lid IS NULL OR lid != ?)`)
-      .run(lid, pn, lid);
+    // Normalization can see the same pair for every message. Keep recency for
+    // competing LIDs, but avoid a WAL write for an already synchronized pair.
+    this.mappingState ??= this.sqlite.prepare(`
+      SELECT m.pn,
+        NOT EXISTS (SELECT 1 FROM jid_mappings j WHERE j.pn=m.pn AND j.lid!=m.lid)
+        AND NOT EXISTS (SELECT 1 FROM whitelisted_users w WHERE w.pn=m.pn AND w.lid IS NOT m.lid)
+        AS synced
+      FROM jid_mappings m WHERE m.lid=?`);
+    const existing = this.mappingState.get(lid);
+    if (existing?.pn === pn && existing.synced === 1) {
+      this.wrapped?.link(lid, pn);
+      return;
+    }
+    this.identityTransaction(() => {
+      this.sqlite.prepare(`INSERT INTO jid_mappings (lid, pn, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn, updated_at = excluded.updated_at`)
+        .run(lid, pn, Date.now());
+      if (existing?.pn !== pn) this.mergeOwner(lid, pn);
+      this.sqlite.prepare("UPDATE whitelisted_users SET lid = ? WHERE pn = ? AND (lid IS NULL OR lid != ?)")
+        .run(lid, pn, lid);
+      this.wrapped?.link(lid, pn);
+    });
   }
 
   public getPnForLid(rawLid: string): string | null {
@@ -437,19 +491,16 @@ export class BotDatabase {
     const note = (params.note ?? "").trim();
     const now = Date.now();
 
-    this.sqlite
-      .prepare(
+    this.identityTransaction(() => {
+      this.sqlite.prepare(
         `INSERT INTO whitelisted_users (pn, lid, note, added_by, created_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(pn) DO UPDATE SET
            lid = COALESCE(excluded.lid, whitelisted_users.lid),
            note = CASE WHEN excluded.note != '' THEN excluded.note ELSE whitelisted_users.note END`,
-      )
-      .run(pn, lid, note, params.addedBy, now);
-
-    if (lid) {
-      this.upsertJidMapping(lid, pn);
-    }
+      ).run(pn, lid, note, params.addedBy, now);
+      if (lid) this.upsertJidMapping(lid, pn);
+    });
 
     const saved = this.sqlite
       .prepare(
@@ -465,7 +516,6 @@ export class BotDatabase {
     const lid = normalizeUserJid(rawLid);
     if (!pn || !isLidJid(lid)) return;
 
-    this.sqlite.prepare(`UPDATE whitelisted_users SET lid = ? WHERE pn = ?`).run(lid, pn);
     this.upsertJidMapping(lid, pn);
   }
 
@@ -884,7 +934,7 @@ export class BotDatabase {
            count = download_stats.count + 1,
            last_used_at = excluded.last_used_at`,
       )
-      .run(userId, platform, now);
+      .run(this.personalOwner(userId), platform, now);
   }
 
   public getUserDownloadStats(userId: string): DownloadStatRow[] {
@@ -895,7 +945,7 @@ export class BotDatabase {
          WHERE user_id = ?
          ORDER BY count DESC, platform ASC`,
       )
-      .all(userId) as unknown as DownloadStatRow[];
+      .all(this.personalOwner(userId)) as unknown as DownloadStatRow[];
   }
 
   // --- AAA / RFC 5424 Audit Log Persistence ---
@@ -1108,7 +1158,7 @@ export class BotDatabase {
       )
       .run(
         params.chatId,
-        params.userId,
+        this.personalOwner(params.userId),
         params.message.trim(),
         Math.floor(params.triggerAt),
         createdAt,
@@ -1135,7 +1185,7 @@ export class BotDatabase {
   public countPendingRemindersForUser(userId: string): number {
     const row = this.sqlite
       .prepare(`SELECT COUNT(*) AS cnt FROM reminders WHERE user_id = ? AND status = 'pending'`)
-      .get(userId) as { cnt?: number | bigint } | undefined;
+      .get(this.personalOwner(userId)) as { cnt?: number | bigint } | undefined;
     return Number(row?.cnt ?? 0);
   }
 
@@ -1155,7 +1205,7 @@ export class BotDatabase {
            WHERE user_id = ? AND chat_id = ? AND status = 'pending'
            ORDER BY trigger_at ASC`,
         )
-        .all(userId, chatId) as unknown as ReminderRow[];
+        .all(this.personalOwner(userId), chatId) as unknown as ReminderRow[];
     }
     return this.sqlite
       .prepare(
@@ -1171,7 +1221,7 @@ export class BotDatabase {
          WHERE user_id = ? AND status = 'pending'
          ORDER BY trigger_at ASC`,
       )
-      .all(userId) as unknown as ReminderRow[];
+      .all(this.personalOwner(userId)) as unknown as ReminderRow[];
   }
 
   public listDuePendingReminders(nowMs: number = Date.now(), limit: number = 25): ReminderRow[] {
@@ -1216,7 +1266,7 @@ export class BotDatabase {
       WHERE id = ? AND status = 'pending'
         AND (? IS NULL OR chat_id = ?)
         AND (user_id = ? OR ? = 1)
-    `).run(id, scope.group ?? null, scope.group ?? null, userId, scope.owner && !scope.group ? 1 : 0);
+    `).run(id, scope.group ?? null, scope.group ?? null, this.personalOwner(userId), scope.owner && !scope.group ? 1 : 0);
     return result.changes === 1;
   }
 

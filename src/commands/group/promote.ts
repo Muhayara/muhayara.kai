@@ -1,3 +1,5 @@
+import { changeParticipant } from "./participant.js";
+import { markCommandDenied, markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 
@@ -16,6 +18,7 @@ export function createPromoteCommand(
     async run(ctx, args) {
       const isBotAdmin = (await ctx.group?.isBotAdmin()) ?? false;
       if (!isBotAdmin) {
+        markCommandDenied();
         await ctx.reply(
           "⚠️ Bot harus dijadikan *Admin Grup* terlebih dahulu di HP Anda untuk mengangkat Admin baru.",
         );
@@ -24,6 +27,7 @@ export function createPromoteCommand(
 
       const target = await ctx.group?.resolveTargetMember(args[0]);
       if (!target) {
+        markInvalidInput();
         await ctx.reply(
           `Tag atau balas pesan anggota yang ingin dijadikan Admin Grup.\nContoh: \`${defaultPrefix}promote @member\``,
         );
@@ -31,24 +35,12 @@ export function createPromoteCommand(
       }
 
       if (target.isAdmin) {
+        markInvalidInput();
         await ctx.reply("Anggota tersebut sudah berstatus *Admin Grup*.");
         return;
       }
 
-      await ctx.group?.updateParticipants([target.participantId], "promote");
-
-      audit?.record({
-        actorId: ctx.senderId,
-        actorName: ctx.pushName,
-        action: "GROUP_MOD",
-        target: ctx.chatId,
-        status: "ok",
-        severity: "info",
-        detail: {
-          op: "promote",
-          member: target.pn ?? target.participantId,
-        },
-      });
+      if (!await changeParticipant(ctx, audit, target.participantId, "promote")) return;
 
       const msg = `👑 ${target.mentionTag} kini resmi menjadi *Admin Grup*.`;
       if (ctx.replyWithMentions) {

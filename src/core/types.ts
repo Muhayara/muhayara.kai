@@ -114,7 +114,7 @@ export interface GroupMetadataSnapshot {
   readonly participants: readonly GroupParticipantSummary[];
 }
 
-export type GroupParticipantsAction = "remove" | "promote" | "demote";
+export type GroupParticipantsAction = "add" | "remove" | "promote" | "demote";
 export type GroupSettingAction = "announcement" | "not_announcement" | "locked" | "unlocked";
 
 export interface ResolvedGroupTarget {
@@ -134,13 +134,9 @@ export interface GroupContextOperations {
   isBotAdmin(): Promise<boolean>;
   isBotMessage(stanzaId: string | null | undefined, senderId?: string | null): Promise<boolean>;
   resolveTargetMember(rawTarget?: string): Promise<ResolvedGroupTarget | null>;
-  addParticipant?(pnJid: string): Promise<{ readonly status: string }>;
   getInviteCode?(): Promise<string | null>;
   revokeInviteCode?(): Promise<string | null>;
-  updateParticipants(
-    participants: readonly string[],
-    action: GroupParticipantsAction,
-  ): Promise<void>;
+  updateParticipant(participant: string, action: GroupParticipantsAction): Promise<string>;
   updateSettings(setting: GroupSettingAction): Promise<void>;
   deleteMessage(targetKey: RawMessageKey): Promise<DeliveryStatus>;
 }

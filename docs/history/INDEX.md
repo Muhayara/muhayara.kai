@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Konfirmasi moderasi grup, uji pemulihan backup dan penyatuan identitas PN/LID | [2026-12.md](2026-12.md#moderasi-grup-pemulihan-backup-dan-identitas) |
 | 2026-12-28 | VPS kedua ditunda, rencana aktif kosong dan catatan selesai diarsipkan | [2026-12.md](2026-12.md#penundaan-vps-kedua-dan-perapian-progres) |
 | 2026-12-28 | Grafik per platform di .mystats, 568 tes lulus | [2026-12.md](2026-12.md#statistik-unduhan-pribadi) |
 | 2026-12-28 | Tampilan .info dan bar memori, 566 tes lulus | [2026-12.md](2026-12.md#informasi-bot) |
