@@ -66,6 +66,12 @@ Menu utama dan submenu memakai simbol ✧ di judul, penanda kutipan pada tiga ba
 
 Buka satu kategori dengan `.menu media`, `.menu downloader`, `.menu ai`, `.menu utilities`, `.menu group`, `.menu general` atau `.menu owner` (khusus Owner). Nama lengkap kategori juga diterima. Ketik `.menu` untuk kembali. Gunakan `.help ai` atau `.help group` untuk detail perintah dengan nama yang sama. Menu memakai alias ringkas `.sa` dan `.sac` serta menempatkan `.mystats`, `.antrean` dan `.batal` di General tanpa mengubah kategori statistik.
 
+### Informasi bot
+
+`.info` (alias `.status` dan `.runtime`) tersedia bagi Owner dan pengguna whitelist. Sapaan WIB dan jumlah perintah mengikuti `.menu`. Ringkasan memuat status koneksi, performa berdasarkan jeda event loop dan waktu aktif bot. Enam bagian berikutnya menampilkan informasi bot, performa, server, statistik akses, lima perintah teratas dan profil pemanggil. Identitas cukup berupa jenis pengenal tanpa nomor atau JID mentah.
+
+Bar RAM Bot dan RAM server memakai 10 segmen ▰▱. Keduanya memakai total RAM server sebagai pembagi. RAM Bot mengukur RSS proses. Bar heap memakai 20 segmen █░ dan membandingkan heap terpakai dengan heap yang dialokasikan. Jika kapasitas tidak tersedia, persentase tidak ditampilkan.
+
 ### Menyamarkan data pribadi
 
 Gunakan di DM dengan akses aktif. Grup, media sekali lihat dan mode self tidak didukung. Bot memeriksa salinan yang diterima lewat WhatsApp. Untuk menilai metadata foto asli, kirim sebagai dokumen. Batas masukan 15 MiB, JPEG atau PNG statis hingga 12 megapiksel dan 16.000 piksel per sisi, PDF tanpa enkripsi 1–6 halaman. Keluaran maksimal 30 MiB.

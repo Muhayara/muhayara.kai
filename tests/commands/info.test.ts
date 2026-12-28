@@ -1,11 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as system from "../../src/utils/system-info.js";
 import { createInfoCommand } from "../../src/commands/general/info.js";
 import { pingCommand } from "../../src/commands/general/ping.js";
 import { CommandRegistry } from "../../src/core/registry.js";
 import type { BotContext } from "../../src/core/types.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 
-describe("createInfoCommand (18-point locked specification)", () => {
+describe("createInfoCommand", () => {
   let db: BotDatabase;
   let registry: CommandRegistry;
 
@@ -16,6 +17,7 @@ describe("createInfoCommand (18-point locked specification)", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     db.close();
   });
 
@@ -44,7 +46,15 @@ describe("createInfoCommand (18-point locked specification)", () => {
     };
   }
 
-  it("renders all 18 required sections for Owner/Whitelist and never exposes disk/storage info", async () => {
+  it("renders the menu design with measured memory bars and no raw identifiers", async () => {
+    const unit = 1024 ** 2;
+    const snapshot = await system.collectSystemSnapshot();
+    vi.spyOn(system, "collectSystemSnapshot").mockResolvedValue({
+      ...snapshot, totalMemBytes: 1000 * unit, usedMemBytes: 400 * unit,
+      botRssBytes: 200 * unit, botHeapUsedBytes: 40 * unit, botHeapTotalBytes: 100 * unit,
+      eventLoopLagMs: 2.8, deviceUptimeMs: 18 * 86400000 + 7200000,
+      cpuModel: "AMD EPYC 7763 64-Core Processor", cpuCores: 2, loadAvg: [0.12, 0.13, 0.1],
+    });
     db.addWhitelistedUser({
       pn: "628555666777@s.whatsapp.net",
       lid: "112233@lid",
@@ -79,43 +89,45 @@ describe("createInfoCommand (18-point locked specification)", () => {
     expect(replies).toHaveLength(1);
     const out = replies[0] ?? "";
 
-    // 1. Nama Bot & Prefix Aktif
-    expect(out).toContain("Muhayara.Kai");
-    expect(out).toContain("`.`");
-    // 2. Mode Chat & Akses
-    expect(out).toMatch(/Personal \/ DM Only/i);
-    expect(out).toMatch(/whitelist/i);
-    // 3. Uptime Bot & Uptime Perangkat
-    expect(out).toContain("Uptime Bot:");
-    expect(out).toContain("Uptime Perangkat:");
-    // 4. Status Koneksi + Reconnect
-    expect(out).toMatch(/Terhubung.*12025550120.*Reconnect: 2x/);
-    // 5. Jumlah Command Terdaftar
-    expect(out).toMatch(/Command Aktif: 2 perintah/);
-    // 6. Top 5 Command Stats
-    expect(out).toMatch(/1\. `\.ping` — 2x/);
-    expect(out).toMatch(/2\. `\.help` — 1x/);
-    // 7. Jumlah User & Mapping JID
-    expect(out).toMatch(/1 Owner, 1 Whitelist/);
-    expect(out).toMatch(/Mapping JID: 1 pasangan/);
-    // 8-12. Runtime, RAM Bot, CPU Bot, Event Loop Lag, PID
-    expect(out).toContain("Node.js");
-    expect(out).toContain("PID:");
-    expect(out).toMatch(/RAM Bot: RSS .* MB \| Heap .* MB/);
-    expect(out).toMatch(/CPU Bot: .*s user \/ .*s sys/);
-    expect(out).toMatch(/Event Loop Lag: .* ms/);
-    // 13-17. Hostname, OS & Kernel, CPU Perangkat + Load Avg, RAM Perangkat, Baterai
-    expect(out).toContain("Hostname:");
-    expect(out).toContain("OS:");
-    expect(out).toContain("CPU:");
-    expect(out).toContain("Load Avg:");
-    expect(out).toContain("RAM Perangkat:");
-    expect(out).toContain("Baterai:");
-    // 18. Identitas Pemanggil
-    expect(out).toMatch(/Kai — Role: Owner \(via PN & LID\)/);
+    expect(out).toMatch(/^✧```Muhayara.Kai```\n───────────────\nSelamat (pagi|siang|sore|malam), `Kai`\./);
+    expect(out).toContain("> Status: Online\n> Performa: Normal\n> Uptime: 2 menit");
+    expect(out).toContain("```Bot Information```\nNama: `Muhayara.Kai`\nPrefix: `.` `!` `/`");
+    expect(out).toContain("Mode: `Whitelist`\nChat: `Personal`\nCommand: `2`\nReconnect: `2x`");
+    expect(out).toContain("```Performance```\nRAM Bot: `200.0 MB`\n▰▰▱▱▱▱▱▱▱▱ 20% RAM server");
+    expect(out).toContain("Heap: `40.0 / 100.0 MB`\n████████░░░░░░░░░░░░ 40%");
+    expect(out).toContain("Event Loop: `2.8 ms`\nRuntime: `Node.js v");
+    expect(out).toContain("```Server```\nOS: `");
+    expect(out).toContain("CPU: `AMD EPYC 7763`\nCore: `2 vCPU`");
+    expect(out).toContain("RAM: `400.0 / 1000.0 MB`\n▰▰▰▰▱▱▱▱▱▱ 40%");
+    expect(out).toContain("Load: `0.12  0.13  0.10`\nUptime: `18 hari 2 jam`");
+    expect(out).toContain("```Statistics```\nOwner: `1`\nWhitelist: `1`\nGroup: `0`\nJID Mapping: `1`");
+    expect(out).toContain("```Top Commands```\n1. `.ping` — 2x\n2. `.help` — 1x");
+    expect(out).toContain("```Your Profile```\nNama: `Kai`\nRole: `Owner`\nIdentity: `PN & LID`");
+    expect(out.endsWith("⌕ `.help <perintah>`\n⌗ `.menu`\n\n© Muhayara.Kai")).toBe(true);
+    expect(out).not.toMatch(/storage|disk|hostname|PID:|@lid|@s.whatsapp|\d{10,}/i);
+  });
 
-    // Forbidden: Storage / Disk
-    expect(out).not.toMatch(/storage|sisa disk|kapasitas disk/i);
+  it("matches menu visibility and handles empty history and unavailable totals", async () => {
+    const snapshot = await system.collectSystemSnapshot();
+    vi.spyOn(system, "collectSystemSnapshot").mockResolvedValue({
+      ...snapshot, totalMemBytes: 0, botHeapTotalBytes: 0, eventLoopLagMs: 101,
+    });
+    registry.register({ ...pingCommand, name: "private", aliases: [], permission: "owner" });
+    const cmd = createInfoCommand({
+      botName: "Muhayara.Kai", prefixes: ["!"], dmOnly: false, accessMode: "whitelist",
+      ownersCount: 1, startedAtMs: Date.now(), registry, store: db,
+      getConnectionStatus: () => ({ connected: false, botUserJid: null, reconnectCount: 0 }),
+    });
+    const replies: string[] = [];
+    await cmd.run(buildMockCtx({ isOwner: false, isGroup: true, senderPn: null, pushName: "Kai`\n*" }, replies), [], "");
+    const out = replies[0] ?? "";
+    expect(out).toContain("> Status: Offline\n> Performa: Sibuk");
+    expect(out).toContain("Chat: `Personal & Group`\nCommand: `1`");
+    expect(out).toContain("Belum ada riwayat perintah.");
+    expect(out).toContain("Nama: `Kai`\nRole: `Whitelist`\nIdentity: `LID`");
+    expect(out).toContain("Persentase tidak tersedia");
+    expect(out).not.toMatch(/NaN|Infinity/);
+    expect(out).toContain("⌗ `!menu`");
   });
 
   it("strictly blocks non-owner and non-whitelisted callers even if invoked directly", async () => {

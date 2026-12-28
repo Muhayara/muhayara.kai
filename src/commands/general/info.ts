@@ -2,7 +2,7 @@ import type { AccessMode } from "../../config/env.js";
 import type { CommandRegistry } from "../../core/registry.js";
 import type { Command } from "../../core/types.js";
 import type { BotDatabase } from "../../services/db/store.js";
-import { jidToDigits } from "../../utils/jid.js";
+import { botHeader, divider } from "../../utils/bot-header.js";
 import { collectSystemSnapshot } from "../../utils/system-info.js";
 
 export interface ConnectionStatusView {
@@ -31,23 +31,25 @@ function formatDuration(ms: number): string {
   const seconds = totalSeconds % 60;
 
   const parts: string[] = [];
-  if (days > 0) parts.push(`${days}h`);
-  if (hours > 0) parts.push(`${hours}j`);
-  if (minutes > 0) parts.push(`${minutes}m`);
-  parts.push(`${seconds}d`);
+  if (days > 0) parts.push(`${days} hari`);
+  if (hours > 0) parts.push(`${hours} jam`);
+  if (minutes > 0) parts.push(`${minutes} menit`);
+  if (!parts.length) parts.push(`${seconds} detik`);
   return parts.join(" ");
 }
 
-function formatMegabytes(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+function mb(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1);
 }
 
-function formatGigabytesOrMb(bytes: number): string {
-  const gb = bytes / (1024 * 1024 * 1024);
-  if (gb >= 1) {
-    return `${gb.toFixed(1)} GB`;
-  }
-  return formatMegabytes(bytes);
+function usageBar(used: number, total: number, kind: "ram" | "heap"): string {
+  if (total <= 0) return "Persentase tidak tersedia";
+  const ratio = Math.max(0, Math.min(1, used / total));
+  const width = kind === "ram" ? 10 : 20;
+  const filled = Math.round(ratio * width);
+  const bar = (kind === "ram" ? "▰" : "█").repeat(filled)
+    + (kind === "ram" ? "▱" : "░").repeat(width - filled);
+  return bar + " " + Math.round(ratio * 100) + "%";
 }
 
 function describeLagHealth(lagMs: number): string {
@@ -57,10 +59,10 @@ function describeLagHealth(lagMs: number): string {
 }
 
 function describeCallerVia(senderPn: string | null, senderLid: string | null): string {
-  if (senderPn && senderLid) return "via PN & LID";
-  if (senderPn) return "via PN";
-  if (senderLid) return "via LID";
-  return "via JID";
+  if (senderPn && senderLid) return "PN & LID";
+  if (senderPn) return "PN";
+  if (senderLid) return "LID";
+  return "JID";
 }
 
 export function createInfoCommand(options: InfoCommandOptions): Command {
@@ -83,73 +85,66 @@ export function createInfoCommand(options: InfoCommandOptions): Command {
       const sys = await collectSystemSnapshot();
       const conn = options.getConnectionStatus();
 
-      const botDigits = conn.botUserJid ? jidToDigits(conn.botUserJid) : "-";
-      const connLabel = conn.connected
-        ? `Terhubung (${botDigits || "aktif"}) • Reconnect: ${conn.reconnectCount}x`
-        : `Terputus • Reconnect: ${conn.reconnectCount}x`;
-
-      const prefixDisplay = options.prefixes.map((p) => `\`${p}\``).join(" ");
-      const whitelistedCount = options.store.listWhitelistedUsers().length;
-      const whitelistedGroupsCount = options.store.listWhitelistedGroups().length;
-      const chatScope =
-        options.dmOnly && whitelistedGroupsCount === 0
-          ? "Personal / DM Only"
-          : "Personal + Grup Whitelist";
-      const jidMappingsCount = options.store.countJidMappings();
-      const topStats = options.store.getCommandStats().slice(0, 5);
-      const topStatsText =
-        topStats.length > 0
-          ? topStats
-              .map((row, idx) => `  ${idx + 1}. \`${defaultPrefix}${row.command}\` — ${row.count}x`)
-              .join("\n")
-          : "  • Belum ada riwayat perintah";
-
-      const cpuSpeedPart = sys.cpuSpeedMhz > 0 ? ` @ ${sys.cpuSpeedMhz} MHz` : "";
-      const loadAvgText = sys.loadAvg.map((n) => n.toFixed(2)).join(", ");
-
-      const callerRole = ctx.isOwner ? "Owner" : "Whitelist";
-      const callerVia = describeCallerVia(ctx.senderPn, ctx.senderLid);
-
-      // Catatan: Sisa storage / disk sengaja TIDAK disertakan sesuai spesifikasi terkunci.
+      const header = botHeader(options.botName, ctx.pushName);
+      const groups = options.store.listWhitelistedGroups().length;
+      const chat = options.dmOnly && groups === 0 ? "Personal" : "Personal & Group";
+      const commands = options.registry.listAll().filter(c => ctx.isOwner || c.permission !== "owner");
+      const top = options.store.getCommandStats().slice(0, 5);
+      const mode = options.accessMode.charAt(0).toUpperCase() + options.accessMode.slice(1);
+      const cpu = sys.cpuModel.replace(/\s+\d+-Core Processor$/i, "").replace(/\s+/g, " ");
       const lines = [
-        "📊 *INFO & STATUS BOT*",
+        ...header.lines,
+        "> Status: " + (conn.connected ? "Online" : "Offline"),
+        "> Performa: " + describeLagHealth(sys.eventLoopLagMs),
+        "> Uptime: " + formatDuration(Date.now() - options.startedAtMs),
         "",
-        "*Bot & Koneksi*",
-        `• Nama: *${options.botName}*`,
-        `• Prefix: ${prefixDisplay}`,
-        `• Mode Chat: ${chatScope}`,
-        `• Mode Akses: ${options.accessMode}`,
-        `• Koneksi: ${connLabel}`,
-        `• Uptime Bot: ${formatDuration(Date.now() - options.startedAtMs)}`,
-        `• Uptime Perangkat: ${formatDuration(sys.deviceUptimeMs)}`,
-        `• Command Aktif: ${options.registry.listAll().length} perintah`,
+        "```Bot Information```",
+        "Nama: `" + options.botName + "`",
+        "Prefix: " + options.prefixes.map(p => "`" + p + "`").join(" "),
+        "Mode: `" + mode + "`",
+        "Chat: `" + chat + "`",
+        "Command: `" + commands.length + "`",
+        "Reconnect: `" + conn.reconnectCount + "x`",
         "",
-        "⚡ *Performa & Runtime*",
-        `• Runtime: Node.js ${sys.nodeVersion} (${sys.platformArch}) • PID: ${sys.pid}`,
-        `• RAM Bot: RSS ${formatMegabytes(sys.botRssBytes)} | Heap ${formatMegabytes(sys.botHeapUsedBytes)} / ${formatMegabytes(sys.botHeapTotalBytes)}`,
-        `• CPU Bot: ${sys.botCpuUserSec}s user / ${sys.botCpuSystemSec}s sys`,
-        `• Event Loop Lag: ${sys.eventLoopLagMs} ms (${describeLagHealth(sys.eventLoopLagMs)})`,
+        "```Performance```",
+        "RAM Bot: `" + mb(sys.botRssBytes) + " MB`",
+        usageBar(sys.botRssBytes, sys.totalMemBytes, "ram") + " RAM server",
+        "Heap: `" + mb(sys.botHeapUsedBytes) + " / " + mb(sys.botHeapTotalBytes) + " MB`",
+        usageBar(sys.botHeapUsedBytes, sys.botHeapTotalBytes, "heap"),
+        "Event Loop: `" + sys.eventLoopLagMs + " ms`",
+        "Runtime: `Node.js " + sys.nodeVersion + "`",
         "",
-        "💻 *Perangkat Host*",
-        `• Hostname: ${sys.hostname}`,
-        `• OS: ${sys.osPretty} (${sys.kernel})`,
-        `• CPU: ${sys.cpuModel} (${sys.cpuCores} cores${cpuSpeedPart})`,
-        `• Load Avg: ${loadAvgText}`,
-        `• RAM Perangkat: ${formatGigabytesOrMb(sys.usedMemBytes)} / ${formatGigabytesOrMb(sys.totalMemBytes)} (${sys.usedMemPercent}% terpakai, sisa ${formatGigabytesOrMb(sys.freeMemBytes)})`,
-        `• Baterai: ${sys.batteryStatus}`,
+        "```Server```",
+        "OS: `" + sys.osPretty + "`",
+        "CPU: `" + cpu + "`",
+        "Core: `" + sys.cpuCores + " vCPU`",
+        "RAM: `" + mb(sys.usedMemBytes) + " / " + mb(sys.totalMemBytes) + " MB`",
+        usageBar(sys.usedMemBytes, sys.totalMemBytes, "ram"),
+        "Load: `" + sys.loadAvg.map(n => n.toFixed(2)).join("  ") + "`",
+        "Uptime: `" + formatDuration(sys.deviceUptimeMs) + "`",
         "",
-        "📈 *Statistik & Akses*",
-        `• User Terdaftar: ${options.ownersCount} Owner, ${whitelistedCount} Whitelist`,
-        `• Grup Whitelist: ${whitelistedGroupsCount} grup`,
-        `• Mapping JID: ${jidMappingsCount} pasangan (PN ↔ LID)`,
-        "• Top 5 Command:",
-        topStatsText,
+        "```Statistics```",
+        "Owner: `" + options.ownersCount + "`",
+        "Whitelist: `" + options.store.listWhitelistedUsers().length + "`",
+        "Group: `" + groups + "`",
+        "JID Mapping: `" + options.store.countJidMappings() + "`",
         "",
-        "👤 *Pemanggil*",
-        `• ${ctx.pushName} — Role: ${callerRole} (${callerVia})`,
+        "```Top Commands```",
+        ...top.map((row, i) => (i + 1) + ". `" + defaultPrefix + row.command + "` — " + row.count + "x"),
+        ...(top.length ? [] : ["Belum ada riwayat perintah."]),
+        "",
+        "```Your Profile```",
+        "Nama: `" + (header.name || "—") + "`",
+        "Role: `" + (ctx.isOwner ? "Owner" : "Whitelist") + "`",
+        "Identity: `" + describeCallerVia(ctx.senderPn, ctx.senderLid) + "`",
+        "",
+        divider,
+        "⌕ `" + defaultPrefix + "help <perintah>`",
+        "⌗ `" + defaultPrefix + "menu`",
+        "",
+        "© " + options.botName,
       ];
-
-      await ctx.reply(lines.join("\n"));
+      await ctx.reply(lines.join("\n"), { linkPreview: false });
     },
   };
 }

@@ -1,3 +1,4 @@
+import { botHeader, divider } from "../../utils/bot-header.js";
 import type { CommandRegistry } from "../../core/registry.js";
 import type { Category, Command } from "../../core/types.js";
 
@@ -24,14 +25,6 @@ const layout = [
   { key: "general", label: "General", rows: ["ping info mystats", "antrean batal wrapped"] },
   { key: "owner", label: "Owner", rows: ["health errors backup", "logs logexport"] },
 ] as const satisfies readonly { key: Category; label: string; rows: readonly string[] }[];
-
-const clock = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", hourCycle: "h23" });
-function greeting() {
-  const hour = Number(clock.format(new Date()));
-  if (hour < 4 || hour >= 18) return "malam";
-  if (hour < 11) return "pagi";
-  return hour < 15 ? "siang" : "sore";
-}
 
 function menuGroups(registry: CommandRegistry, visible: readonly Command[]) {
   const remaining = new Set(visible);
@@ -110,11 +103,8 @@ export function createHelpCommand(
         return;
       }
       const count = selected ? groups[0]!.lines.flat().length : visible.length;
-      const name = ctx.pushName.replace(/[\r\n*`]+/g, " ").trim();
-      const divider = "───────────────";
       const sections = [
-        "✧```" + botName + "```", divider,
-        "Selamat " + greeting() + (name ? ", `" + name + "`" : "") + ".", "",
+        ...botHeader(botName, ctx.pushName).lines,
         "> " + count + " perintah aktif", "> Group Chat", "> Personal Chat",
       ];
       for (const group of groups) {

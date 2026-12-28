@@ -47,6 +47,8 @@ Brat statis dan animasi mempertahankan kata pendek dan membagi kata terlalu leba
 
 ## Menu WhatsApp
 
+[Informasi bot](../PRD.md#informasi-bot) memakai sapaan yang sama dengan menu dan bar persentase untuk RAM serta heap.
+
 [Menu ringkas](../PRD.md#menu-whatsapp) dengan sapaan WIB, kutipan informasi, judul monospace dan spasi lebar antarperintah tersedia di build lokal. [Simulasi DM dan grup](../docs/history/2026-12.md#menu-whatsapp).
 
 ## Privasi dokumen
