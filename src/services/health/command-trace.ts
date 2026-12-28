@@ -48,6 +48,7 @@ export class CommandTrace {
   outcome: Outcome = "ok";
   stage: Stage = "command";
   code = "unknown";
+  durationMs?: number;
   confirmed = 0;
   expected = 0;
   omitted = 0;

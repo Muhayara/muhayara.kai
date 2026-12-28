@@ -1,3 +1,4 @@
+import type { PerformanceHistory } from "../services/health/history.js";
 import { accessRevoked, groupAccess, requireAccess } from "../services/group-access.js";
 import type { IncidentJournal } from "../services/health/incidents.js";
 import { CommandTrace } from "../services/health/command-trace.js";
@@ -19,6 +20,7 @@ import type { BotContext, Command } from "./types.js";
 
 export interface CommandRouterOptions {
   readonly incidents?: IncidentJournal;
+  readonly history?: PerformanceHistory;
   readonly mediaCapacity?: MediaCapacity;
   readonly prefixes: readonly string[];
   readonly accessMode: AccessMode;
@@ -34,6 +36,7 @@ export interface CommandRouterOptions {
 
 export class CommandRouter {
   private readonly incidents?: IncidentJournal;
+  private readonly history?: PerformanceHistory;
   readonly quota: ApiQuota;
   readonly jobs = new CommandJobs();
   readonly perf = new CommandPerf();
@@ -59,6 +62,7 @@ export class CommandRouter {
     this.store = options.store;
     this.quota = new ApiQuota(options.store, options.dailyLimits);
     this.incidents = options.incidents;
+    this.history = options.history;
     this.audit = options.audit;
     this.preflight = options.preflight;
     this.mediaCapacity = options.mediaCapacity;
@@ -104,6 +108,7 @@ export class CommandRouter {
         if (trace) {
           if (accessRevoked()) trace.outcome = "denied";
           this.incidents?.record(trace);
+          this.history?.record(command.category,trace.result().outcome,trace.durationMs);
         }
       }
     });
@@ -288,6 +293,7 @@ export class CommandRouter {
         ctx.receivedAtMonotonicMs, trace,
       );
       const durationMs = Date.now() - startedAt;
+      if (trace) trace.durationMs = durationMs;
       if (!failed) this.store.incrementCommandStat(command.name);
       this.audit?.record({
         actorId: ctx.senderId,
@@ -305,12 +311,14 @@ export class CommandRouter {
     } catch (err) {
       if (accessRevoked()) return;
       trace?.fail(err);
+      const durationMs = Date.now() - startedAt;
+      if (trace) trace.durationMs = durationMs;
       if (err instanceof MediaQueueFullError || err instanceof JobCancelledError) {
         this.audit?.record({
           actorId: ctx.senderId, actorName: ctx.pushName, action: "COMMAND", target: cmdLabel,
           status: err instanceof MediaQueueFullError ? "limited" : "blocked",
           severity: err instanceof MediaQueueFullError ? "warning" : "info",
-          detail: { durationMs: Date.now() - startedAt, category: command.category, execution: trace?.id,
+          detail: { durationMs, category: command.category, execution: trace?.id,
             outcome: err instanceof MediaQueueFullError ? "full" : "cancelled" },
         });
       }
@@ -322,7 +330,6 @@ export class CommandRouter {
         await ctx.react("🚫").catch(() => {});
         return;
       }
-      const durationMs = Date.now() - startedAt;
       const message = err instanceof Error ? err.message : String(err);
       this.audit?.record({
         actorId: ctx.senderId,

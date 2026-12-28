@@ -74,7 +74,7 @@ esac`);
     write("origin/dist/" + file + ".js", 'export function parseEnv() { if (process.env.INVALID) throw Error("secret"); }');
   }
   write("origin/dist/stale.js", "stale");
-  publish(".gitignore", "dist/\n.env\nnode_modules\n");
+  publish(".gitignore", "dist/\ndata/\n.env\nnode_modules\n");
   git(home, "clone", "-q", origin, repo);
   fs.symlinkSync(path.resolve("node_modules"), path.join(repo, "node_modules"));
   write("bot/.env", "DB_PATH=data/test.db\n");
@@ -104,6 +104,9 @@ it("installs a shortcut, migrates one approved cron path, fetches Git and skips 
   expect(read("bot/release.json")).not.toContain("stale.js");
   expect(JSON.parse(read("bot/dist/build-info.json")).commit).toBe(target);
   expect(run().status).toBe(0);
+  const releases = JSON.parse(read("bot/data/diagnostics/deployments.json"));
+  expect(releases).toHaveLength(2);
+  expect(releases[0]).toMatchObject({result:"success",step:"restart",to:target.slice(0,10),from:releases[1].to});
   publish("src/index.ts", "export const changed = 1;");
   expect(run().stderr).toContain("Paket tidak sesuai");
   expect(JSON.parse(read("bot/dist/build-info.json")).commit).toBe(target);
@@ -138,6 +141,13 @@ it("stops on unsafe releases or failure, and retries failed validation without r
   expect(read("log")).not.toContain("restart");
   expect(run().status).toBe(0);
   write("log", "");
+  const log = read("bot/data/diagnostics/deployments.json");
+  expect(log).not.toContain("secret");
+  expect(JSON.parse(log)).toMatchObject([
+    {result:"success",step:"restart",from:"unknown",to:target.slice(0,10)},
+    {result:"failed",step:"validate",from:"unknown"},
+    {result:"failed",step:"backup"},
+  ]);
   publish("pnpm-lock.yaml", "changed");
   expect(run().stderr).toContain("Dependensi berubah");
   publish(".env.example", "NEW_KEY=");

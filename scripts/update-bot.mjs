@@ -2,9 +2,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { mkdtempSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { unpack } from "./release.mjs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 
 const bot = "wa-bot.service";
@@ -90,6 +90,40 @@ async function backup() {
   else check(status === 0, status === 75 ? "Backup lain sedang berjalan. Coba lagi nanti." : "Backup lokal gagal.");
 }
 
+// Record only attempts with a known target. A checkout may already have advanced
+// after a failed validation, so never infer the previous installed build from HEAD.
+let attempt;
+function previousBuild() {
+  try {
+    const {commit} = JSON.parse(readFileSync("dist/build-info.json","utf8"));
+    if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) return commit.slice(0,10);
+  } catch { /* First install or unknown build. */ }
+  return "unknown";
+}
+async function recordUpdate(result) {
+  if (!attempt) return;
+  let temp;
+  try {
+    const { parse } = await import("dotenv");
+    const folder = join(dirname(parse(readFileSync(".env")).DB_PATH || "data/bot.db"), "diagnostics");
+    mkdirSync(folder, { recursive:true, mode:0o700 });
+    check(lstatSync(folder).isDirectory());
+    const file = join(folder, "deployments.json");
+    const stat = lstatSync(file,{throwIfNoEntry:false});
+    let earlier = [];
+    if (stat) {
+      check(stat.isFile() && stat.size <= 65536);
+      earlier = JSON.parse(readFileSync(file,"utf8"));
+      check(Array.isArray(earlier));
+    }
+    temp = mkdtempSync(join(folder,".deploy-"));
+    const out = join(temp,"log");
+    writeFileSync(out,JSON.stringify([{at:Date.now(),...attempt,result},...earlier.slice(0,63)]),{mode:0o600});
+    renameSync(out,file);
+  } catch { console.warn("Riwayat rilis gagal disimpan. Hasil update tidak berubah."); }
+  finally { try { if (temp) rmSync(temp,{recursive:true,force:true}); } catch { /* best effort */ } }
+}
+
 async function update() {
   check(process.argv.length === (setup ? 3 : 2), "Gunakan ~/update-wa atau ~/update-wa --setup.");
   console.log("[1/5] Memastikan akun, folder dan layanan Bot 1 sesuai.");
@@ -104,6 +138,7 @@ async function update() {
   run("git", ["fetch", "--quiet", "origin", "refs/heads/main:refs/remotes/origin/main"]);
   const head = git("rev-parse", "HEAD");
   const target = git("rev-parse", "origin/main");
+  attempt = {from:previousBuild(),to:target.slice(0,10),step:"check"};
   check(spawnSync("git", ["merge-base", "--is-ancestor", head, target]).status === 0,
     "Riwayat Git berbeda. Update otomatis dihentikan.");
   const changes = git("diff", "--name-only", head, target, "--", ".env.example", "requirements-pdf.txt", "deploy/systemd");
@@ -115,6 +150,7 @@ async function update() {
   const entriesReady = () => existsSync("dist/index.js") && (!withDashboard || existsSync("dist/dashboard/server.js"));
   if (head === target && existsSync(marker) && existsSync(built) && entriesReady()
     && readFileSync(marker, "utf8") === target + "\n" + readFileSync(built, "utf8")) {
+    attempt = undefined;
     console.log(`Bot 1 sudah memakai rilis ${label}. Tidak perlu build atau restart lagi.`);
     return;
   }
@@ -124,14 +160,17 @@ async function update() {
   const deps = git("diff", "--name-only", head, target, "--", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml");
   check(!deps, "Dependensi berubah. Minta AI menyiapkan dependensi rilis sebelum update. VPS tidak menjalankan pnpm.");
   console.log("[3/5] Membuat backup terverifikasi dan memakai pengaturan Google Drive yang sudah ada.");
+  attempt.step = "backup";
   await backup();
   console.log(`[4/5] Memasang rilis ${label} dari laptop tanpa kompilasi di VPS.`);
+  attempt.step = "merge";
   run("git", ["merge", "--quiet", "--ff-only", "--no-overwrite-ignore", target]);
   check(git("rev-parse", "HEAD") === target, "Versi checkout tidak sesuai.");
   const stage = mkdtempSync(join(gitDir, "wa-bot-stage-"));
   let installed = false;
   const old = join(gitDir, "wa-bot-previous-dist");
   try {
+    attempt.step = "validate";
     const info = unpack("release.json", stage, target);
     check(existsSync(join(stage, "index.js")) && (!withDashboard || existsSync(join(stage, "dashboard/server.js"))),
       "Paket belum lengkap.");
@@ -140,6 +179,7 @@ async function update() {
       { stdio: "ignore" }).status === 0, "Konfigurasi Bot 1 gagal divalidasi. Periksa .env sebelum restart.");
     const units = withDashboard ? [bot, dashboard] : [bot];
     console.log(`[5/5] Memuat kode baru dengan restart ${withDashboard ? "Bot 1 dan dashboard aktif" : "Bot 1"}.`);
+    attempt.step = "install";
     if (existsSync("dist")) {
       rmSync(old, { recursive: true, force: true });
       renameSync("dist", old);
@@ -149,6 +189,7 @@ async function update() {
       if (existsSync(old)) renameSync(old, "dist");
       throw err;
     }
+    attempt.step = "restart";
     run("sudo", ["systemctl", "restart", ...units]);
     for (const unit of units) check(active(unit), `${unit} belum aktif. Periksa status layanan.`);
     writeFileSync(marker, target + "\n" + info);
@@ -161,7 +202,8 @@ async function update() {
   console.log(`Selesai. Rilis ${label} aktif di systemd. Cek koneksi WhatsApp dengan .ping dari DM Owner.`);
 }
 
-update().catch(error => {
+update().then(() => recordUpdate("success"), async error => {
+  await recordUpdate("failed");
   console.error("Update terhenti.", error.message);
   process.exitCode = 1;
 });

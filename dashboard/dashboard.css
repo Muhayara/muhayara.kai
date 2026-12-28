@@ -266,3 +266,25 @@ body:has(dialog[open]){overflow:hidden}
   .backupEvent span:last-child {text-align:left}
   .backupEvent .chip {margin-left:0}
 }
+
+.trend {grid-column:1/-1}
+.trend .panelHead,.trendControls,.trend .legend,.trendReading {display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.trendControls select {appearance:auto;padding:0 10px;height:40px;color:var(--ink)}
+.trendReading {font-size:.9rem;color:var(--muted);margin:14px 0;font-variant-numeric:tabular-nums}
+.trendReading strong {color:var(--ink)}
+.trendChart {display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px}
+.trendChart>div {display:flex;justify-content:space-between}
+.trendChart>div:first-child {flex-direction:column;text-align:right}
+.trendChart svg {width:100%;height:165px;cursor:crosshair;background:repeating-linear-gradient(to top,var(--grid) 0 1px,transparent 1px 25%)}
+.trendAxis {grid-column:2}
+.trend>small {display:block;margin-top:10px}
+@media(max-width:620px){
+  .trendControls,.trendControls select {width:100%}
+  .trendControls .segment {width:100%;justify-content:space-between}
+  .trendControls button {flex:1;padding:0 4px}
+  .trendChart {gap:6px}
+  .trendReading {display:grid;grid-template-columns:1fr auto;gap:6px;font-size:.82rem}
+  .trendReading>:nth-child(even) {text-align:right}
+  .trendChart small {font-size:.72rem}
+}
+.row>span>small {display:block;margin-top:3px}

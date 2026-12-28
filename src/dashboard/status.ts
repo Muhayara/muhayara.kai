@@ -15,7 +15,13 @@ const providerCause = z.object({
   code: z.string().check(z.regex(/^(timeout|http_[45]\d\d|format|empty|verification|connection|config|size|unknown)$/)),
   count: uint,
 });
+export const build = z.string().check(z.regex(/^(?:[0-9a-f]{10}|dev|unknown)$/));
+const releases = z.array(z.object({
+  at:uint, from:build, to:z.string().check(z.regex(/^[0-9a-f]{10}$/)),
+  result:z.enum(["failed","success"]), step:z.enum(["check","backup","merge","validate","install","restart"]),
+})).check(z.maxLength(64));
 const monitor = z.object({
+  build:z.optional(build), historyMissed:z.optional(uint),
   profile: z.enum(["web", "desktop", "android"]), uptime: uint, rss: uint, missed: z.optional(uint),
   categories: z.record(z.string(), z.enum(categories)),
   limits: z.optional(z.partialRecord(z.enum(services), uint)),
@@ -145,6 +151,8 @@ export function readStatus(root: string, production: boolean, now: number) {
     service: {
       name: production ? "Bot 1" : "Bot 2", heartbeat: beat?.updatedAtMs, restarts, tunnel,
       status: !beat ? "unknown" : !fresh ? "stale" : beat.connected ? "online" : "offline",
+      build:fresh ? info?.build : null, historyMissed:info?.historyMissed,
+      releases:hasDiagnostics ? sidecar(diagnostics,"deployments.json",releases)?.filter(e=>e.at>0 && e.at<=now) : null,
       uptime: fresh ? info?.uptime : null, profile: info?.profile, rss: fresh ? info?.rss : null,
       ram, swap, disk, temp: attempt(() => temp(root)), missed: info?.missed,
       backup: validBackup ? {

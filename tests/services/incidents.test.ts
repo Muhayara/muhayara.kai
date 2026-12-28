@@ -1,3 +1,4 @@
+import { PerformanceHistory } from "../../src/services/health/history.js";
 import { expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,6 +30,7 @@ it("Bot 2 • three groups, four attempts per request, one private incident and 
   const root = mkdtempSync(join(tmpdir(), "bot2-incidents-"));
   const db = new BotDatabase(join(root, "bot.db"));
   const file = join(root, "diagnostics", "incidents.db");
+  const history = new PerformanceHistory(root,"dev");
   const incidents = new IncidentJournal(file, "abc12345");
   try {
     const owner = "111111111";
@@ -43,7 +45,7 @@ it("Bot 2 • three groups, four attempts per request, one private incident and 
     const audit = new AuditService({ store: db });
     const notify = vi.fn();
     audit.setOwnerNotifier(notify);
-    const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store: db, incidents, audit });
+    const router = new CommandRouter({ prefixes: ["."], accessMode: "whitelist", registry, store: db, incidents, history, audit });
     const metrics = new ProviderMetrics();
     const replies: string[] = [];
     const reports: string[] = [];
@@ -98,6 +100,10 @@ it("Bot 2 • three groups, four attempts per request, one private incident and 
     expect(notify).not.toHaveBeenCalled();
     expect(incidents.missed).toBe(0);
     expect(db.queryAuditLogs().total).toBe(100);
+    history.sample(true);
+    const trend = snapshot(root,false,1,"tools").history?.trend?.points;
+    expect(trend?.reduce((sum,p)=>sum+p.failed,0)).toBe(100);
+    expect(trend?.reduce((sum,p)=>sum+p.timed,0)).toBe(100);
     await trigger(".errors", lid);
     const summary = replies.at(-1)!;
     expect(summary).toContain("100 insiden");
@@ -155,7 +161,7 @@ it("Bot 2 • three groups, four attempts per request, one private incident and 
       expect(disk.includes(value)).toBe(false);
       expect(reports[0]).not.toContain(value);
     }
-  } finally { incidents.close(); db.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally { history.close(); incidents.close(); db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 it("reclaims old trace pages, limits provider history and keeps DB plus WAL below 32 MiB", () => {

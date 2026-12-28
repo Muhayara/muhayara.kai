@@ -218,6 +218,91 @@ function applyFilters(form,focusName) {
   for (const [key,value] of new FormData(form)) if (value) filters[key]=key==="id"?value.toUpperCase():value;
   loadIssues(focusName);
 }
+let historyDays=1, metricKey="rss";
+const trendNames={rss:"RSS bot",cpu:"CPU bot",ram:"RAM host",swap:"Swap host",total:"Volume perintah",ratio:"Rasio insiden",p95:"Latensi P95"};
+const trendNote={
+  cpu:"100% setara satu inti. CPU dihitung dari selisih waktu proses antarbacaan.",
+  rss:"Memori fisik proses bot, termasuk alokasi di luar heap JavaScript.",
+  ram:"RAM seluruh host yang sedang digunakan.",swap:"Pemakaian swap seluruh host.",
+  total:"Setiap perintah dihitung sekali, termasuk yang ditolak atau dibatalkan.",
+  ratio:"Jumlah gagal, parsial, antrean penuh dan kiriman tanpa konfirmasi dibagi total perintah.",
+  p95:"Perkiraan batas atas P95 dari histogram durasi sampai tahap audit. Waktu tampil di HP tidak diukur.",
+};
+const trendFormat=(v,overflow=false)=>v==null?"—":metricKey==="p95"?(overflow?"> ":"≤ ")+fmt(v)+" ms":
+  metricKey==="total"?fmt(v):["ratio","cpu"].includes(metricKey)?fmt(v,2)+"%":size(v);
+const trendPeak=()=>["rss","cpu","ram","swap"].includes(metricKey);
+function trendReading(p) {
+  const extra=trendPeak()?"Puncak "+trendFormat(p[metricKey+"Max"]):metricKey==="p95"?fmt(p.timed)+" durasi":fmt(p.failed)+" insiden";
+  return `<span>${date(p.at)} WIB</span><strong>${trendFormat(p[metricKey],p.overflow)}</strong><span>${extra}</span><span>${p.n}/${p.expected} menit</span>`;
+}
+function trendPanel() {
+  const controls=`<div class="trendControls"><select id="trendMetric" aria-label="Metrik historis">${Object.entries(trendNames).map(([k,v])=>
+    `<option value="${k}" ${k===metricKey?"selected":""}>${v}</option>`).join("")}</select>
+    <div class="segment" aria-label="Rentang grafik">${[1,7,30].map(d=>`<button aria-pressed="${historyDays===d}" data-range="${d}">${d===1?"24 jam":d+" hari"}</button>`).join("")}</div></div>`;
+  const trend=data.history?.trend, title="Performa historis";
+  if (!trend) return panel(title,empty(data.service.historyMissed?
+    fmt(data.service.historyMissed)+" pencatatan terlewat. Periksa penyimpanan diagnostik bot.":
+    "Riwayat belum tersedia. Tunggu heartbeat bot berikutnya."),controls,"trend");
+  const {points,step}=trend, peak=trendPeak(), maxKey=peak?metricKey+"Max":metricKey;
+  const count=points.length, maximum=Math.max(1,...points.map(p=>p[maxKey]??0));
+  const value=p=>p[metricKey], last=points.findLast(p=>value(p)!=null);
+  const releases=(data.service.releases??[]).filter(e=>e.at>=points[0].at && e.result==="success");
+  const y=v=>Math.min(98,100-98*v/maximum);
+  const bars=points.map((p,i)=>{
+    if (value(p)==null) return "";
+    const bar=(v,color)=>`<rect x="${i+.08}" width=".84" y="${y(v)}" height="${100-y(v)}" fill="var(--${color})"/>`;
+    return (peak?bar(p[maxKey],"sky"):"")+bar(value(p),"teal");
+  }).join("");
+  const markers=releases.map(e=>{
+    const x=(e.at-points[0].at)/step;
+    return `<line x1="${x}" x2="${x}" y1="0" y2="100" stroke="var(--amber)" stroke-width="2" vector-effect="non-scaling-stroke"><title>${date(e.at)} · ${esc(e.to)}</title></line>`;
+  }).join("");
+  const axis=t=>trend.days===1?time(t):date(t,{day:"numeric",month:"short"});
+  const graph=last?`<div class="trendReading">${trendReading(last)}</div>
+    <div class="trendChart"><div><small>${trendFormat(maximum)}</small><small>0</small></div>
+    <svg role="img" aria-label="${trendNames[metricKey]}, rincian di Lihat data" viewBox="0 0 ${count} 100" preserveAspectRatio="none">
+      ${bars}${markers}<rect class="cursor" x="${points.indexOf(last)}" width="1" height="100" fill="var(--ink)" opacity=".25"/></svg>
+    <div class="trendAxis">${[points[0].at,points[count/2].at,data.now].map(t=>`<small>${axis(t)}</small>`).join("")}</div></div>`:
+    empty("Belum ada sampel untuk metrik ini pada rentang terpilih.");
+  const samples=points.reduce((sum,p)=>sum+p.n,0), expected=points.reduce((sum,p)=>sum+p.expected,0);
+  const span=step===900000?"15 menit":step/3600000+" jam";
+  const scope=peak?"Semua kategori":$("#category").selectedOptions[0].textContent;
+  const legend=`<div class="legend"><span><i class="teal"></i>${peak?"Rata-rata":trendNames[metricKey]}</span>${peak?'<span><i class="sky"></i>Puncak</span>':""}
+    ${releases.length?`<a href="#layanan" class="amber">┃ ${releases.length} rilis</a>`:""}</div>`;
+  return panel(title,legend+graph+`<div class="chartFoot"><small>${esc(scope)} · per ${span} · ${fmt(samples)}/${fmt(expected)} menit tercatat</small>${more("trend","Lihat data")}</div>
+    <small>${trendNote[metricKey]} Interval kosong berarti data tidak tersedia.${data.service.historyMissed?` ${fmt(data.service.historyMissed)} pencatatan terlewat sejak proses mulai.`:""}</small>`,controls,"trend");
+}
+function trendTable() {
+  const {points,step}=data.history.trend;
+  show(trendNames[metricKey],`<p>${trendNote[metricKey]} Jam mulai dalam WIB. Tanda — berarti data tidak tersedia.</p>`+
+    table(["Mulai","Menit",trendPeak()?"Rata-rata":trendNames[metricKey],trendPeak()?"Puncak":"Durasi / total","Rilis"],
+      [...points].reverse().map(p=>tr([date(p.at),p.n+"/"+p.expected,trendFormat(p[metricKey],p.overflow),
+        trendPeak()?trendFormat(p[metricKey+"Max"]):fmt(p.timed)+" / "+fmt(p.total),
+        (data.service.releases??[]).filter(e=>e.result==="success" && e.at>=p.at && e.at<p.at+step).map(e=>esc(e.to)).join(", ")])).join("")));
+}
+const releaseSteps={check:"Pemeriksaan",backup:"Backup",merge:"Sinkronisasi Git",validate:"Validasi paket",install:"Instalasi",restart:"Restart layanan"};
+const transitions={start:"Proses dimulai",online:"WhatsApp terhubung",offline:"Koneksi terputus",recovered:"Koneksi pulih"};
+const version=v=>v==="unknown"?"Tidak diketahui":esc(v);
+function deploymentRows(events) {
+  return events.map(e=>`<div class="backupEvent"><span><b>${version(e.from)} → ${version(e.to)}</b><small>${date(e.at)} WIB</small></span>
+    <span>${e.result==="success"?chip("Terpasang","teal"):chip("Gagal","red")+`<small>${releaseSteps[e.step]}</small>`}</span></div>`).join("");
+}
+function processRows(events) {
+  return events.map(e=>row(`${transitions[e.state]}<small>${date(e.at)} WIB</small>`,version(e.build))).join("");
+}
+function deployments() {
+  const {build,releases}=data.service, events=data.history?.events;
+  const last=releases?.find(e=>e.result==="success");
+  const mismatch=last && build && build!=="unknown" && build!==last.to;
+  return panel("Riwayat rilis",row("Versi aktif · heartbeat",build?version(build):"Belum terkonfirmasi")+
+    (mismatch?'<p class="amber">Versi aktif berbeda dari rilis terakhir.</p>':"")+
+    (releases?.length?deploymentRows(releases.slice(0,4)):empty("Belum ada catatan update yang valid."))+
+    '<small>Terpasang berarti layanan aktif menurut systemd. Versi proses mengikuti heartbeat terbaru.</small>',
+    releases?.length?more("deploy","Lihat semua"):"")+
+    panel("Aktivitas proses",events?.length?processRows(events.slice(0,5)):empty("Belum ada aktivitas tercatat."),
+      events?.length?more("events","Lihat semua"):"");
+}
+
 function summary() {
   const points=data.series??[];
   const sum=k=>data.series?points.reduce((n,p)=>n+p[k],0):null;
@@ -233,6 +318,7 @@ function summary() {
   const foot=`<div class="chartFoot"><small>Ditolak<strong>${fmt(sum("denied"))}</strong></small><small>Alert global<strong>${fmt(data.alerts)}</strong></small>
     ${total?more("series","Lihat data"):""}</div>`;
   return `<div class="cards">${cards}</div><div class="grid">${panel("Aktivitas perintah",plot+foot,legend)}${resources()}
+    ${trendPanel()}
     ${panel("Insiden terbuka terbanyak",data.issues?issueRows(data.issues.rows,true):empty("Jurnal insiden belum tersedia."),link("insiden","Lihat semua"))}
     ${panel("Perintah teratas",ranking(),data.top.length?more("top","Lihat semua"):"")}</div>`;
 }
@@ -289,7 +375,7 @@ function servicePage() {
     row("Cloudflare Tunnel",location.hostname==="bot.muhayara.my.id" ? chip("Terhubung","teal") :
       s.tunnel==="active" ? chip("Proses aktif","teal") : s.tunnel==="inactive" ? chip("Tidak aktif","red") : "—")+row("Heartbeat terakhir",date(s.heartbeat))+row("Profil browser",esc(s.profile))+
     row("Restart otomatis (systemd)",fmt(s.restarts))+row("RAM proses bot",size(s.rss))+row("Catatan terlewat",fmt(s.missed)))}
-    ${resources()}${backupPanel(s.backup)}
+    ${resources()}${deployments()}${backupPanel(s.backup)}
     ${panel("Penyimpanan sementara",row("File di folder utama",fmt(s.temp?.files)+(s.temp?.truncated?"+":""))+
       row("Ukuran terukur",size(s.temp?.bytes))+'<p class="muted">Pengukuran mencakup hingga 1.000 entri di tingkat teratas folder sementara bot.</p>')}</div>`;
 }
@@ -413,7 +499,16 @@ function incident(r) {
       ${d.attempts.map(a=>row(esc(a.provider)+(a.fallback?" · cadangan":""),esc(a.code)+" · "+fmt(a.ms)+" ms")).join("")}`:""}</div>`;
     }).join(""));
 }
+main.onpointermove=main.onpointerdown=e=>{
+  const svg=e.target.closest(".trendChart svg");
+  if (!svg) return;
+  const rect=svg.getBoundingClientRect(), points=data.history.trend.points;
+  const i=Math.max(0,Math.min(points.length-1,Math.floor((e.clientX-rect.left)*points.length/rect.width)));
+  svg.querySelector(".cursor").setAttribute("x",i);
+  $(".trendReading").innerHTML=trendReading(points[i]);
+};
 main.onclick=e=>{
+  if (e.target.dataset.range) { historyDays=Number(e.target.dataset.range); update(); return; }
   const id=e.target.closest("[data-issue]")?.dataset.issue, action=e.target.closest("[data-action]")?.dataset.action;
   if (id && route()==="ringkasan") {
     filters={...initialFilters(),status:"open"};
@@ -423,6 +518,9 @@ main.onclick=e=>{
   if (action==="reset") { filters=initialFilters(); loadIssues(); }
   const step=e.target.closest("[data-step]")?.dataset.step;
   if (step) { filters.page+=Number(step); loadIssues(); $("#issues").scrollIntoView({block:"start"}); }
+  if (action==="trend") trendTable();
+  if (action==="deploy") show("Riwayat rilis",deploymentRows(data.service.releases));
+  if (action==="events") show("Aktivitas proses",processRows(data.history.events));
   if (action==="history") show("Riwayat backup",'<p class="muted">Maksimal 12 percobaan terakhir · WIB. Drive gagal atau dilewati berarti arsip lokal sudah terverifikasi.</p>'+backupHistory(data.service.backup.monitor.history));
   const provider=e.target.closest("[data-provider]")?.dataset.provider;
   if (provider!==undefined) providerDetail(data.providers[Number(provider)]);
@@ -436,6 +534,7 @@ main.oninput=e=>{
 };
 main.onsubmit=e=>{e.preventDefault(); applyFilters(e.target,"id");};
 main.onchange=e=>{
+  if (e.target.id==="trendMetric") { metricKey=e.target.value; $(".trend").outerHTML=trendPanel(); $("#trendMetric").focus({preventScroll:true}); }
   if (e.target.matches("#issueForm select")) applyFilters(e.target.form,e.target.name);
 };
 function navigate() {
@@ -457,7 +556,7 @@ function render() {
   const notes=[];
   if (!$("#filters").hidden) {
     if (data.source==="audit") notes.push("Jurnal tidak tersedia. Hanya perintah dalam audit yang dihitung.");
-    if (data.sampled) notes.push("Audit dibatasi ke 20.000 perintah terbaru.");
+    if (data.sampled) notes.push("Audit dibatasi ke 20.000 perintah terbaru sebelum filter kategori. Grafik historis memakai pengukuran terpisah.");
     if (s.missed) notes.push(fmt(s.missed)+" catatan terlewat sejak restart.");
   }
 
@@ -487,7 +586,7 @@ async function update() {
   main.setAttribute("aria-busy","true");
   const timeout=setTimeout(()=>request.abort(),12000);
   try {
-    const r=await fetch(`/api/snapshot?days=${days}&category=${$("#category").value}`,{
+    const r=await fetch(`/api/snapshot?days=${days}&history=${historyDays}&category=${$("#category").value}`,{
       signal:request.signal,headers:token?{Authorization:"Bearer "+token}:{},cache:"no-store",redirect:"error",
     });
     if (request!==loading) return;
@@ -521,13 +620,14 @@ async function update() {
       $("#category").value=data.category;
       setDays(data.days);
     }
+    if (data) historyDays=data.historyDays;
   } finally {
     clearTimeout(timeout);
     if (request===loading) { $("#refresh").disabled=false; main.setAttribute("aria-busy","false"); }
   }
 }
 function setDays(n) {
-  days=n;
+  historyDays=days=n;
   for (const b of document.querySelectorAll("[data-days]")) b.setAttribute("aria-pressed",String(Number(b.dataset.days)===days));
 }
 function live() {

@@ -1,3 +1,4 @@
+import { PerformanceHistory } from "./services/health/history.js";
 import { ResourceMonitor } from "./services/health/resources.js";
 import { createPdfApi } from "./services/media/ilovepdf.js";
 import { createMediaFireCommand } from "./commands/downloader/mediafire.js";
@@ -178,10 +179,11 @@ async function main(): Promise<void> {
   const registry = new CommandRegistry({ enabledCommands: env.enabledCommands });
   const resources = new ResourceMonitor(env);
   const mediaCapacity = new MediaCapacity(256 * 1024 * 1024, 6, env.maxMediaMb * 1024 * 1024);
+  const history = isSelfMode || env.dbPath === ":memory:" ? undefined : new PerformanceHistory(dataRoot, runningBuild.slice(0,10));
   const incidents = isSelfMode ? undefined : new IncidentJournal(
     env.dbPath === ":memory:" ? ":memory:" : path.join(dataRoot, "diagnostics", "incidents.db"), runningBuild);
   const router = new CommandRouter({
-    incidents,
+    incidents, history,
     mediaCapacity,
     dailyLimits: env.dailyLimits,
     preflight: (name, args, ctx) => resources.check(name, args, ctx.media ?? ctx.quoted?.media ?? undefined),
@@ -210,12 +212,16 @@ async function main(): Promise<void> {
       logger,
       audit,
       viewOnceCache,
-      monitoring: isSelfMode ? undefined : () => ({
-        profile: env.waBrowserProfile, uptime: Math.floor(process.uptime()), rss: process.memoryUsage.rss(),
-        limits: env.dailyLimits, providers: downloader.providerSnapshot(), providerRequests: downloader.providerRequests(),
-        missed: incidents?.missed,
-        categories: Object.fromEntries(registry.listAll().map(c => [c.name, c.category])),
-      }),
+      monitoring: isSelfMode ? undefined : connected => {
+        history?.sample(connected);
+        return {
+          build: runningBuild.slice(0,10), historyMissed: history?.missed,
+          profile: env.waBrowserProfile, uptime: Math.floor(process.uptime()), rss: process.memoryUsage.rss(),
+          limits: env.dailyLimits, providers: downloader.providerSnapshot(), providerRequests: downloader.providerRequests(),
+          missed: incidents?.missed,
+          categories: Object.fromEntries(registry.listAll().map(c => [c.name, c.category])),
+        };
+      },
       onFatalLoggedOut: () => {
         if (triggerShutdown) {
           void triggerShutdown("WA_LOGGED_OUT_401", EXIT_CODE_LOGGED_OUT);
@@ -476,6 +482,7 @@ async function main(): Promise<void> {
       const drained = await connection.sender.drain(12_000, Promise.all([commands, reminders, goldClosed]));
       if (!drained) logger.warn("Tenggat shutdown tercapai. Pengiriman tanpa konfirmasi tidak diulang.");
       await connection.stop();
+      history?.close();
       incidents?.close();
       store.checkpointAndClose();
       logger.info({ exitCode, drained }, "Shutdown selesai.");

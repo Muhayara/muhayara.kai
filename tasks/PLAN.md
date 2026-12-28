@@ -2,7 +2,7 @@
 
 **Acuan perencanaan untuk semua agen AI.** Dokumen ini menggabungkan dua rancangan pada 27 Desember 2026. Lihat [progres](progress.md) untuk pekerjaan berjalan, [PRD](../PRD.md) untuk fitur aktif dan [backlog](backlog.md) untuk ide yang ditunda.
 
-Jejak eksekusi, kotak masuk insiden dan Downloader generasi kedua sudah diterapkan. Dashboard dasar Bot 1 sudah bisa diakses Owner lewat Cloudflare Access. [Pengembangan dashboard bagian C](#33-bagian-c-pengembangan-dashboard) sudah mencakup Pusat insiden serta pemantauan provider dan backup di Bot 2. Tahap berikutnya menunggu persetujuan. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum memilih pekerjaan.
+Jejak eksekusi, kotak masuk insiden dan Downloader generasi kedua sudah diterapkan. Dashboard dasar Bot 1 sudah bisa diakses Owner lewat Cloudflare Access. [Pengembangan dashboard bagian C](#33-bagian-c-pengembangan-dashboard) sudah mencakup Pusat insiden, pemantauan provider dan backup, riwayat rilis serta grafik performa di Bot 2. Tahap berikutnya menunggu persetujuan. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum memilih pekerjaan.
 
 ## 0. Keputusan dan batasan
 
@@ -101,9 +101,9 @@ Owner sudah mengonfirmasi [login tunggal](../DEPLOY.md#login-owner-melalui-cloud
 
 | Panel | Isi |
 |---|---|
-| Ringkasan | Aktivitas, sukses, insiden, penolakan, alert, perintah teratas, rata-rata dan P95. Filter kategori dan periode 24 jam atau 7 hari |
+| Ringkasan | Aktivitas, sukses, insiden, penolakan, alert, perintah teratas, rata-rata dan P95. Filter kategori dan periode 24 jam atau 7 hari. Grafik performa juga mendukung 30 hari |
 | Insiden | Pusat insiden di Bot 2 dengan filter, 20 kelompok per halaman, detail sesuai permintaan serta perbandingan periode dan versi |
-| Layanan | WhatsApp, tunnel, heartbeat, restart, RAM, swap, disk, file sementara dan laporan backup terakhir |
+| Layanan | WhatsApp, tunnel, heartbeat, restart, RAM, swap, disk, file sementara, backup, versi aktif, riwayat rilis dan koneksi |
 | Kuota & API | Pemakaian API harian, HTTP 429, percobaan provider downloader, kegagalan, cadangan, P95 dan cooldown |
 | Indeks | Antarmuka pencarian tersedia. Isi Drive dan Vault masih menunggu sumber metadata |
 
@@ -111,7 +111,7 @@ Rencana awal memuat panel log mentah yang disensor otomatis. Di sini diganti pan
 
 ### 3.3 Bagian C. Pengembangan dashboard
 
-**Tahap pertama dan kedua diterapkan lokal, tahap lanjutan masih usulan.** Targetnya Owner bisa membuka dashboard di HP dan dalam dua menit mengetahui perintah mana yang paling sering bermasalah, tahap yang gagal, serta apakah hasilnya membaik setelah pembaruan. Manfaatkan lima tab yang ada. Dashboard tetap hanya baca dan tidak mengirim DM otomatis.
+**Tiga tahap pertama diterapkan lokal, tahap lanjutan masih usulan.** Targetnya Owner bisa membuka dashboard di HP dan dalam dua menit mengetahui perintah mana yang paling sering bermasalah, tahap yang gagal, serta apakah hasilnya membaik setelah pembaruan. Manfaatkan lima tab yang ada. Dashboard tetap hanya baca dan tidak mengirim DM otomatis.
 
 #### Ketepatan angka dan Pusat insiden
 
@@ -135,11 +135,13 @@ Rencana awal memuat panel log mentah yang disensor otomatis. Di sini diganti pan
 
 **Lulus bila** provider pertama gagal lalu cadangan mengirim satu file tercatat sebagai dua percobaan dan satu permintaan sukses. Backup lokal sukses dengan Drive gagal tetap menampilkan kegagalan terbaru dan tanggal unggahan sukses sebelumnya.
 
-#### Setelah itu, riwayat rilis dan grafik performa
+#### Riwayat rilis dan grafik performa
+
+**Diterapkan lokal di Bot 2.** [Pengujian](../docs/history/2026-12.md#riwayat-rilis-dan-grafik-performa) mencakup tiga grup, retensi 31 hari sintetis dan pembacaan serentak. [Panduan operator](../DEPLOY.md#dashboard-web-opsional) menjelaskan batas pemasangan pertama.
 
 - **Riwayat rilis di Layanan.** Catat waktu, versi lama dan baru, hasil update serta versi yang benar-benar aktif menurut heartbeat. Bedakan update gagal, restart biasa dan koneksi WhatsApp pulih. Penanda versi terakhir dan waktu perintah pertama belum cukup untuk menyimpulkan waktu deploy. Gunakan catatan ringkas dari proses update, tanpa akses shell dari web.
 - **Grafik di Ringkasan.** Tambahkan tren CPU, RSS bot, RAM host, swap, volume, rasio insiden dan P95 untuk 24 jam, 7 dan 30 hari. Tandai rilis di grafik. Latensi mengukur pemrosesan bot hingga tahap yang dicatat audit. Waktu tampil di HP tidak terukur. Saat ini audit dibatasi 20.000 baris sebelum filter kategori, sehingga cakupan sampel perlu terlihat.
-- **Biaya penyimpanan.** Usulkan sampel per menit dari proses yang sudah berjalan, ringkasan per jam untuk periode panjang dan penyimpanan terpisah dengan batas awal 16 MiB termasuk WAL. Ukur dulu di Bot 2. Simpan puncak dan jumlah sampel. Gunakan histogram gabungan untuk perkiraan P95 jangka panjang, hindari merata-ratakan P95. Tampilkan jeda data bila bot mati atau retensi lebih pendek dari 30 hari.
+- **Biaya penyimpanan.** Gunakan sampel per menit dari proses yang sudah berjalan, ringkasan per jam untuk periode panjang dan penyimpanan terpisah dengan batas awal 16 MiB termasuk WAL. Ukur dulu di Bot 2. Simpan puncak dan jumlah sampel. Gunakan histogram gabungan untuk perkiraan P95 jangka panjang, hindari merata-ratakan P95. Tampilkan jeda data bila bot mati atau retensi lebih pendek dari 30 hari.
 
 **Lulus bila** restart tidak menambah rilis palsu, lonjakan RAM tetap terlihat setelah agregasi, dan interval tanpa data terlihat kosong. Kegagalan pencatatan metrik tidak boleh menghentikan bot.
 
@@ -382,7 +384,7 @@ Ini bukan jadwal. Gunakan untuk melihat apa yang ikut dikerjakan saat memilih sa
 
 ## 10. Yang belum diputuskan
 
-1. Persetujuan untuk melanjutkan [bagian C](#33-bagian-c-pengembangan-dashboard) ke riwayat rilis dan grafik performa.
+1. Persetujuan untuk melanjutkan [bagian C](#33-bagian-c-pengembangan-dashboard) ke aktivitas antrean saat ini.
 2. Berapa `MAX_MEDIA_MB` di VPS, dan untuk file di atasnya: dibagi per bagian atau diberi tautan.
 3. `.vault` masih diperlukan, atau cukup cermin backup dan stiker. Channel privatnya sudah ada atau belum.
 4. Sumber Radar dan siapa yang boleh menyetujui publikasi.

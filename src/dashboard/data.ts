@@ -1,3 +1,4 @@
+import { trends, lifecycle } from "./trends.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -41,8 +42,11 @@ function p95(values: number[]) {
   return values.sort((a,b) => a-b)[Math.ceil(values.length * .95) - 1] ?? null;
 }
 
-export function dashboardSnapshot(root: string, production: boolean, days: number, category: Category, now = Date.now()) {
+export function dashboardSnapshot(root: string, production: boolean, days: number, category: Category, now = Date.now(), historyDays = days) {
   const status = readStatus(root, production, now);
+  const history = status.hasDiagnostics ? query(join(root,"diagnostics","performance.db"), db => ({
+    events:attempt(()=>lifecycle(db,now)), trend:attempt(()=>trends(db,historyDays,category,now)),
+  })) : null;
   const { since, until, series, step } = windowFor(days, now);
   const known = new Map(Object.entries(status.categories));
   const main = join(root, "bot.db");
@@ -93,7 +97,7 @@ export function dashboardSnapshot(root: string, production: boolean, days: numbe
   const points = journal ? series : audit?.fallback;
   if (audit) points?.forEach((p,i) => { p.p95 = p95(audit.durations[i]!); });
   const top = [...(journal ? journal.names : audit?.names ?? [])].sort((a,b) => b[1]-a[1]).slice(0,10);
-  return { scope, data: { now, days, category, service: status.service, providers: status.providers, providerRequests: status.providerRequests, index: status.index,
+  return { scope, data: { now, days, category, historyDays, history, service: status.service, providers: status.providers, providerRequests: status.providerRequests, index: status.index,
     quota, alerts, top, series: points, issues: journal ? journal.issues : null, source: journal ? "journal" : audit ? "audit" : null,
     mean: audit?.mean, p95: audit?.p95, sampled: audit?.bounded } };
 }

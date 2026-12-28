@@ -111,6 +111,10 @@ it("serves only allowlisted GET routes on loopback with optional bearer authenti
     expect((await fetch(api)).status).toBe(401);
     expect((await fetch(api,{headers:{...headers,origin:"https://example.invalid"}})).status).toBe(403);
     expect((await fetch(api,{headers,method:"POST"})).status).toBe(405);
+    expect((await fetch(api+"?history=30")).status).toBe(401);
+    expect((await fetch(api+"?history=90",{headers})).status).toBe(400);
+    expect(await (await fetch(api+"?history=30",{headers})).json()).toMatchObject({historyDays:30});
+    expect(await (await fetch(api+"?history=7",{headers})).json()).toMatchObject({historyDays:7});
     expect((await fetch(api+"?days=30",{headers})).status).toBe(400);
     expect((await fetch(api+"?category=owner&category=media",{headers})).status).toBe(400);
     expect((await fetch(url+"/.env",{headers})).status).toBe(404);
