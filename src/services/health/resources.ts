@@ -1,3 +1,4 @@
+import type { GuardSnapshot } from "./resource-guard.js";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { versionReport } from "./version.js";
@@ -22,7 +23,8 @@ const download = new Set(["dl","ulang","ig","tt","yt","yta","play","x","reddit",
 
 export class ResourceMonitor {
   private readonly cache = new Map<string, { until: number; result: Promise<string> }>();
-  constructor(private readonly env: AppEnv, private readonly run = probe) {}
+  constructor(private readonly env: AppEnv, private readonly run = probe,
+    private readonly guard?: () => GuardSnapshot) {}
 
   // Cache in-flight probes as well. The set of commands/arguments is fixed here.
   private get(bin: string, ...args: string[]) {
@@ -97,12 +99,17 @@ export class ResourceMonitor {
       "yt-dlp " + flag(await this.get("yt-dlp", "--version"))];
     const lag = await measureEventLoopLagMs();
     const mem = serviceMemory();
+    const guard = this.guard?.();
     return [
       "*Sumber daya layanan*",
       version,
       mem ? "RAM cgroup " + mb(mem.current) + " / " + mb(mem.limit) + " • puncak " + mb(mem.peak)
         : "RSS Node " + mb(process.memoryUsage().rss) + " • cgroup tidak tersedia",
       "Swap " + mb(mem?.swap) + " • OOM kill " + (mem?.oom ?? "n/a") + " • event loop " + lag.toFixed(1) + " ms",
+      ...(guard ? [
+        "Resource Guard • " + guard.level + " (" + guard.reason + ")",
+        "Pekerjaan berat " + guard.running + " aktif • batas " + guard.slots + " • " + guard.limited + " ditolak/kedaluwarsa sejak mulai",
+      ] : []),
       "Batas transkode " + (smallHost ? "1080p" : "4K"),
       "Aktif / menunggu",
       ...queues.map(q => q.name + " " + q.running + "/" + q.queued),

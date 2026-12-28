@@ -399,11 +399,15 @@ function queueBody() {
   const active=q.lanes.filter(r=>r.running || r.queued);
   const sum=key=>q.jobs.reduce((n,r)=>n+r[key],0);
   const oldest=Math.max(0,...q.jobs.map(r=>r.oldestMs));
-  const activity=active.length || q.jobs.length;
+  const guard=q.guard;
+  const activity=active.length || q.jobs.length || guard?.running;
   return `<div class="queueStamp">${chip(paused?"Dijeda":activity?"Ada aktivitas":"Lengang",paused?"amber":activity?"teal":"muted")}
       <small>Sampel ${stamp}</small></div>
     <div class="queueTotals">${metric("Berjalan",fmt(sum("running")))}${metric("Menunggu",fmt(sum("queued")))}
       ${metric("Tunggu terlama",esc(waitAge({queued:sum("queued"),oldestMs:oldest})))}</div>
+    ${guard ? `<div class="queueStamp">${chip("Resource Guard · "+guard.level,guard.level==="Normal"?"teal":"amber")}
+        <small>${esc(guard.reason)} · ${fmt(guard.running)} aktif · batas ${fmt(guard.slots)} pekerjaan berat</small></div>
+      <small>${fmt(guard.changes)} perubahan tingkat · ${fmt(guard.limited)} ditolak atau kedaluwarsa sejak bot dimulai.</small>` : ""}
     ${queueRows(q.jobs,"Permintaan · tahap",r=>jobTypes[r.category]+" · "+r.stage)}
     <small>Setiap permintaan bertiket dihitung sekali. Giliran pengiriman teks dan media terlihat di jalur aktif.</small>
     <div class="queueStamp"><h3>Jalur aktif</h3><small>${active.length} dari ${q.lanes.length} jalur</small></div>

@@ -25,6 +25,8 @@ export function formatQueueWait(jobsAhead: number, id?: string): string {
 export const queueNotice = new AsyncLocalStorage<{ waiting: boolean }>();
 const waitNotice = new AsyncLocalStorage<QueueWaitListener>();
 
+export class MediaWaitExpired extends Error {}
+
 export class MediaJobQueue {
   private readonly queue = new ChatRotation();
   private running = 0;
@@ -48,7 +50,11 @@ export class MediaJobQueue {
   get oldestMs() { return this.queue.oldestMs; }
 
   get isFull(): boolean {
-    if (this.pending < this.concurrency || this.maxWaiting === Infinity) return false;
+    return this.pending >= this.concurrency && this.waitingFull();
+  }
+
+  private waitingFull(): boolean {
+    if (this.maxWaiting === Infinity) return false;
     if (this.size >= this.maxWaiting) return true;
     // Keep the final waiting place available for another group or DM.
     const chatId = commandChat.getStore();
@@ -61,9 +67,11 @@ export class MediaJobQueue {
     onQueued?: QueueWaitListener,
     // A shared lookup owns a separate ticket for each caller.
     register: typeof CommandJobs.register = CommandJobs.register,
+    gate?: { ready: () => boolean; maxWaitMs: number },
   ): Promise<T> {
     if (accessRevoked()) return Promise.reject(new JobCancelledError());
-    if (this.isFull) return Promise.reject(new MediaQueueFullError());
+    const waiting = this.pending >= this.concurrency || (gate && !gate.ready());
+    if (waiting && this.waitingFull()) return Promise.reject(new MediaQueueFullError());
 
     const chatId = commandChat.getStore() ?? "";
     const running = this.pending;
@@ -76,7 +84,9 @@ export class MediaJobQueue {
     }, this.stage);
     return new Promise<T>((resolve, reject) => {
       const notice = { waiting: true };
+      let deadline: NodeJS.Timeout | undefined;
       const run = async () => {
+        clearTimeout(deadline);
         notice.waiting = false;
         ticket?.start();
         try {
@@ -91,11 +101,21 @@ export class MediaJobQueue {
       };
       const ticket = register(() => {
         if (!this.queue.remove(chatId, run)) return false;
+        clearTimeout(deadline);
         notice.waiting = false;
         reject(new JobCancelledError());
         return true;
       });
-      const onPosition = running >= this.concurrency && notify
+      if (waiting && gate) {
+        deadline = setTimeout(() => {
+          if (!this.queue.remove(chatId, run)) return;
+          notice.waiting = false;
+          ticket?.finish();
+          reject(new MediaWaitExpired());
+        }, gate.maxWaitMs);
+        deadline.unref();
+      }
+      const onPosition = waiting && notify
         ? (waiting: number) => {
             // Never wait on WhatsApp or reject a job because its notice failed.
             const ahead = running + waiting;
@@ -104,12 +124,12 @@ export class MediaJobQueue {
               .catch(() => {})));
           }
         : undefined;
-      this.queue.enqueue(run, { chatId, onPosition });
+      this.queue.enqueue(run, { chatId, onPosition, ready: gate?.ready });
       this.pump();
     });
   }
 
-  private pump(): void {
+  pump(): void {
     while (this.running < this.concurrency) {
       const run = this.queue.dequeue();
       if (!run) break;

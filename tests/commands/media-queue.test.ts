@@ -1,3 +1,5 @@
+import { AdaptiveResourceGuard } from "../../src/services/health/resource-guard.js";
+import { pingCommand } from "../../src/commands/general/ping.js";
 import { QueueMonitor } from "../../src/services/health/queue-monitor.js";
 import { readQueues } from "../../src/dashboard/status.js";
 import { execFileSync } from "node:child_process";
@@ -168,6 +170,64 @@ describe("Media queue admission", () => {
       expect(send).not.toHaveBeenCalled();
       expect(cap.snapshot().bytes).toBe(0);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("expires a paused ticket once and never starts it after recovery", async () => {
+    vi.useFakeTimers();
+    const guard = new AdaptiveResourceGuard();
+    const cap = new MediaCapacity(undefined,6,undefined,guard), jobs = new CommandJobs();
+    const run = vi.fn(async () => {}), ctx = makeCtx("video");
+    try {
+      guard.observe({host:80,service:0,cpu:0,lag:0});
+      const waiting = jobs.run("owner",".sac",()=>cap.run(ctx,run));
+      await vi.advanceTimersByTimeAsync(59999);
+      expect(jobs.list("owner")).toHaveLength(1);
+      expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("Server sibuk"));
+      await vi.advanceTimersByTimeAsync(1);
+      await waiting;
+      expect(jobs.list("owner")).toEqual([]);
+      expect(guard.limited).toBe(1);
+      expect(ctx.reply).toHaveBeenCalledTimes(2);
+      for (let i=0; i<6; i++) guard.observe({host:20,service:0,cpu:0,lag:0});
+      expect(run).not.toHaveBeenCalled();
+      expect(cap.snapshot().waiting).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("reduces starts without killing work, keeps reserved space and rotates on recovery", async () => {
+    const guard = new AdaptiveResourceGuard();
+    const cap = new MediaCapacity(undefined,6,undefined,guard);
+    const observe = (service:number) => guard.observe({host:10,service,cpu:0,lag:0});
+    const order:string[] = [];
+    let finish!:()=>void;
+    const hold=new Promise<void>(resolve=>{finish=resolve;});
+    const run=(name:string)=>commandChat.run(name[0]!,()=>cap.run(makeCtx("video"),async()=>{
+      order.push(name);
+      await hold;
+    }));
+    observe(60);
+    const work=["A1","B1","C1","A2","A3","A4","A5","A6"].map(run);
+    try {
+      expect(guard.running).toBe(3);
+      await expect(run("A7")).rejects.toBeInstanceOf(MediaQueueFullError);
+      work.push(run("B2"));
+      await expect(run("C2")).rejects.toBeInstanceOf(MediaQueueFullError);
+      observe(90);
+      finish();
+      await Promise.all(work.slice(0,3));
+      expect(guard.running).toBe(0);
+      expect(order).toEqual(["A1","B1","C1"]);
+      for (let i=0; i<6; i++) observe(30);
+      await Promise.all(work);
+      expect(order).toEqual(["A1","B1","C1","A2","B2","A3","A4","A5","A6"]);
+      expect(guard.running).toBe(0);
+      await expect(cap.run(makeCtx("video"),async()=>{throw Error("fixture");})).rejects.toThrow("fixture");
+      expect(guard.running).toBe(0);
+    } finally {
+      finish();
+      for (let i=0; i<9; i++) observe(30);
+      await Promise.allSettled(work);
+    }
   });
 
   it("bounds producers before rendering and lets the owner cancel a waiter", async () => {
@@ -554,6 +614,56 @@ describe("Chat isolation and temp cleanup", () => {
     const ctx = makeCtx(kind);
     return { ...ctx, quoted: { ...ctx.quoted, stanzaId: "reply" }, chatId, isGroup: chatId.endsWith("@g.us"), senderId, senderPn: senderId };
   }
+
+  it("keeps ping and light stickers live, cancels paused work and never revives a revoked group", async () => {
+    const store = groupStore(), registry = new CommandRegistry(), guard = new AdaptiveResourceGuard();
+    const mediaCapacity = new MediaCapacity(undefined, 6, undefined, guard);
+    const c = "3@g.us";
+    store.addWhitelistedGroup({jid:c,name:c,addedBy:"test"});
+    const router = new CommandRouter({ prefixes:["."], accessMode:"whitelist", registry, store, mediaCapacity });
+    const started: string[] = [];
+    registry.register(pingCommand);
+    registry.register(createBatalCommand(router.jobs));
+    for (const name of ["bratvid", "s"]) registry.register({
+      name, category:"media", description:"fixture", async run(ctx) { started.push(ctx.msgId); },
+    });
+    const submit = (chatId: string, msgId: string, text = ".bratvid test") =>
+      router.dispatch({...chat(chatId,user,"sticker"), msgId, text});
+    const observe = (host:number) => guard.observe({host,service:10,cpu:0,lag:0});
+    observe(75);
+    const work = [submit(a,"A1"),submit(a,"A2"),submit(b,"B1"),submit(c,"C1")];
+    try {
+      await vi.waitFor(() => expect(mediaCapacity.snapshot().waiting).toBe(4));
+      const ticket = router.jobs.list(draftKey(chat(b)))[0]!;
+      await submit(a,"wrong",".batal " + ticket.id);
+      expect(mediaCapacity.snapshot().waiting).toBe(4);
+      await submit(b,"cancel",".batal " + ticket.id);
+      store.removeWhitelistedGroup(c);
+      expect(mediaCapacity.snapshot().waiting).toBe(2);
+      observe(90);
+      const critical = chat(a);
+      await router.dispatch({...critical, text:".bratvid test"});
+      expect(critical.reply).toHaveBeenCalledWith(expect.stringContaining("Memori"));
+      expect(guard.snapshot().limited).toBe(1);
+      const ping = chat(b);
+      await router.dispatch({...ping,text:".ping"});
+      expect(ping.reply).toHaveBeenCalledWith(expect.stringContaining("Pong"));
+      await submit(a,"light",".s");
+      expect(started).toEqual(["light"]);
+      expect(store.getCommandStats().map(s=>s.command)).not.toContain("bratvid");
+      for (let i=0; i<5; i++) observe(20);
+      expect(started).toEqual(["light"]);
+      observe(20);
+      await Promise.all(work);
+      expect(started).toEqual(["light","A1","A2"]);
+      expect(store.getCommandStats()).toContainEqual(expect.objectContaining({command:"bratvid",count:2}));
+      expect(router.jobs.snapshot()).toEqual([]);
+    } finally {
+      for (let i=0; i<9; i++) observe(0);
+      await Promise.allSettled(work);
+      store.close();
+    }
+  });
 
   it("limits queue control to sender + chat, returns slots immediately and preserves turns", async () => {
     const store = groupStore();

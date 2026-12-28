@@ -144,3 +144,20 @@ it("reports sender wait age across priority levels and clears idle and removed q
     expect(queue.oldestMs).toBe(0);
   } finally { clock.mockRestore(); }
 });
+
+it("publishes guard changes while idle, sanitizes fields and hides stale state", () => {
+  const root=temp();
+  const state={level:"Sedang", reason:"CPU", slots:3, running:0, limited:0, changes:1, raw:"secret"} as const;
+  let limited=0;
+  const monitor=new QueueMonitor(root,base,new CommandJobs(),lanes,()=>({...state,limited}));
+  try {
+    beat(root);
+    monitor.publish(base);
+    limited++;
+    monitor.publish(base+5000);
+    const sample=readQueues(root,base+5001);
+    expect(sample).toMatchObject({status:"fresh",guard:{level:"Sedang",slots:3,limited:1}});
+    expect(JSON.stringify(sample)).not.toContain("secret");
+    expect(readQueues(root,base+50000)).not.toHaveProperty("guard");
+  } finally { monitor.stop(); rmSync(root,{recursive:true,force:true}); }
+});

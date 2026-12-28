@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Adaptive Resource Guard, pemantauan Owner dan uji tiga grup dalam 768 MiB | [2026-12.md](2026-12.md#adaptive-resource-guard) |
 | 2026-12-28 | Rollback otomatis Bot 1, uji SQLite dua versi dan status pemulihan di dashboard | [2026-12.md](2026-12.md#rollback-otomatis-bot-1) |
 | 2026-12-28 | Indikator .info mengikuti beban terkini dan audit dibersihkan bertahap setiap hari | [2026-12.md](2026-12.md#performa-terkini-dan-retensi-audit) |
 | 2026-12-28 | Hasil perintah, transfer gambar terbatas dan jadwal pengingat, 589 tes lulus | [2026-12.md](2026-12.md#hasil-perintah-transfer-gambar-dan-pengingat) |

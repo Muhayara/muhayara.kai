@@ -150,6 +150,8 @@ systemctl show wa-bot.service -p User -p WorkingDirectory -p ExecStart -p Memory
 sudo systemctl enable --now wa-bot.service
 ```
 
+Adaptive Resource Guard aktif otomatis untuk Bot 1 dan Bot 2 dalam mode whitelist. Tidak ada variabel, paket atau unit baru. Sesudah update, periksa `.health resources` di DM Owner atau **Layanan → Antrean saat ini** di dashboard. Jika pembatasan bertahan, lihat alasan RAM host, RAM layanan, CPU atau event loop. Bandingkan dengan swap, OOM dan beban layanan lain. Pemulihan perlu tiga sampel lebih sehat per tingkat, sekitar 15 detik. [Ambang dan cara kerja](ARCHITECTURE.md#adaptive-resource-guard) menjelaskan perbedaannya dengan indikator `.info`. Pemantauan berkala masih dapat melewatkan lonjakan singkat.
+
 Template mengatur produksi, zona waktu Asia/Jakarta, heap lama V8 256 MiB, batas unit 768 MiB dan waktu stop 15 detik. Heap hanya sebagian dari total memori. Lanjutkan ke pemeriksaan sesudah rilis di bagian berikut.
 
 ## 4. Memperbarui Bot 1

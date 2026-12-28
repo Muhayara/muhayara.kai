@@ -13,7 +13,7 @@ import type { BotDatabase } from "../services/db/store.js";
 import { DeliveryError } from "./delivery.js";
 import { draftKey } from "./draft-key.js";
 import { CommandJobs, JobCancelledError } from "../services/command-jobs.js";
-import { producesMedia, type MediaCapacity } from "../services/media-capacity.js";
+import type { MediaCapacity } from "../services/media-capacity.js";
 import { commandChat, MediaQueueFullError } from "../services/media-job-queue.js";
 import type { CommandRegistry } from "./registry.js";
 import type { BotContext, Command } from "./types.js";
@@ -274,6 +274,8 @@ export class CommandRouter {
             try {
               issue = this.quota.check(command.name, args, !!(ctx.media ?? ctx.quoted?.media), ctx);
               if (issue && trace) trace.outcome = "limited";
+              const rejection = !issue && this.mediaCapacity?.rejectCritical(ctx, command, args);
+              if (rejection) { await rejection; return true; }
               issue ??= this.preflight && await this.preflight(command.name, args, ctx);
               if (token && this.checkingYoutube.get(owner) !== token) {
                 if (trace) trace.outcome = "cancelled";
@@ -291,7 +293,7 @@ export class CommandRouter {
             requireAccess();
             const run = () => this.quota.run(ctx, () => command.run(ctx, args, rawArgs));
             const groupHint = ctx.isGroup && command.name === "logexport";
-            if (this.mediaCapacity && !groupHint && producesMedia(command, args)) await this.mediaCapacity.run(ctx, run);
+            if (this.mediaCapacity && !groupHint) await this.mediaCapacity.runCommand(ctx, command, args, run);
             else await run();
             requireAccess();
             auditId = commandAuditId();

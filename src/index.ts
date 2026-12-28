@@ -1,3 +1,4 @@
+import { AdaptiveResourceGuard } from "./services/health/resource-guard.js";
 import { QueueMonitor } from "./services/health/queue-monitor.js";
 import { PerformanceHistory } from "./services/health/history.js";
 import { ResourceMonitor } from "./services/health/resources.js";
@@ -184,8 +185,9 @@ async function main(): Promise<void> {
   });
 
   const registry = new CommandRegistry({ enabledCommands: env.enabledCommands });
-  const resources = new ResourceMonitor(env);
-  const mediaCapacity = new MediaCapacity(256 * 1024 * 1024, 6, env.maxMediaMb * 1024 * 1024);
+  const guard = isSelfMode ? undefined : new AdaptiveResourceGuard(state => logger.info(state, "Resource Guard berubah"));
+  const resources = new ResourceMonitor(env, undefined, guard?.snapshot);
+  const mediaCapacity = new MediaCapacity(256 * 1024 * 1024, 6, env.maxMediaMb * 1024 * 1024, guard);
   const history = isSelfMode || env.dbPath === ":memory:" ? undefined : new PerformanceHistory(dataRoot, runningBuild.slice(0,10));
   const incidents = isSelfMode ? undefined : new IncidentJournal(
     env.dbPath === ":memory:" ? ":memory:" : path.join(dataRoot, "diagnostics", "incidents.db"), runningBuild);
@@ -274,7 +276,7 @@ async function main(): Promise<void> {
     aiService.getQueueStats(),
   ];
   const queueMonitor = isSelfMode || env.dbPath === ":memory:" ? undefined :
-    new QueueMonitor(dataRoot,startedAtMs,router.jobs,getQueues);
+    new QueueMonitor(dataRoot,startedAtMs,router.jobs,getQueues,guard?.snapshot);
   const healthService = new HealthService({
     resources,
     env,
@@ -485,6 +487,7 @@ async function main(): Promise<void> {
     try {
       const commands = connection.stopAccepting();
       audit.stopRetention();
+      guard?.stop();
       stopRuntimeMonitor();
       const reminders = scheduler.stop();
       const goldClosed = gold && new Promise<void>((resolve) => gold.close(() => resolve()));
@@ -512,6 +515,7 @@ async function main(): Promise<void> {
     }
   };
   triggerShutdown = shutdown;
+  guard?.start();
   queueMonitor?.start();
 
   process.on("SIGINT", () => void shutdown("SIGINT"));

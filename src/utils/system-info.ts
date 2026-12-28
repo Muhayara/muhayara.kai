@@ -154,7 +154,7 @@ export function stopRuntimeMonitor() {
   loopHistogram.disable();
 }
 
-function recentRuntime() {
+export function recentRuntime() {
   return runtime?.read(reading(), os.availableParallelism());
 }
 

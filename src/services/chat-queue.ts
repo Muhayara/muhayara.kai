@@ -2,11 +2,12 @@ import PQueue, { type QueueAddOptions } from "p-queue";
 
 interface ChatOptions extends QueueAddOptions {
   chatId: string;
+  ready?: () => boolean;
   onPosition?: (waitingAhead: number) => void;
 }
 
 type Run = () => Promise<unknown>;
-type Job = { id?: string; run: Run; entered: number };
+type Job = { id?: string; run: Run; entered: number; ready?: () => boolean };
 
 // Map insertion order is the turn order. Move the last chat to the back
 // when selecting, so a new chat can go next even during a long burst.
@@ -14,7 +15,7 @@ class Turns {
   readonly chats = new Map<string, Job[]>();
   private lastChat?: string;
 
-  take(): Job | undefined {
+  take(ignoreGate = false): Job | undefined {
     if (this.lastChat !== undefined && this.chats.size > 1) {
       const previous = this.chats.get(this.lastChat);
       if (previous) {
@@ -22,13 +23,16 @@ class Turns {
         this.chats.set(this.lastChat, previous);
       }
     }
-    const next = this.chats.entries().next().value;
-    if (!next) return undefined;
-    const [chatId, jobs] = next;
-    this.lastChat = chatId;
-    const job = jobs.shift();
-    if (!jobs.length) this.chats.delete(chatId);
-    return job;
+    for (const [chatId, jobs] of this.chats) {
+      // A paused transcode must not block a light request, even in the same chat.
+      const index = ignoreGate ? 0 : jobs.findIndex(job => !job.ready || job.ready());
+      if (index < 0) continue;
+      this.lastChat = chatId;
+      const job = jobs.splice(index, 1)[0];
+      if (!jobs.length) this.chats.delete(chatId);
+      return job;
+    }
+    return undefined;
   }
 
   // Only bounded media queues request a snapshot. Later arrivals can change it.
@@ -37,7 +41,7 @@ class Turns {
     copy.lastChat = this.lastChat;
     for (const [chatId, jobs] of this.chats) copy.chats.set(chatId, [...jobs]);
     let ahead = 0;
-    while (copy.chats.size && copy.take() !== target) ahead++;
+    while (copy.chats.size && copy.take(true) !== target) ahead++;
     return ahead;
   }
 }
@@ -66,7 +70,7 @@ export class ChatRotation {
       turns = new Turns();
       this.levels.set(priority, turns);
     }
-    const job = { run, id, entered: performance.now() };
+    const job = { run, id, ready: options.ready, entered: performance.now() };
     const jobs = turns.chats.get(chatId);
     if (jobs) jobs.push(job);
     else turns.chats.set(chatId, [job]);

@@ -1,7 +1,9 @@
 import { statSync } from "node:fs";
 import type { BotContext, Command } from "../core/types.js";
 import { CommandJobs } from "./command-jobs.js";
-import { formatQueueWait, MediaJobQueue, MediaQueueFullError } from "./media-job-queue.js";
+import { markCommandLimited } from "./health/command-perf.js";
+import type { AdaptiveResourceGuard } from "./health/resource-guard.js";
+import { formatQueueWait, MediaWaitExpired, MediaJobQueue, MediaQueueFullError } from "./media-job-queue.js";
 
 // A metadata query, draft control or text-only command must not wait for an upload.
 export function producesMedia(command: Command, args: string[]): boolean {
@@ -19,6 +21,24 @@ export function producesMedia(command: Command, args: string[]): boolean {
     ["qr", "compresspdf", "logexport"].includes(command.name);
 }
 
+// The YouTube handler admits only the actual download after validating its menu.
+function heavyMedia(command: Command, args: string[], ctx: BotContext, producer: boolean): boolean {
+  const first = args[0]?.toLowerCase();
+  const media = ctx.media ?? ctx.quoted?.media;
+  switch (command.name) {
+    case "redact": return !ctx.isGroup && (first === "konfirmasi" ||
+      (!!media && ["cek", "pilih", "metadata"].includes(first ?? "")));
+    case "transcribe": return !!media;
+    case "ytsummary": return (first === "transcript" ? args[1]?.toLowerCase() : first) === "audio";
+    case "s": case "wm": case "toimg":
+      return !!media && (media.kind === "video" || media.isAnimated || !!media.pairedAudioMessage ||
+        /^(video\/|image\/gif)/i.test(media.mimetype));
+    default: return producer && (command.category === "downloader" ||
+      ["ssound", "ssoundc", "bratvid", "tovn", "tomp3", "compress", "hd", "removebg",
+        "pdf", "mergepdf", "compresspdf"].includes(command.name));
+  }
+}
+
 export class MediaCapacity {
   private readonly producers: MediaJobQueue;
   private files = 0;
@@ -31,26 +51,60 @@ export class MediaCapacity {
     readonly limitBytes = 256 * 1024 * 1024,
     readonly limitJobs = 6,
     private readonly maxSingleBytes = limitBytes,
+    private readonly guard?: AdaptiveResourceGuard,
   ) {
     this.producers = new MediaJobQueue(limitJobs, limitJobs);
+    if (guard) guard.onChange = () => this.producers.pump();
   }
 
   snapshot() {
     return { outstanding: this.files, bytes: this.bytes, waiting: this.producers.size };
   }
 
-  // Keep the slot until the command has sent and cleaned up its output.
-  // A waiting ticket is replaced by the command's own processing tickets on admission.
-  run<T>(ctx: BotContext, task: () => Promise<T>): Promise<T> {
-    return this.producers.add(async () => {
-      if (this.files >= this.limitJobs || this.bytes >= this.limitBytes) throw new MediaQueueFullError();
-      return task();
-    }, (ahead, id) => ctx.reply(formatQueueWait(ahead, id)), cancel => {
-      if (this.producers.pending < this.limitJobs) return;
-      const ticket = CommandJobs.register(cancel);
-      if (!ticket) return;
-      return { id: ticket.id, start: ticket.finish, finish() {} };
-    });
+  // Reject before cold preflight probes can spawn processes. Admission checks
+  // again after async probes and for .yt downloads selected inside the handler.
+  rejectCritical(ctx: BotContext, command: Command, args: string[]) {
+    if (this.guard?.critical && heavyMedia(command, args, ctx, producesMedia(command, args)))
+      return this.limit(ctx);
+  }
+
+  private async limit(ctx: BotContext, message = "Memori server hampir penuh. Coba lagi sebentar.") {
+    if (this.guard) this.guard.limited++;
+    markCommandLimited();
+    await ctx.reply(message);
+  }
+
+  runCommand(ctx: BotContext, command: Command, args: string[], task: () => Promise<void>) {
+    const producer = producesMedia(command, args);
+    const heavy = !!this.guard && heavyMedia(command, args, ctx, producer);
+    return heavy || producer ? this.run(ctx, task, heavy, producer) : task();
+  }
+
+  // One shared rotation and waiting budget. Only admitted heavy jobs consume
+  // guard slots. The upload budget remains independent of CPU/RAM pressure.
+  async run(ctx: BotContext, task: () => Promise<void>, heavy = true, producer = true): Promise<void> {
+    const guard = heavy ? this.guard : undefined;
+    if (guard?.critical) return this.limit(ctx);
+    const blocked = guard && !guard.ready();
+    let admitted = false;
+    try {
+      await this.producers.add(async () => {
+        admitted = true;
+        if (producer && (this.files >= this.limitJobs || this.bytes >= this.limitBytes)) throw new MediaQueueFullError();
+        if (guard) guard.running++;
+        try { await task(); }
+        finally { if (guard) guard.running--; }
+      }, (ahead, id) => ctx.reply(formatQueueWait(ahead, id) +
+        (blocked && !admitted ? " Server sibuk. Batas tunggu 60 detik." : "")), cancel => {
+        if (!blocked && this.producers.pending < this.limitJobs) return;
+        const ticket = CommandJobs.register(cancel);
+        if (!ticket) return;
+        return { id: ticket.id, start: ticket.finish, finish() { if (!admitted) ticket.finish(); } };
+      }, guard && { ready: guard.ready, maxWaitMs: 60_000 });
+    } catch (error) {
+      if (!(error instanceof MediaWaitExpired)) throw error;
+      await this.limit(ctx, "Batas tunggu 60 detik tercapai. Pekerjaan belum dimulai. Coba lagi sebentar.");
+    }
   }
 
   // A batch or a direct Sender call can bypass the one-command/one-file assumption.

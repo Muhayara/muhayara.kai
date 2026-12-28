@@ -1,3 +1,4 @@
+import { AdaptiveResourceGuard, memoryPressure } from "../../src/services/health/resource-guard.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -36,7 +37,9 @@ it("reads service memory including descendants and tolerates an unlimited or abs
 
 it("caches missing tools, reports optional keys without values and leaves text alone", async () => {
   const run = vi.fn(async () => "");
-  const monitor = new ResourceMonitor({ groqApiKey: "hiddenValue" } as AppEnv, run);
+  const guard = new AdaptiveResourceGuard();
+  guard.observe({host: 20, service: 80, cpu: 2, lag: 0});
+  const monitor = new ResourceMonitor({ groqApiKey: "hiddenValue" } as AppEnv, run, guard.snapshot);
   const media = { kind: "video" } as InboundMediaDescriptor;
   expect(await monitor.check("ping", [], media)).toBeUndefined();
   expect(run).not.toHaveBeenCalled();
@@ -49,6 +52,7 @@ it("caches missing tools, reports optional keys without values and leaves text a
   expect(await monitor.check("dl", ["link"])).toContain("FFprobe");
   const report = await monitor.report([{ name: "Media", running: 1, queued: 3 }]);
   expect(report).toContain("Media 1/3");
+  expect(report).toContain("Resource Guard • Tinggi (RAM layanan)");
   expect(report).toContain("Groq ✓");
   expect(report).not.toContain("hiddenValue");
 });
@@ -112,4 +116,54 @@ it("distinguishes pull, fresh build, restart and same-commit rebuild", async () 
   expect(describeVersion(b.commit, b, b, b.commit)).not.toContain("⚠");
   expect(describeVersion(b.commit, { ...b, id: "new" }, b)).toContain("Restart");
   expect(describeVersion()).toContain("tidak tersedia");
+});
+
+it("uses available host RAM and active cgroup memory, tolerating missing limits", () => {
+  const info = "MemTotal:  1000 kB\nMemFree: 2 kB\nMemAvailable:  400 kB";
+  expect(memoryPressure(info, {current: 700, inactive: 124, limit: 768})).toEqual({host:60,service:75});
+  // 16 GiB laptop at 87.5% usage still has 2 GiB available.
+  const laptop = "MemTotal: 16777216 kB\nMemAvailable: 2097152 kB";
+  expect(memoryPressure(laptop, {current: 475, inactive: 0, limit: 768})).toMatchObject({host:0});
+  expect(memoryPressure(laptop, {current: 576, inactive: 0, limit: 768}).service).toBe(75);
+  expect(memoryPressure(laptop.replace("2097152", "393216"), undefined).host).toBe(75);
+  expect(memoryPressure(info, undefined)).toEqual({host:60,service:0});
+  expect(memoryPressure("", {current: 700, inactive: 0}).host).toBeGreaterThanOrEqual(0);
+});
+
+it("escalates immediately and requires three healthier samples per recovery step", () => {
+  const log = vi.fn(), guard = new AdaptiveResourceGuard(log);
+  const healthy = {host:59, service:59, cpu:74, lag:29};
+  guard.observe(healthy);
+  expect(guard.snapshot()).toMatchObject({slots:6,level:"Normal"});
+  guard.observe({...healthy,cpu:75});
+  expect(guard.snapshot()).toMatchObject({slots:3,reason:"CPU"});
+  guard.observe({...healthy,lag:100});
+  expect(guard.snapshot()).toMatchObject({slots:0,level:"Tinggi",reason:"Event loop"});
+  guard.observe({...healthy,service:90});
+  expect(guard.snapshot()).toMatchObject({slots:0,level:"Kritis",reason:"RAM layanan"});
+  guard.observe(healthy);
+  guard.observe(healthy);
+  guard.observe({...healthy,host:91});
+  for (const level of ["Tinggi","Sedang","Normal"]) {
+    guard.observe(healthy);
+    guard.observe(healthy);
+    expect(guard.snapshot().level).not.toBe(level);
+    guard.observe(healthy);
+    expect(guard.snapshot().level).toBe(level);
+  }
+  expect(log).toHaveBeenCalledTimes(6);
+});
+
+it("samples immediately, keeps one timer and stops on shutdown", () => {
+  vi.useFakeTimers();
+  const guard = new AdaptiveResourceGuard();
+  const observe = vi.spyOn(guard,"observe");
+  try {
+    guard.start();
+    guard.start();
+    vi.advanceTimersByTime(10000);
+    guard.stop();
+    vi.advanceTimersByTime(5000);
+    expect(observe).toHaveBeenCalledTimes(3);
+  } finally { guard.stop(); vi.useRealTimers(); }
 });

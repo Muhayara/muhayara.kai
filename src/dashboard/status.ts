@@ -89,7 +89,7 @@ export function readQueues(root:string, now=Date.now()) {
   const {at,lanes,jobs} = sample;
   const expires = Math.min(beat.updatedAtMs+180_000,at+(hasActivity(sample)?15_000:45_000));
   if (now>=expires) return {status:"stale",at,now} as const;
-  return {status:"fresh",now,at,expires,lanes,jobs} as const;
+  return {status:"fresh",now,at,expires,lanes,jobs,...(sample.guard && {guard:sample.guard})} as const;
 }
 
 function temp(root: string) {

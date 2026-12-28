@@ -1,3 +1,4 @@
+import type { GuardSnapshot } from "./resource-guard.js";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as z from "zod/mini";
@@ -13,6 +14,11 @@ const fields = { running:count, queued:count, oldestMs:z.int().check(z.minimum(0
 const stamp = z.int().check(z.positive());
 export const queueSample = z.object({
   at:stamp, epoch:stamp,
+  guard:z.optional(z.object({
+    level:z.enum(["Normal","Sedang","Tinggi","Kritis"]),
+    reason:z.enum(["RAM host","RAM layanan","CPU","Event loop","Pemulihan","Stabil"]),
+    slots:count,running:count,limited:count,changes:count,
+  })),
   lanes:z.array(z.object({ name:z.enum(lanes), ...fields })).check(z.length(lanes.length)),
   jobs:z.array(z.object({
     category:z.enum(["general","media","downloader","ai","group","owner","tools"]),
@@ -22,26 +28,29 @@ export const queueSample = z.object({
   new Set(s.jobs.map(j=>j.category+"/"+j.stage)).size===s.jobs.length &&
   [...s.lanes,...s.jobs].every(r=>r.queued>0 || !r.oldestMs)));
 export const hasActivity = (s:z.infer<typeof queueSample>) =>
-  s.jobs.length>0 || s.lanes.some(l=>l.running>0 || l.queued>0);
+  !!s.guard?.running || s.jobs.length>0 || s.lanes.some(l=>l.running>0 || l.queued>0);
 
 export class QueueMonitor {
   private file: string;
   private timer?: NodeJS.Timeout;
   private idleAt?: number;
+  private previousGuard?: string;
 
   constructor(root:string, private epoch:number, private jobs:CommandJobs,
-    private queues:()=>readonly QueueSnapshot[]) {
+    private queues:()=>readonly QueueSnapshot[], private guard?:()=>GuardSnapshot) {
     this.file = join(root,"wa-queues.json");
   }
 
   publish(now=Date.now()) {
     const temp = this.file+"."+process.pid+".tmp";
     try {
-      const sample = queueSample.parse({epoch:this.epoch,at:now,lanes:this.queues(),jobs:this.jobs.snapshot()});
+      const sample = queueSample.parse({epoch:this.epoch,at:now,lanes:this.queues(),jobs:this.jobs.snapshot(),guard:this.guard?.()});
       const idle = !hasActivity(sample);
-      if (idle && this.idleAt && now>=this.idleAt && now-this.idleAt<30_000) return;
+      const state = JSON.stringify(sample.guard);
+      if (idle && state === this.previousGuard && this.idleAt && now>=this.idleAt && now-this.idleAt<30_000) return;
       writeFileSync(temp,JSON.stringify(sample),{mode:0o600,flag:"wx"});
       renameSync(temp,this.file);
+      this.previousGuard = state;
       this.idleAt = idle ? now : undefined;
     } catch {
       // Monitoring must not interfere with admission, delivery or heartbeat.
