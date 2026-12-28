@@ -37,6 +37,8 @@
 
 ## Dashboard web
 
+[Login tunggal Cloudflare Access](../DEPLOY.md#login-owner-melalui-cloudflare-access) menunggu deploy dan setup satu kali oleh operator. Tes Bot 2 menggunakan JWT sintetis. [Panduan perbaikan keyring MySQL](../DEPLOY.md#memperbaiki-expkeysig-mysql-pada-ubuntu-noble) sudah tersedia. VPS hanya dibaca.
+
 [Dashboard hanya baca](../DEPLOY.md#dashboard-web-opsional) tersedia di Bot 1 dan Bot 2. Menu `pnpm dev` menyediakan dashboard lokal Bot 2 di 3848 (pilihan 3) dan tunnel SSH Bot 1 di 3847 (pilihan 4) dalam dua terminal. Mode demo dihapus. [Hasil uji](../docs/history/2026-12.md#dua-dashboard-bersamaan). Pencarian indeks nyata dan status cermin Telegram menunggu penghasil data.
 
 ## Backup Google Drive
@@ -45,6 +47,6 @@
 
 ## Update Bot 1
 
-[Update Bot 1](../DEPLOY.md#4-memperbarui-bot-1) memakai `release.json` hasil build laptop. Setelah push, gunakan `ssh muhayara-vm` dan `update wa-bot`. Updater transisi sudah terpasang. Rilis GitHub dengan paket pertama masih menunggu commit dan push operator.
+[Update Bot 1](../DEPLOY.md#4-memperbarui-bot-1) memakai `release.json` hasil build laptop. Setelah push, gunakan `ssh muhayara-vm` dan `update wa-bot`. Updater transisi sudah terpasang. Paket pertama sudah tersedia di commit d670687.
 
 Fitur berikutnya belum disetujui. Lihat [ketergantungan fitur](PLAN.md#9-ketergantungan) dan [keputusan terbuka](PLAN.md#10-yang-belum-diputuskan). Untuk pekerjaan yang menggunakan Google Drive, [verifikasi backup jarak jauh](PLAN.md#1-prasyarat-sebelum-menyentuh-google-drive) masih perlu dikonfirmasi.

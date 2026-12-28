@@ -237,6 +237,56 @@ git rev-parse HEAD && /usr/bin/node -p "require('./dist/build-info.json').commit
 4. Di terminal laptop lain, pilih 4 di `pnpm dev` atau jalankan `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:3847:127.0.0.1:3847 muhayara-vm`. Buka [alamat lokal](http://127.0.0.1:3847) dan masukkan token jika diminta. Cocokkan label Bot 1, heartbeat, `.errors` dan `.health quota`. Tampilan diperbarui setiap 30 detik dan dapat dijeda.
 5. Tutup tunnel dengan Ctrl+C. Untuk menghentikan dashboard saja, jalankan `sudo systemctl stop wa-bot-dashboard.service`. Tidak perlu me-restart WhatsApp.
 
+### Login Owner melalui Cloudflare Access
+
+Untuk `https://bot.muhayara.my.id` gunakan aplikasi Access yang mencakup seluruh hostname termasuk API, satu kebijakan Allow untuk alamat email Owner yang persis sama, One-time PIN, tanpa Bypass. Pertahankan `Protect with Access`, Team name, AUD aplikasi dan HTTP Host Header `127.0.0.1:3847` pada route tunnel yang menuju `http://127.0.0.1:3847`. Jangan membuka port publik. Pertahankan `DASHBOARD_TOKEN` untuk SSH dan akses langsung. Tanpa konfigurasi Access lokal, alur token lama tetap dipakai.
+
+1. Sesudah push dan `update wa-bot`, jalankan sekali sebagai `muhayara` di VPS.
+
+```bash
+bash /opt/wa-bot/scripts/setup-dashboard-access.sh
+```
+
+2. Masukkan nama tim tanpa akhiran `.cloudflareaccess.com`, Application Audience (AUD) Tag 64 digit heksadesimal dari aplikasi dan email Owner. Konfigurasi `/etc/wa-bot-access.json` milik root, mode 0640 untuk grup akun layanan. Jangan memasukkan token tunnel, PIN atau token dashboard. Jika perlu mengoreksi, gunakan `sudoedit /etc/wa-bot-access.json` lalu ulangi setup.
+3. Skrip memasang unit dari `deploy/dashboard/`, mengunduh kunci publik melalui unit terpisah, mengaktifkan timer 30 menit dan me-restart dashboard saja. Unit dashboard tetap terbatas pada loopback. Bila pengambilan gagal, periksa nama tim, DNS, waktu host dan akses HTTPS. Cache lebih dari enam jam ditolak. Sesudah pergantian kunci, bisa segarkan langsung dengan `sudo systemctl start wa-bot-access-keys.service`.
+4. Periksa timer dan hasil tugas terakhir. Harapkan timer aktif dan Result=success. Service oneshot biasanya kembali inactive sesudah berhasil.
+
+```bash
+systemctl is-active wa-bot-access-keys.timer wa-bot-dashboard.service && systemctl show wa-bot-access-keys.service -p Result -p ExecMainStatus
+```
+
+5. Di jendela privat, uji login Owner dari awal. Setelah OTP, tab Layanan harus langsung terlihat ketika dipilih tanpa permintaan token. Cek bahwa permintaan anonim ke `/` dan `/api/snapshot` tetap diarahkan ke Access. Menu 4 tetap harus meminta token. Bila perlu kembali ke mode token, pindahkan konfigurasi keluar dari path aktif tanpa menimpa salinan lama.
+
+```bash
+sudo mv -n /etc/wa-bot-access.json /etc/wa-bot-access.json.disabled && sudo systemctl disable --now wa-bot-access-keys.timer && sudo systemctl restart wa-bot-dashboard.service
+```
+
+### Memperbaiki EXPKEYSIG MySQL pada Ubuntu Noble
+
+Berlaku khusus sumber Oracle dengan `signed-by=/usr/share/keyrings/mysql-apt-config.gpg` dan fingerprint utama `BCA43417C3B485DD128EC6D4B7B3B788A8D3785C`. Gangguan ini menghentikan tahap apt-get update pada maintenance. Periksa waktu dengan `date -u`. Jangan mengubah paket server, basis data, kanal atau menonaktifkan verifikasi APT.
+
+Jalankan sebagai operator dalam satu sesi Bash. Setiap baris harus berhasil sebelum lanjut. Unduh [kunci resmi 2025](https://repo.mysql.com/RPM-GPG-KEY-mysql-2025) dan metadata Noble ke direktori sementara, lalu periksa checksum keyring biner yang diuji 28 Desember 2026, fingerprint dan tanda tangan repositori. Jika kunci berubah, berhenti dan verifikasi ulang sumber resmi.
+
+```bash
+work=$(mktemp -d) && curl -fsS https://repo.mysql.com/RPM-GPG-KEY-mysql-2025 -o "$work/key.asc" && gpg --batch --dearmor -o "$work/mysql.gpg" "$work/key.asc"
+echo "6fb0e1f8b46961fe3046771d4b60c2fed434201c8c0fdd1dd2d235b8b47a19eb  $work/mysql.gpg" | sha256sum -c - && gpg --show-keys --fingerprint "$work/mysql.gpg"
+curl -fsS https://repo.mysql.com/apt/ubuntu/dists/noble/InRelease -o "$work/InRelease" && gpgv --keyring "$work/mysql.gpg" "$work/InRelease"
+```
+
+Jika checksum OK, fingerprint sama dan gpgv menampilkan Good signature, simpan cadangan dan pasang kunci di lokasi yang sudah dirujuk APT.
+
+```bash
+key=/usr/share/keyrings/mysql-apt-config.gpg && sudo cp -an "$key" "$key.before-2025" && sudo install -o root -g root -m 0644 "$work/mysql.gpg" "$key" && sudo apt-get update
+```
+
+Pastikan tidak ada lagi EXPKEYSIG. Hapus hanya file sementara yang dibuat tadi.
+
+```bash
+test -n "$work" && rm -- "$work/key.asc" "$work/mysql.gpg" "$work/InRelease" && rmdir "$work"
+```
+
+Jika perlu mengembalikan keyring lama, gunakan `sudo cp -a /usr/share/keyrings/mysql-apt-config.gpg.before-2025 /usr/share/keyrings/mysql-apt-config.gpg`. Kunci lama dapat memunculkan kembali EXPKEYSIG. Jika paket mysql-apt-config dikonfigurasi ulang, cek lagi keyring dan hasil apt-get update.
+
 ### Jurnal insiden Bot 1 dan Bot 2
 
 Tidak ada dependensi, kunci atau migrasi `bot.db` tambahan. Bila memakai daftar `ENABLED_COMMANDS`, sertakan `errors` untuk mengakses laporan. Di luar mode self, proses membuat `diagnostics/incidents.db` di direktori induk `DB_PATH` (umumnya `data/` atau `data/dev/`). Pastikan akun layanan dapat menulis direktori ini. Sediakan sekitar 32 MiB termasuk WAL, ditambah ruang kerja ekspor. Jurnal terpisah dari snapshot `bot.db` dan tidak dipulihkan oleh prosedur backup biasa.

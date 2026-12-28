@@ -118,6 +118,8 @@ Batas acuan stiker animasi bisu 180 detik dan stiker bersuara 30 detik, dengan t
 
 [Dashboard opsional](DEPLOY.md#dashboard-web-opsional) melengkapi `.errors` di laptop. Operator dapat memeriksa koneksi, heartbeat, uptime, restart, file sementara, sumber daya host, hasil backup, kuota harian, HTTP 429 serta jeda provider. Ringkasan dan insiden mendukung periode bergulir 24 jam atau tujuh hari dan filter kategori. Alert keamanan tetap global. Persentase sukses mencakup hasil melalui cadangan dan memakai semua perintah tercatat sebagai penyebut. P95 dan rata-rata mengukur durasi perintah yang masuk audit, tanpa mengukur waktu sampai layar penerima.
 
+Di domain Bot 1, sesi Cloudflare Access Owner yang sah membuka dashboard tanpa token kedua setelah setup. Akses lokal lewat SSH tetap memakai token. Tab Layanan menunjukkan keberhasilan akses lewat domain atau status proses cloudflared melalui SSH. Di HP, navigasi dan filter tetap dapat digunakan pada lebar 320 piksel.
+
 ID kelompok sama dengan `.errors`. Buka detail untuk memeriksa tahap, penyebab, jumlah, percobaan dan saran pemeriksaan. Penyelesaian tetap melalui DM Owner. Tidak ada log mentah, isi chat atau kontrol operasional di web. Pencarian nama dan tag Drive/Vault serta status cermin Telegram menunggu sumber metadata. Operator bisa membuka kedua dashboard di tab terpisah melalui pilihan 3 dan 4 di `pnpm dev`. Judul tab dan halaman menampilkan identitas bot setelah data dimuat. Konflik port lokal memberi pesan singkat dan opsi port lain untuk Bot 2.
 
 ## 4. Privasi dan biaya
@@ -143,7 +145,7 @@ Gunakan Bot 2, identitas uji, data sementara dan media sintetis. Tabel ini mengh
 | MD-01 | Berkas rusak, terlalu besar, atau draf PDF di dua grup | Tolak input tidak valid dengan aman, pisahkan draf dan bersihkan file setelah pekerjaan selesai. | [Media](tests/commands/local-media.test.ts), [PDF](tests/commands/pdf.test.ts), [tautan](tests/commands/public-links.test.ts) |
 | OP-01 | Backup manual dan mingguan | Verifikasi menolak arsip rusak. Setelah penyegaran token mingguan, backup manual tetap dapat memakai konfigurasi yang sama. Jika izin rclone atau unggahan gagal, arsip lokal valid dipertahankan dan DM Owner menampilkan status parsial beserta petunjuk. | [Verifikasi](tests/deploy/verify-backup.test.ts), [operasi](tests/deploy/operations.test.ts) |
 | OP-02 | 100 command gagal di tiga grup, masing-masing mencoba empat provider | Satu kelompok dengan 100 insiden dan nol DM otomatis. Laporan WhatsApp hanya lewat DM Owner. Kegagalan jurnal terlihat di `.health`. | [Jurnal](tests/services/incidents.test.ts) |
-| OP-03 | Operator memeriksa dashboard dengan jurnal aktif, hilang atau kedaluwarsa | ID cocok dengan DM, data kosong ditandai dan heartbeat lama tidak dianggap online. Tolak penulisan, asal asing dan akses API tanpa token jika dikonfigurasi. | [Dashboard](tests/dashboard.test.ts) |
+| OP-03 | Operator memeriksa dashboard dengan jurnal aktif, hilang atau kedaluwarsa | ID cocok dengan DM, data kosong ditandai dan heartbeat lama tidak dianggap online. Tolak penulisan dan akses API lintas situs. Pada mode Access, validasi JWT Owner di domain dan token di SSH. | [Dashboard](tests/dashboard.test.ts) |
 
 Untuk perubahan berat, simulasikan beberapa grup pada batas **768 MiB dan dua CPU** di Bot 2. Laporkan puncak memori, antrean, kegagalan serta median/P95 sebelum dan sesudah. Gunakan hanya tujuan dan kuota uji yang disetujui. Ikuti [prosedur rilis](DEPLOY.md#4-memperbarui-bot-1).
 

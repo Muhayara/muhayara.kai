@@ -148,3 +148,49 @@ it("reports EADDRINUSE without a stack and leaves the original listener intact",
     expect(response.status).toBe(200);
   } finally { app.closeAllConnections(); app.close(); rmSync(root,{recursive:true,force:true}); }
 });
+
+it("Bot 2 accepts signed Owner navigation from Access, isolates SSH and denies forged or expired sessions", async () => {
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { accessVerifier } = await import("../src/dashboard/access.js");
+  const root=temp(), cfg=join(root,"cfg"), keys=join(root,"keys");
+  const {privateKey,publicKey}=generateKeyPairSync("rsa",{modulusLength:2048});
+  const email="owner@example.invalid", aud="a".repeat(64), iss="https://test.cloudflareaccess.com";
+  const now=Math.floor(Date.now()/1000);
+  const jwks={keys:[{...publicKey.export({format:"jwk"}),kid:"example",alg:"RS256"}]};
+  const encode=(v:unknown)=>Buffer.from(JSON.stringify(v)).toString("base64url");
+  const jwt=(extra={},alg="RS256")=>{
+    const msg=encode({kid:"example",alg})+"."+encode({iss,email,aud:[aud],type:"app",iat:now,exp:now+300,...extra});
+    return msg+"."+sign("RSA-SHA256",Buffer.from(msg),privateKey).toString("base64url");
+  };
+  writeFileSync(cfg,JSON.stringify({team:"test",email,aud}));
+  writeFileSync(keys,JSON.stringify({issuer:iss,at:Date.now(),jwks}));
+  const token=crypto.randomUUID();
+  const server=dashboard({root,token,access:accessVerifier(cfg,keys)});
+  try {
+    server.listen(0,"127.0.0.1");
+    await once(server,"listening");
+    const address=server.address();
+    if (!address || typeof address==="string") throw Error();
+    const base="http://127.0.0.1:"+address.port;
+    const {get}=await import("node:http");
+    const call=(path:string, headers:Record<string,string>)=>new Promise<number|undefined>((resolve,reject)=>{
+      get(base+path,{headers},res=>{res.resume();resolve(res.statusCode)}).on("error",reject);
+    });
+    const api="/api/snapshot", field="cf-access-jwt-assertion";
+    const remote={[field]:jwt(),"cf-ray":"test",cookie:"x="+"a".repeat(5000)};
+    const nav={...remote,"sec-fetch-site":"cross-site","sec-fetch-mode":"navigate","sec-fetch-dest":"document"};
+    expect(await call("/",nav)).toBe(200);
+    expect(await call(api,nav)).toBe(403);
+    expect(await call(api,{...remote,origin:"https://bot.muhayara.my.id"})).toBe(200);
+    expect(await call(api,{...remote,origin:"https://example.invalid"})).toBe(403);
+    expect(await call(api,{})).toBe(401);
+    expect(await call(api,{authorization:"Bearer "+token})).toBe(200);
+    expect(await call(api,{"cf-ray":"test",authorization:"Bearer "+token})).toBe(403);
+    for (const bad of [jwt({email:"other@example.invalid"}),jwt({aud:"b".repeat(64)}),jwt({iss:"other"}),
+      jwt({nbf:now+100}),jwt({exp:now-1}),jwt({type:"org"}),jwt({},"none"),jwt()+"x","bad"]) {
+      expect(await call(api,{[field]:bad})).toBe(403);
+    }
+    writeFileSync(keys,JSON.stringify({issuer:iss,at:0,jwks}));
+    expect(await call(api,remote)).toBe(403);
+  } finally { server.closeAllConnections(); server.close(); rmSync(root,{recursive:true,force:true}); }
+});

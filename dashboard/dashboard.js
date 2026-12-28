@@ -173,7 +173,9 @@ function servicePage() {
   const delivery={pending:"Menunggu",uploaded:"Berhasil",skipped:"Dilewati",failed:"Gagal"};
   const copy=value=>value?chip(delivery[value],value==="uploaded"?"teal":value==="failed"?"red":"amber"):"Belum terhubung";
   return `<div class="split">${panel("Koneksi WhatsApp",
-    row("Status",chip(...state[s.status]))+row("Heartbeat terakhir",date(s.heartbeat))+row("Profil browser",esc(s.profile))+
+    row("Status",chip(...state[s.status]))+
+    row("Cloudflare Tunnel",location.hostname==="bot.muhayara.my.id" ? chip("Terhubung","teal") :
+      s.tunnel==="active" ? chip("Proses aktif","teal") : s.tunnel==="inactive" ? chip("Tidak aktif","red") : "—")+row("Heartbeat terakhir",date(s.heartbeat))+row("Profil browser",esc(s.profile))+
     row("Restart otomatis (systemd)",fmt(s.restarts))+row("RAM proses bot",size(s.rss))+row("Catatan terlewat",fmt(s.missed)))}
     ${resources()}${panel("Backup",row("Snapshot lokal",!b?"Belum ada laporan":b.failed?chip("Gagal","red"):snap?chip("Terverifikasi","teal"):"—")+
       row("Verifikasi terakhir",date(snap?.verifiedAt))+row("Ukuran arsip",size(snap?.size))+row("Google Drive",copy(snap?.drive))+row("Cermin Telegram",copy(snap?.telegram))+
@@ -274,6 +276,8 @@ async function update() {
     const r=await fetch(`/api/snapshot?days=${days}&category=${$("#category").value}`,{
       signal:request.signal,headers:token?{Authorization:"Bearer "+token}:{},cache:"no-store",redirect:"error",
     });
+    if (request!==loading) return;
+    if (r.status===403 || (r.status===401 && location.hostname==="bot.muhayara.my.id")) throw new Error();
     if (r.status===401) {
       data=null; main.replaceChildren(); $("#auth").hidden=false;
       $("#stamp").textContent="Token diperlukan"; $("#status").replaceChildren();
@@ -288,7 +292,13 @@ async function update() {
     render();
   } catch {
     if (request!==loading) return;
-    $("#error").textContent="Data tidak dapat diperbarui. Periksa layanan dashboard dan coba lagi.";
+    const remote=location.hostname==="bot.muhayara.my.id";
+    if (remote) {
+      data=null; main.replaceChildren(); modal.close(); $("#details").replaceChildren();
+      $("#auth").hidden=true;
+    }
+    $("#error").textContent=remote ? "Koneksi atau sesi Access terputus. Muat ulang halaman untuk masuk kembali." :
+      "Data tidak dapat diperbarui. Periksa layanan dashboard dan coba lagi.";
     $("#error").hidden=false;
     $("#status").innerHTML=chip("Koneksi terputus","red");
     if (!data) $("#stamp").textContent="Belum ada data";

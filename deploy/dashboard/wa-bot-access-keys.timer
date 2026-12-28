@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep Cloudflare Access public keys current
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30min
+Unit=wa-bot-access-keys.service
+
+[Install]
+WantedBy=timers.target

@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Login Owner via Cloudflare Access, tampilan HP, status tunnel dan panduan MySQL. 510 tes lulus | [2026-12.md](2026-12.md#login-owner-dashboard) |
 | 2026-12-28 | Update Bot 1 memakai paket laptop tanpa pnpm di VPS, 509 tes lulus | [2026-12.md](2026-12.md#update-tanpa-pnpm-di-vps) |
 | 2026-12-28 | Pintasan update Bot 1 dan migrasi cron dengan konfirmasi. Pengujian Git lokal dan systemd simulasi | [2026-12.md](2026-12.md#pintasan-update-bot-1) |
 | 2026-12-28 | Backup manual dan mingguan memakai akun layanan. Uji Bot 2 dengan rclone simulasi, 506/506 | [2026-12.md](2026-12.md#izin-backup-rclone) |

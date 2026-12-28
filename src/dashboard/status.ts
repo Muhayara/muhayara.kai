@@ -89,6 +89,11 @@ export function readStatus(root: string, production: boolean, now: number) {
     const fs = statfsSync(root);
     return { total: fs.blocks * fs.bsize, used: (fs.blocks - fs.bfree) * fs.bsize };
   });
+  const tunnel = production ? attempt(() => {
+    const state = execFileSync("/usr/bin/systemctl", ["show", "cloudflared.service", "-p", "ActiveState", "--value"],
+      { timeout: 750, maxBuffer: 256, encoding: "utf8", stdio: ["ignore","pipe","ignore"], env: { LANG: "C" } }).trim();
+    return state === "active" ? "active" : state ? "inactive" : null;
+  }) : null;
   const restarts = production ? attempt(() => {
     const n = execFileSync("/usr/bin/systemctl", ["show", "wa-bot.service", "-p", "NRestarts", "--value"],
       { timeout: 750, maxBuffer: 256, encoding: "utf8", stdio: ["ignore","pipe","ignore"], env: { LANG: "C" } }).trim();
@@ -103,7 +108,7 @@ export function readStatus(root: string, production: boolean, now: number) {
   return {
     categories: info?.categories ?? {}, limits: info?.limits, hasDiagnostics,
     service: {
-      name: production ? "Bot 1" : "Bot 2", heartbeat: beat?.updatedAtMs, restarts,
+      name: production ? "Bot 1" : "Bot 2", heartbeat: beat?.updatedAtMs, restarts, tunnel,
       status: !beat ? "unknown" : !fresh ? "stale" : beat.connected ? "online" : "offline",
       uptime: fresh ? info?.uptime : null, profile: info?.profile, rss: fresh ? info?.rss : null,
       ram, swap, disk, temp: attempt(() => temp(root)), missed: info?.missed,

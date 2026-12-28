@@ -179,3 +179,20 @@ body:has(dialog[open]){overflow:hidden}
   .klabel{font-size:.8rem}.card{padding:10px}nav a{font-size:.71rem}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:540px){
+  nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0}
+  nav a{min-width:0;font-size:clamp(.72rem,2.8vw,.86rem)}
+  .row{flex-wrap:wrap;row-gap:4px}.row strong{margin-left:auto;overflow-wrap:anywhere}
+  .headline{flex-wrap:wrap;gap:6px 10px}
+  .segment button{min-height:44px}
+  .tools select,#auth input,input[type=search]{font-size:16px;min-width:0}
+  .tools .select,#filters{min-width:0}
+  .actions .plain{min-width:44px;justify-content:center}
+  dialog{max-width:calc(100vw - 20px);max-height:90dvh}
+  #details{overflow-wrap:anywhere}
+}
+@media(max-width:380px){
+  #filters{display:grid;grid-template-columns:1fr;width:100%}
+  .tools{align-items:flex-start;flex-wrap:nowrap}
+  .segment button{flex:1}
+}

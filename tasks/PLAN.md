@@ -91,10 +91,10 @@ Tidak ada DM otomatis per error atau ringkasan terjadwal secara default. Peringa
 
 **Versi dasar tersedia di Bot 1 dan lokal.** [Cara menjalankan](../DEPLOY.md#dashboard-web-opsional). Melengkapi `.errors` saat laptop terbuka. Indeks Drive/Vault dan cermin Telegram menunggu penghasil metadata. Dua tab terpisah untuk Bot 1 (3847 melalui SSH) dan Bot 2 (3848 lokal) tersedia lewat menu `pnpm dev`.
 
-Jika akses melalui domain diaktifkan kelak, gunakan satu alamat privat untuk dashboard Bot 1, `bot.muhayara.my.id`. Pilihan nama ini belum mengubah DNS, autentikasi atau akses lewat SSH.
+Domain Bot 1 memakai Cloudflare Tunnel dan Access. [Login tunggal Owner](../DEPLOY.md#login-owner-melalui-cloudflare-access) tersedia di kode lokal dan menunggu pemasangan operator. Pertahankan SSH sebagai cadangan.
 
 - Service terpisah `wa-bot-dashboard.service`, `node:http`, HTML dan CSS minimal tanpa framework. Target RAM 25–40 MiB, `MemoryMax=96M`.
-- Akses lewat SSH port-forward: `ssh -L 3847:127.0.0.1:3847 <host-vps>`. Tailscale dan Cloudflare Tunnel tidak diperlukan untuk kebutuhan sekarang.
+- Akses lewat SSH port-forward: `ssh -L 3847:127.0.0.1:3847 <host-vps>`. Jalur domain menggunakan Cloudflare Tunnel.
 - Bind hanya `127.0.0.1`, hanya baca, tanpa tombol restart atau hapus. Database dibuka dengan `new DatabaseSync(path, { readOnly: true })`.
 - Pasang header `Content-Security-Policy`, `nosniff`, `X-Frame-Options: DENY`, `no-referrer`, `no-store`, batasi koneksi, dan `DASHBOARD_TOKEN` opsional.
 - Tidak pernah membaca `.env`, `auth.db`, token, nomor, atau JID penuh.

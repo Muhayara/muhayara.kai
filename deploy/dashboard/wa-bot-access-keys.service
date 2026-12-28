@@ -1,0 +1,19 @@
+[Unit]
+Description=Refresh Cloudflare Access public keys for the WA dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=muhayara
+WorkingDirectory=/opt/wa-bot
+ExecStart=/usr/bin/node dist/dashboard/refresh-access.js
+CacheDirectory=wa-bot-access
+CacheDirectoryMode=0700
+TimeoutStartSec=30
+MemoryMax=128M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=-/opt/wa-bot/data -/opt/wa-bot/data-self -/opt/wa-bot/.env -/opt/wa-bot/.env.self

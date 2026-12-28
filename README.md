@@ -13,6 +13,8 @@ Jalankan `pnpm dev` di terminal interaktif. Gunakan dua terminal bila ingin memb
 | 3 | Bot 2, membaca data lokal | [127.0.0.1:3848](http://127.0.0.1:3848) |
 | 4 | Bot 1, tunnel SSH ke `muhayara-vm` | [127.0.0.1:3847](http://127.0.0.1:3847) |
 
+Bot 1 juga mendukung [login Owner melalui Cloudflare Access](DEPLOY.md#login-owner-melalui-cloudflare-access) tanpa token kedua di domain. Akses SSH tetap memakai token lokal.
+
 Pilihan 4 memerlukan layanan dashboard yang sudah berjalan di VPS. Kedua pilihan terpisah dari sesi WhatsApp. Tekan Ctrl+C untuk menutup dashboard lokal atau tunnel terkait. Lihat [panduan dashboard](DEPLOY.md#dashboard-web-opsional) untuk instalasi dan penggantian port Bot 2.
 
 ## Antrean dan reset AI
