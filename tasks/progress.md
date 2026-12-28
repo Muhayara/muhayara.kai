@@ -43,7 +43,7 @@ Owner mengonfirmasi [login tunggal Cloudflare Access](../DEPLOY.md#login-owner-m
 
 ## Menu WhatsApp
 
-[Menu ringkas](../PRD.md#menu-whatsapp) dengan sapaan WIB dan pilihan kategori tersedia di build lokal. [Simulasi DM dan grup](../docs/history/2026-12.md#menu-whatsapp).
+[Menu ringkas](../PRD.md#menu-whatsapp) dengan sapaan WIB, kutipan informasi, judul monospace dan spasi lebar antarperintah tersedia di build lokal. [Simulasi DM dan grup](../docs/history/2026-12.md#menu-whatsapp).
 
 ## Privasi dokumen
 

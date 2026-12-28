@@ -62,6 +62,8 @@ Ada **82 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 
 `.menu` menampilkan nama bot, sapaan sesuai WIB, nama pengguna dan jumlah perintah terdaftar yang terlihat tanpa menghitung alias ganda. Pagi mulai pukul 04.00, siang 11.00, sore 15.00 dan malam 18.00. Label Group Chat dan Personal Chat menunjukkan dua jenis chat yang didukung. Batas akses tiap perintah tetap berlaku.
 
+Menu utama dan submenu memakai simbol ✧ di judul, penanda kutipan pada tiga baris informasi dan kode sebaris untuk nama pengguna. Nama bot dan judul kategori memakai tiga backtick tanpa tanda bintang. Pemisah antarperintah dalam satu baris adalah satu spasi lebar (U+3000). Setiap baris perintah memakai satu pasang backtick dengan penanda tebal di luar. Petunjuk bawah hanya memakai kode sebaris. Tampilan kombinasi format mengikuti aplikasi WhatsApp pengguna.
+
 Buka satu kategori dengan `.menu media`, `.menu downloader`, `.menu ai`, `.menu utilities`, `.menu group`, `.menu general` atau `.menu owner` (khusus Owner). Nama lengkap kategori juga diterima. Ketik `.menu` untuk kembali. Gunakan `.help ai` atau `.help group` untuk detail perintah dengan nama yang sama. Menu memakai alias ringkas `.sa` dan `.sac` serta menempatkan `.mystats`, `.antrean` dan `.batal` di General tanpa mengubah kategori statistik.
 
 ### Menyamarkan data pribadi

@@ -110,19 +110,21 @@ export function createHelpCommand(
         return;
       }
       const count = selected ? groups[0]!.lines.flat().length : visible.length;
-      const name = ctx.pushName.replace(/[\r\n*]+/g, " ").trim();
+      const name = ctx.pushName.replace(/[\r\n*`]+/g, " ").trim();
       const divider = "───────────────";
       const sections = [
-        `✦ *${botName}*`, divider,
-        `Selamat ${greeting()}${name ? `, *${name}*` : ""}.`, "",
-        `▸ ${count} perintah aktif`, "▸ Group Chat", "▸ Personal Chat",
+        "✧```" + botName + "```", divider,
+        "Selamat " + greeting() + (name ? ", `" + name + "`" : "") + ".", "",
+        "> " + count + " perintah aktif", "> Group Chat", "> Personal Chat",
       ];
       for (const group of groups) {
-        sections.push("", `*${group.label}*`);
-        for (const line of group.lines) sections.push(line.map(name => prefix + name).join("  "));
+        sections.push("", "```" + group.label + "```");
+        for (const line of group.lines) {
+          sections.push("*`" + line.map(cmd => prefix + cmd).join("\u3000") + "`*");
+        }
       }
-      sections.push("", divider, `⌕ ${prefix}help <perintah>`,
-        selected ? `⌗ ${prefix}menu` : `⌗ ${prefix}menu <kategori>`, "", `© ${botName}`);
+      sections.push("", divider, "⌕ `" + prefix + "help <perintah>`",
+        "⌗ `" + prefix + (selected ? "menu" : "menu <kategori>") + "`", "", "© " + botName);
       await ctx.reply(sections.join("\n"), { linkPreview: false });
     },
   };
