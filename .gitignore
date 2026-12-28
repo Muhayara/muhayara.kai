@@ -25,4 +25,5 @@ __pycache__/
 creds.json
 *.db.gz
 *.backup-status.json*
+*.backup-check.json*
 /standalonescript/

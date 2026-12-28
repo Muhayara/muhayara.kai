@@ -227,6 +227,22 @@ git rev-parse HEAD && /usr/bin/node -p "require('./dist/build-info.json').commit
 
 **Dua dashboard sekaligus.** Gunakan terminal interaktif terpisah untuk tiap pilihan. Pilihan 4 hanya membuka tunnel ke layanan Bot 1 yang sudah aktif. Port 3847 dicadangkan untuk Bot 1. Pilihan 3 menerima `DASHBOARD_PORT` dari lingkungan proses lokal, angka 1024–65535 selain 3847. Contoh `DASHBOARD_PORT=3850 pnpm dev` lalu pilih 3 dan buka [port pengganti](http://127.0.0.1:3850). Server tidak memuat `.env`.
 
+**Provider Monitor dan Backup Monitor.** Gunakan `update wa-bot` seperti biasa. Tidak ada dependensi baru, migrasi atau variabel wajib di `.env`. Periksa tab Kuota & API setelah ada permintaan downloader dan heartbeat baru. Angka kembali kosong saat restart. Tab Layanan tetap bisa membaca laporan backup lama. Riwayat baru mulai terisi setelah skrip backup baru berjalan. Backup sebelum pergantian versi masih memakai skrip versi sebelumnya.
+
+**Sekali untuk cron root Bot 1.** Salinan maintenance lama tetap bisa melakukan backup tetapi tidak mengirim penanda mingguan. Sesudah update, tinjau perubahan berikut. Kode keluar 1 pada diff berarti kedua file berbeda.
+
+```bash
+cd /opt/wa-bot && diff -u /usr/local/sbin/wa-bot-maintain scripts/maintain-server.sh
+```
+
+Jika perbedaannya sesuai dengan [skrip yang ditinjau](scripts/maintain-server.sh), pasang ulang salinan milik root. Tidak perlu mengedit cron yang sudah mengarah ke lokasi ini.
+
+```bash
+sudo install -o root -g root -m 0755 /opt/wa-bot/scripts/maintain-server.sh /usr/local/sbin/wa-bot-maintain
+```
+
+Lihat [pemeriksaan Drive opsional](#bukti-salinan-drive-dan-uji-pemulihan) jika ingin memverifikasi satu unggahan dari luar dashboard.
+
 **Verifikasi Pusat insiden setelah update.** Paket laptop sudah mencakup pembaca jurnal. Tidak ada variabel baru, dependensi tambahan atau migrasi. Di Ringkasan pilih periode dan kategori lalu buka Insiden. Cocokkan ID dan jumlah kejadian dengan `.errors` atau `.errors 7d` di DM Owner pada rentang yang sama dan semua kategori. Hitungan kelompok terbuka berbeda dari jumlah kejadian. Daftar bisa mendahului Ringkasan hingga pembaruan berikutnya. Bila jurnal tidak tersedia, periksa `.health` di DM. Hindari mengubah izin database untuk memaksa akses.
 
 **Port sibuk.** Periksa `lsof -nP -iTCP:3848 -sTCP:LISTEN` atau ganti angkanya dengan 3847 untuk tunnel. Keluaran kosong berarti tidak ada listener yang terlihat oleh lsof saat diperiksa. Cek juga `curl --noproxy '*' --max-time 3 -sS -o /dev/null -w 'HTTP %{http_code}\n' http://127.0.0.1:3848/`. Jika koneksi ditolak, jalankan menu terkait. Untuk proses dashboard lama milik sendiri, tutup dengan Ctrl+C di terminal asal. Jangan menghentikan proses lain hanya berdasarkan nomor port.
@@ -323,13 +339,27 @@ Baca kode keluar tepat sesudah perintah backup. Periksa nama arsip dan waktu sna
 
 `.health backup` membaca [status lokal](scripts/backup-status.mjs) di `<DB_PATH>.backup-status.json`. Setelah kegagalan, status dapat tetap mencantumkan snapshot terdahulu. Pemeriksaan ini tidak menghubungi Drive secara langsung. Untuk membuktikan keterpulihan dari Drive, unduh satu arsip ke direktori privat baru dan jalankan verifikasi bagian 6 pada salinan itu.
 
+Laporan menyimpan hingga 12 percobaan setelah kunci backup diperoleh. Sumber manual berasal dari `.backup`, mingguan dari maintenance rutin, pemeriksaan dari `--backup-only` dan pra-update dari updater. Eksekusi tanpa penanda tampil sebagai sumber tidak tercatat. Percobaan manual tidak menggeser jadwal mingguan. Indikator terlambat memperkirakan selang antarpercobaan mingguan menggunakan batas tujuh hari ditambah satu jam, tanpa membaca crontab. Dashboard menampilkan tahap kegagalan tanpa isi konfigurasi atau stderr.
+
+### Bukti salinan Drive dan uji pemulihan
+
+Opsional setelah snapshot terbaru berhasil diunggah dan masih tersedia lokal. Jalankan sebagai akun bot. Skrip mengunduh satu arsip melalui rclone dan memakai ruang sementara untuk salinan dan database hasil ekstraksi. Ia tidak mengubah database utama atau berkas di Drive.
+
+```bash
+cd /opt/wa-bot && node scripts/check-drive-backup.mjs
+```
+
+Gunakan lingkungan backup yang sama. Skrip mandiri tidak membaca `.env`. Default memakai `data/bot.db`, `data/backups`, konfigurasi rclone akun layanan dan folder `gdrive:Backup-wabot/<hostname-pendek>`. Jika disesuaikan, teruskan `DB_PATH`, `BACKUP_DIR`, `RCLONE_CONFIG` dan `BACKUP_RCLONE_REMOTE` sesuai kebutuhan pada baris perintah tersebut.
+
+Jika ukuran dan SHA-256 berbeda atau unduhan gagal, pemulihan dilewati. Jika cocok, skrip menjalankan verifikasi gzip, SQLite, skema dan data aplikasi pada salinan sementara. Panel Layanan menampilkan hasil pemeriksaan untuk unggahan sukses terakhir. Ketika unggahan baru berhasil, diperlukan bukti baru. Jika verifikasi dihentikan sebelum ada laporan, perhatikan waktu pemeriksaan yang ditampilkan. Untuk arsip lama gunakan [pemeriksaan satu arsip](#memeriksa-satu-arsip-tanpa-mengubah-produksi).
+
 ### Penjadwalan opsional
 
 Jika memakai cron, pastikan layanan cron aktif dan periksa dulu `crontab -l` serta timer systemd agar tidak terjadi eksekusi ganda. Gunakan crontab akun layanan dengan PATH yang mencakup Node, rclone dan biner lain yang benar. Berikut contoh satu heartbeat tiap lima menit dan satu backup hari Minggu pukul 03.15 mengikuti zona waktu cron host.
 
 ```cron
 */5 * * * * cd /opt/wa-bot && /bin/bash scripts/heartbeat.sh
-15 3 * * 0 cd /opt/wa-bot && DB_PATH=/opt/wa-bot/data/bot.db BACKUP_DIR=/opt/wa-bot/data/backups BACKUP_RCLONE_REMOTE=gdrive:Backup-wabot/bot1 RCLONE_CONFIG="$HOME/.config/rclone/rclone.conf" /bin/bash scripts/backup-db.sh
+15 3 * * 0 cd /opt/wa-bot && BACKUP_SOURCE=weekly DB_PATH=/opt/wa-bot/data/bot.db BACKUP_DIR=/opt/wa-bot/data/backups BACKUP_RCLONE_REMOTE=gdrive:Backup-wabot/bot1 RCLONE_CONFIG="$HOME/.config/rclone/rclone.conf" /bin/bash scripts/backup-db.sh
 ```
 
 - [Heartbeat](scripts/heartbeat.sh) memakai `HEALTHCHECK_PING_URL` dari lingkungan atau `.env`. Bila kosong, ping dilewati. Status berasal dari unit dan `wa-health.json` di samping database. Untuk lokasi khusus, atur `WA_HEALTH_FILE`. Toleransi awal dan rekoneksi bawaan `WA_RECONNECT_GRACE_MS=180000`. Status hilang sesudah masa awal, kedaluwarsa atau logout perlu diperiksa.

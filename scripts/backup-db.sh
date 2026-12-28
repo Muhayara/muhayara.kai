@@ -48,8 +48,9 @@ fi
 
 # Status is best effort. It must never change the backup/maintenance exit code.
 drive_status=local-failure
+backup_step=snapshot
 write_status() {
-  node "${SCRIPT_DIR}/backup-status.mjs" "$DB_FILE" "${GZ_OUT:-}" "$drive_status" "${verified_at:-}" 2>/dev/null ||
+  node "${SCRIPT_DIR}/backup-status.mjs" "$DB_FILE" "${GZ_OUT:-}" "$drive_status" "${verified_at:-}" "$backup_step" 2>/dev/null ||
     echo "[backup] Status diagnostik tidak dapat disimpan." >&2
 }
 finish_backup() {
@@ -90,6 +91,7 @@ node --disable-warning=ExperimentalWarning -e '
 gzip -f "${RAW_OUT}"
 chmod 600 "${STAGED_ARCHIVE}"
 
+backup_step=verify
 echo "[backup] Memverifikasi arsip sebelum rotasi dan unggahan..."
 if ! node --disable-warning=ExperimentalWarning "${SCRIPT_DIR}/verify-backup.mjs" "${STAGED_ARCHIVE}"; then
   echo "[backup] Verifikasi gagal. Arsip tidak dipublikasikan atau diunggah ke Google Drive." >&2
@@ -97,8 +99,10 @@ if ! node --disable-warning=ExperimentalWarning "${SCRIPT_DIR}/verify-backup.mjs
 fi
 
 # Publikasikan arsip terverifikasi secara atomik dan jangan timpa arsip dengan timestamp yang sama.
+backup_step=publish
 ln -- "${STAGED_ARCHIVE}" "${GZ_OUT}"
 verified_at="$(date +%s)"
+backup_step=upload
 drive_status=pending
 write_status
 
@@ -131,17 +135,20 @@ elif [[ -n "${XDG_CONFIG_HOME:-${HOME:-}}" ]]; then
   fi
 fi
 
+backup_step=no_rclone
 if ! command -v rclone >/dev/null 2>&1; then
   echo "ℹ️  [backup] Google Drive: Dilewati (rclone belum terpasang)."
   drive_status=skipped
   exit 0
 fi
 
+backup_step=config_read
 if (( ${#RCLONE_CFG_ARGS[@]} )) && [[ ! -f "${RCLONE_CFG_ARGS[1]}" || ! -r "${RCLONE_CFG_ARGS[1]}" ]]; then
   echo "⚠️  [backup] Google Drive: Berkas konfigurasi rclone tidak dapat dibaca (backup lokal tetap aman)." >&2
   exit 2
 fi
 if (( ${#RCLONE_CFG_ARGS[@]} )); then
+  backup_step=config_write
   cfg="${RCLONE_CFG_ARGS[1]}"
   cfg_dir="$(dirname -- "$cfg")"
   # OAuth refresh replaces the file atomically in its parent directory.
@@ -151,17 +158,20 @@ if (( ${#RCLONE_CFG_ARGS[@]} )); then
   fi
 fi
 
+backup_step=list
 if ! RCLONE_REMOTES="$(timeout --foreground -k 2s 8s rclone "${RCLONE_CFG_ARGS[@]}" listremotes)"; then
   echo "⚠️  [backup] Google Drive: GAGAL membaca daftar remote (backup lokal tetap aman)." >&2
   exit 2
 fi
 
+backup_step=no_remote
 if ! grep -Fxq -- "${RCLONE_REMOTE_NAME}:" <<< "${RCLONE_REMOTES}"; then
   echo "ℹ️  [backup] Google Drive: Dilewati (remote '${RCLONE_REMOTE_NAME}:' belum terpasang di host ini)."
   drive_status=skipped
   exit 0
 fi
 
+backup_step=upload
 echo "☁️  [backup] Mengunggah ke ${RCLONE_DEST} via rclone..."
 if ! timeout --foreground -k 2s 35s rclone "${RCLONE_CFG_ARGS[@]}" copy "${GZ_OUT}" "${RCLONE_DEST}"; then
   echo "⚠️  [backup] Google Drive: GAGAL unggah ke ${RCLONE_DEST} (backup lokal tetap aman)." >&2

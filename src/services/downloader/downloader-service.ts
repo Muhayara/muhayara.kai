@@ -2,7 +2,7 @@ import { AlbumRetries } from "./album-retries.js";
 import { onAccessRevoked, requireAccess } from "../group-access.js";
 import { DownloadBudget, workspace, TempLimitError } from "./temp-budget.js";
 import { computeQueue } from "../media/resources.js";
-import { ProviderMetrics, noProviderResult, providerFormat } from "./provider-metrics.js";
+import { ProviderMetrics, noProviderResult, providerFormat, retainProviderSample } from "./provider-metrics.js";
 import { CommandJobs, JobCancelledError } from "../command-jobs.js";
 import { currentTrace, measure } from "../health/command-perf.js";
 import { protectDraft, releaseDraft, tempPath } from "../active-temp.js";
@@ -188,9 +188,11 @@ export class DownloaderService {
     const filePath = tempPath(this.tmpRoot, `yt_offer_${crypto.randomUUID()}.mp4`);
     fs.renameSync(file.filePath, filePath);
     protectDraft(filePath);
+    const savedFile = { ...file, filePath, sizeBytes };
+    retainProviderSample(file, savedFile);
     this.setPendingYoutubeChoice(key, {
       menuId, url, title: "YouTube", options: [{ key: String(height), label: `${height}p` }],
-      saved: { file: { ...file, filePath, sizeBytes } },
+      saved: { file: savedFile },
     });
   }
 
@@ -229,7 +231,11 @@ export class DownloaderService {
   }
 
   public providerSnapshot() {
-    return this.metrics.snapshot(this.jerexdPool.health);
+    return this.metrics.snapshot(this.jerexdPool.health, this.jerexdPool.cooldowns(), this.jerexdPool.size);
+  }
+
+  public providerRequests() {
+    return this.metrics.requestSnapshot();
   }
 
   public providerReport(): string {

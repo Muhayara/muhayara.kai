@@ -24,15 +24,25 @@ interface Sample {
   ms: number; fallback: boolean; failure?: string;
   discarded?: number; deliveredFiles?: number;
   metadata?: boolean; url?: boolean; format?: boolean; sent?: boolean;
+  request?: RequestSample;
 }
+type RequestSample = { calls: number; fallback: boolean; sent: boolean; files: number };
 
 // Keep the association on the in-memory result, never on a URL or sender ID.
 const ready = new WeakMap<object, Sample>();
+export function retainProviderSample(original: object, copy: object) {
+  const sample = ready.get(original);
+  if (sample) ready.set(copy, sample);
+}
 export function providerDelivered(file: object | undefined, complete: boolean, count = complete ? 1 : 0) {
   const sample = file && ready.get(file);
   if (sample && sample.sent === undefined) {
     sample.sent = complete;
     sample.deliveredFiles = count;
+    if (sample.request) {
+      sample.request.sent ||= complete;
+      sample.request.files += count;
+    }
   }
 }
 
@@ -62,7 +72,7 @@ export function ranked<T>(choices: readonly T[], key: (choice: T) => string): re
   return lookup ? lookup.metrics.rank(lookup.platform, choices, key) : choices;
 }
 interface Row { platform: Platform; route: string; samples: Sample[] }
-interface Lookup { health?: ProviderHealth; metrics: ProviderMetrics; platform: Platform; tried: boolean; last?: Sample; attempt?: Attempt; supplement?: boolean }
+interface Lookup { health?: ProviderHealth; metrics: ProviderMetrics; platform: Platform; tried: boolean; last?: Sample; attempt?: Attempt; supplement?: boolean; request?: RequestSample }
 const current = new AsyncLocalStorage<Lookup>();
 
 export function mediaFireHealth() { return current.getStore()?.health; }
@@ -149,19 +159,57 @@ function failureSummary(samples: Sample[]): string {
 }
 
 const windowSize = 100;
+function failureCounts(samples: Sample[]) {
+  const counts = new Map<string, number>();
+  for (const { failure } of samples) {
+    if (!failure) continue;
+    const reason = failure === "429" ? "http_429" : failure === "tanpa hasil" ? "empty"
+      : failure === "anti-bot" ? "verification" : failure.replace(/^HTTP /, "http_");
+    const code = /^(timeout|http_[45]\d\d|format|empty|verification|connection|config|size)$/.test(reason) ? reason : "unknown";
+    counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  return [...counts].sort((a,b) => b[1] - a[1]).slice(0,5).map(([code, count]) => ({ code, count }));
+}
+
 export class ProviderMetrics {
   private readonly rows = new Map<string, Row>();
+  private readonly requests = new Map<Platform, RequestSample[]>();
 
   run<T>(platform: Platform, task: () => Promise<T>, health?: ProviderHealth): Promise<T> {
     return current.run({ metrics: this, platform, health, tried: false }, task);
   }
 
   record(platform: Platform, route: string, sample: Sample): void {
+    // Start one observation at the first measured attempt. Skipped routes and
+    // uninstrumented lookups must not inflate the request denominator.
+    const lookup = current.getStore();
+    if (lookup?.metrics === this && lookup.platform === platform) {
+      if (!lookup.request) {
+        const recent = this.requests.get(platform) ?? [];
+        lookup.request = { calls: 0, fallback: false, sent: false, files: 0 };
+        recent.push(lookup.request);
+        if (recent.length > windowSize) recent.shift();
+        this.requests.set(platform, recent);
+      }
+      sample.request = lookup.request;
+      lookup.request.calls++;
+      lookup.request.fallback ||= sample.fallback;
+    }
     const key = platform + ":" + route;
     const row = this.rows.get(key) ?? { platform, route, samples: [] as Sample[] };
     row.samples.push(sample);
     if (row.samples.length > windowSize) row.samples.shift();
     this.rows.set(key, row);
+  }
+
+  requestSnapshot() {
+    return [...this.requests].map(([platform, recent]) => ({
+      platform: platforms[platform], requests: recent.length,
+      calls: recent.reduce((n, r) => n + r.calls, 0),
+      fallback: recent.filter(r => r.fallback).length,
+      sent: recent.filter(r => r.sent).length,
+      files: recent.reduce((n, r) => n + r.files, 0),
+    }));
   }
 
   rank<T>(platform: Platform, choices: readonly T[], key: (choice: T) => string): readonly T[] {
@@ -181,13 +229,24 @@ export class ProviderMetrics {
     return choices.map((choice, i) => scores[i] === undefined ? choice : proven[next++]!.choice);
   }
 
-  snapshot(health: ProviderHealth) {
+  snapshot(health: ProviderHealth, keyDelays: number[] = [], keyCount = 0) {
+    const poolWait = keyCount && keyDelays.length === keyCount ? Math.min(...keyDelays) : 0;
     return [...this.rows.values()].map(({ platform, route, samples }) => {
       const times = samples.map(s => s.ms).sort((a, b) => a - b);
-      const shared = ["yt-public", "yt-alt", "yt-auth"].includes(route) ? health.remaining("yt-rate") : 0;
+      const shared = ["yt-public", "yt-alt", "yt-auth"].includes(route) ? health.remaining("yt-rate")
+        : route.startsWith("/api/") || route === "mf-jere" ? poolWait : 0;
       return {
         platform: platforms[platform], provider: routes.get(route) ?? "-",
         calls: times.length, failed: samples.filter(s => s.failure).length,
+        p50: times[Math.ceil(times.length * .5) - 1] ?? 0,
+        responses: samples.filter(s => s.metadata).length,
+        results: samples.filter(s => s.url).length,
+        formatted: samples.filter(s => s.format).length,
+        formatIssues: samples.filter(s => s.format === false && !s.failure).length,
+        sent: samples.filter(s => s.sent).length,
+        incomplete: samples.filter(s => s.sent === false).length,
+        files: samples.reduce((n,s) => n + (s.deliveredFiles ?? 0), 0),
+        causes: failureCounts(samples),
         fallback: samples.filter(s => s.fallback).length, p95: times[Math.ceil(times.length * .95) - 1] ?? 0,
         cooldown: Math.max(shared, health.remaining(route)),
       };

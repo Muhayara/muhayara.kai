@@ -17,7 +17,8 @@ import type { DownloaderService } from "../../src/services/downloader/downloader
 import { AuditService } from "../../src/services/audit/audit-service.js";
 import { JobCancelledError } from "../../src/services/command-jobs.js";
 import { MediaQueueFullError } from "../../src/services/media-job-queue.js";
-import { ProviderMetrics, beginProvider } from "../../src/services/downloader/provider-metrics.js";
+import { ProviderMetrics, beginProvider, providerDelivered, providerFormat } from "../../src/services/downloader/provider-metrics.js";
+import { ProviderHealth } from "../../src/services/downloader/provider-health.js";
 import { currentTrace, markCommandFailure, measure } from "../../src/services/health/command-perf.js";
 
 const day = 86400000;
@@ -79,7 +80,13 @@ it("Bot 2 • three groups, four attempts per request, one private incident and 
           for (const route of ["yt-public", "yt-alt", "yt-auth", "/api/downloader/ytmp4"]) {
             const finish = beginProvider(route);
             await Promise.resolve();
-            if (variant === "recover" && route === "yt-alt") { finish?.(); return; }
+            if (variant === "recover" && route === "yt-alt") {
+              finish?.();
+              const file = {};
+              providerFormat()(file);
+              providerDelivered(file,true);
+              return;
+            }
             finish?.(new Error("HTTP 429 " + secret));
           }
           markCommandFailure();
@@ -127,6 +134,8 @@ it("Bot 2 • three groups, four attempts per request, one private incident and 
     expect(replies.at(-1)).toContain("terbuka");
     expect(snapshot(root,false,1,"tools").issues?.open).toBe(1);
     await Promise.all(["queue", "cancel", "ack", "partial", "recover"].map((v, i) => trigger(".synthetic " + v, pn, groups[i % 3])));
+    expect(metrics.requestSnapshot()).toEqual([{platform:"YouTube",requests:100,calls:398,fallback:100,sent:1,files:1}]);
+    expect(metrics.snapshot(new ProviderHealth())[1]).toMatchObject({calls:100,sent:1,files:1,failed:99});
     await trigger(".synthetic revoke", pn, groups[2]);
     await trigger(".dl");
     await trigger(".errors 7d");

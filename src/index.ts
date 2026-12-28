@@ -212,7 +212,8 @@ async function main(): Promise<void> {
       viewOnceCache,
       monitoring: isSelfMode ? undefined : () => ({
         profile: env.waBrowserProfile, uptime: Math.floor(process.uptime()), rss: process.memoryUsage.rss(),
-        limits: env.dailyLimits, providers: downloader.providerSnapshot(), missed: incidents?.missed,
+        limits: env.dailyLimits, providers: downloader.providerSnapshot(), providerRequests: downloader.providerRequests(),
+        missed: incidents?.missed,
         categories: Object.fromEntries(registry.listAll().map(c => [c.name, c.category])),
       }),
       onFatalLoggedOut: () => {

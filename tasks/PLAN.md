@@ -2,7 +2,7 @@
 
 **Acuan perencanaan untuk semua agen AI.** Dokumen ini menggabungkan dua rancangan pada 27 Desember 2026. Lihat [progres](progress.md) untuk pekerjaan berjalan, [PRD](../PRD.md) untuk fitur aktif dan [backlog](backlog.md) untuk ide yang ditunda.
 
-Jejak eksekusi, kotak masuk insiden dan Downloader generasi kedua sudah diterapkan. Dashboard dasar Bot 1 sudah bisa diakses Owner lewat Cloudflare Access. [Pengembangan dashboard bagian C](#33-bagian-c-pengembangan-dashboard) dimulai dengan Pusat insiden di Bot 2. Tahap berikutnya menunggu persetujuan. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum memilih pekerjaan.
+Jejak eksekusi, kotak masuk insiden dan Downloader generasi kedua sudah diterapkan. Dashboard dasar Bot 1 sudah bisa diakses Owner lewat Cloudflare Access. [Pengembangan dashboard bagian C](#33-bagian-c-pengembangan-dashboard) sudah mencakup Pusat insiden serta pemantauan provider dan backup di Bot 2. Tahap berikutnya menunggu persetujuan. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum memilih pekerjaan.
 
 ## 0. Keputusan dan batasan
 
@@ -111,7 +111,7 @@ Rencana awal memuat panel log mentah yang disensor otomatis. Di sini diganti pan
 
 ### 3.3 Bagian C. Pengembangan dashboard
 
-**Tahap pertama diterapkan lokal, tahap lanjutan masih usulan.** Targetnya Owner bisa membuka dashboard di HP dan dalam dua menit mengetahui perintah mana yang paling sering bermasalah, tahap yang gagal, serta apakah hasilnya membaik setelah pembaruan. Manfaatkan lima tab yang ada. Dashboard tetap hanya baca dan tidak mengirim DM otomatis.
+**Tahap pertama dan kedua diterapkan lokal, tahap lanjutan masih usulan.** Targetnya Owner bisa membuka dashboard di HP dan dalam dua menit mengetahui perintah mana yang paling sering bermasalah, tahap yang gagal, serta apakah hasilnya membaik setelah pembaruan. Manfaatkan lima tab yang ada. Dashboard tetap hanya baca dan tidak mengirim DM otomatis.
 
 #### Ketepatan angka dan Pusat insiden
 
@@ -124,12 +124,14 @@ Rencana awal memuat panel log mentah yang disensor otomatis. Di sini diganti pan
 
 **Lulus bila** contoh 101 kelompok menghasilkan 1 terbuka yang bisa ditemukan, status selesai yang kambuh muncul kembali, dan angka cocok dengan jurnal pada rentang serta perintah yang sama. Bila jurnal tidak tersedia, tampilkan keterbatasan data dan pertahankan ringkasan dari audit bila tersedia.
 
-#### Berikutnya, pantau provider dan backup
+#### Provider Monitor dan Backup Monitor
+
+**Diterapkan lokal di Bot 2.** Kuota & API memisahkan jendela permintaan per platform dan percobaan per jalur. Layanan menampilkan hingga 12 percobaan serta mendeteksi keterlambatan setelah tujuh hari ditambah satu jam dari percobaan mingguan terakhir. [Pemeriksaan Drive opsional](../DEPLOY.md#bukti-salinan-drive-dan-uji-pemulihan) menyediakan bukti kecocokan dan uji pemulihan untuk unggahan yang sama.
 
 | Panel | Pengembangan | Bukti yang diperlukan |
 |---|---|---|
 | Kuota & API | Tampilkan per platform berapa kali provider dicoba, memberi hasil, beralih ke cadangan dan menghasilkan kiriman. Tampilkan latensi, jumlah sampel, alasan gagal dan sisa cooldown | Perluas ringkasan [metrik provider](../src/services/downloader/provider-metrics.ts) dengan angka yang benar-benar tersedia. Pisahkan jumlah file dari jumlah permintaan. Sampel bergulir hingga 100 per rute dapat hilang saat restart. Jangan menjumlahkan ulang sampel yang tumpang tindih |
-| Layanan | Tampilkan umur backup lokal terverifikasi dan unggahan Drive terakhir yang berhasil, percobaan terakhir, keterlambatan jadwal dan riwayat manual atau mingguan | [Laporan backup](../scripts/backup-status.mjs) perlu menyimpan riwayat terbatas. Bedakan verifikasi lokal, unggahan, pemeriksaan salinan jarak jauh dan uji pemulihan. Hanya beri tanda berhasil jika ada bukti untuk langkah itu. Dashboard tidak menjalankan rclone |
+| Layanan | Tampilkan umur backup lokal terverifikasi dan unggahan Drive terakhir yang berhasil, percobaan terakhir, keterlambatan jadwal dan riwayat manual atau mingguan | [Laporan backup](../scripts/backup-status.mjs) menyimpan riwayat terbatas. Bedakan verifikasi lokal, unggahan, pemeriksaan salinan jarak jauh dan uji pemulihan. Hanya beri tanda berhasil jika ada bukti untuk langkah itu. Dashboard tidak menjalankan rclone |
 
 **Lulus bila** provider pertama gagal lalu cadangan mengirim satu file tercatat sebagai dua percobaan dan satu permintaan sukses. Backup lokal sukses dengan Drive gagal tetap menampilkan kegagalan terbaru dan tanggal unggahan sukses sebelumnya.
 
@@ -380,7 +382,7 @@ Ini bukan jadwal. Gunakan untuk melihat apa yang ikut dikerjakan saat memilih sa
 
 ## 10. Yang belum diputuskan
 
-1. Persetujuan untuk melanjutkan [bagian C](#33-bagian-c-pengembangan-dashboard) ke pemantauan provider dan backup.
+1. Persetujuan untuk melanjutkan [bagian C](#33-bagian-c-pengembangan-dashboard) ke riwayat rilis dan grafik performa.
 2. Berapa `MAX_MEDIA_MB` di VPS, dan untuk file di atasnya: dibagi per bagian atau diberi tautan.
 3. `.vault` masih diperlukan, atau cukup cermin backup dan stiker. Channel privatnya sudah ada atau belum.
 4. Sumber Radar dan siapa yang boleh menyetujui publikasi.

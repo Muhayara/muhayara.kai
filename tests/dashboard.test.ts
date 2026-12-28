@@ -9,7 +9,7 @@ import { dashboard, dashboardPort } from "../src/dashboard/server.js";
 import { snapshot, dashboardSnapshot, readIssues } from "../src/dashboard/data.js";
 import { CommandTrace } from "../src/services/health/command-trace.js";
 import { IncidentJournal } from "../src/services/health/incidents.js";
-import { ProviderMetrics } from "../src/services/downloader/provider-metrics.js";
+import { ProviderMetrics, beginProvider, providerFormat, providerDelivered, retainProviderSample } from "../src/services/downloader/provider-metrics.js";
 import { ProviderHealth } from "../src/services/downloader/provider-health.js";
 
 const now = Date.UTC(2026,11,28,18,10);
@@ -293,5 +293,87 @@ it("compares a single incident against all requests for its command across perio
     const journal=new IncidentJournal(file,"abcdef3",()=>now+60000);
     try {journal.record(new CommandTrace("dl"));} finally {journal.close();}
     expect(readIssues(root,scope,"E001")).toMatchObject({versions:[{build:"abcdef3",n:0,total:1},{build:"abcdef2",n:4,total:10}]});
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+it("Bot 2 separates requests, fallback attempts, incomplete albums and confirmed files without echoing inputs", async () => {
+  const root=temp(), metrics=new ProviderMetrics(), health=new ProviderHealth();
+  const status=()=>snapshot(root,false,1,"all",now);
+  const heartbeat=()=>writeFileSync(join(root,"wa-health.json"),JSON.stringify({
+    updatedAtMs:now, connected:true, monitoring:{profile:"web",rss:1,uptime:20,categories:{},
+      providers:metrics.snapshot(health),providerRequests:metrics.requestSnapshot()},
+  }));
+  try {
+    await metrics.run("x",async()=>{
+      beginProvider("fx")?.(new Error("HTTP 429 privateString"));
+      beginProvider("vx")?.();
+      const file={}, saved={};
+      providerFormat()(file);
+      retainProviderSample(file,saved);
+      providerDelivered(saved,true);
+      providerDelivered(file,true);
+    });
+    heartbeat();
+    const first=status();
+    expect(first.providerRequests).toEqual([{platform:"Twitter/X",requests:1,calls:2,fallback:1,sent:1,files:1}]);
+    expect(first.providers).toMatchObject([
+      {provider:"FxTwitter",failed:1,causes:[{code:"http_429",count:1}],sent:0},
+      {provider:"VxTwitter",responses:1,results:1,formatted:1,sent:1,files:1,fallback:1},
+    ]);
+    expect(status().providerRequests).toEqual(first.providerRequests);
+    await metrics.run("x",async()=>{
+      beginProvider("vx")?.();
+      const file={};
+      providerFormat()(file,false);
+      providerDelivered(file,false,3);
+    });
+    heartbeat();
+    expect(status().providerRequests?.[0]).toMatchObject({requests:2,calls:3,sent:1,files:4});
+    expect(status().providers?.[1]).toMatchObject({incomplete:1,formatIssues:1,files:4});
+    expect(JSON.stringify(status())).not.toContain("privateString");
+    expect(snapshot(root,false,1,"all",now+180001).providerRequests).toBeUndefined();
+    expect(new ProviderMetrics().requestSnapshot()).toEqual([]);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+it("Bot 2 preserves the last upload across partial, skipped and local failures, caps history and detects a late weekly run", () => {
+  const root=temp(),db=join(root,"bot.db"),file=db+".backup-status.json", archive=join(root,"bot-20261228-101010.db.gz");
+  const run=(source:string,result:string,step="upload")=>{
+    const proc=spawnSync(process.execPath,["scripts/backup-status.mjs",db,archive,result,String(Math.floor(Date.now()/1000)),step],
+      {env:{BACKUP_SOURCE:source}});
+    expect(proc.status).toBe(0);
+  };
+  const read=(time=Date.now())=>snapshot(root,false,1,"all",time).service.backup;
+  try {
+    writeFileSync(archive,"fixture");
+    const legacy=Date.now()-86400000;
+    writeFileSync(file,JSON.stringify({updatedAt:legacy,failed:false,snapshot:{
+      name:"bot-20261227-101010.db.gz",size:3,verifiedAt:legacy,drive:"uploaded",
+    }}));
+    expect(read()?.lastUploadAt).toBe(legacy);
+    run("weekly","pending");
+    expect(read()?.monitor?.history).toHaveLength(1);
+    run("weekly","failed");
+    const partial=read();
+    expect(partial).toMatchObject({failed:false,lastUploadAt:legacy,weeklyOverdue:false,snapshot:{drive:"failed"},
+      monitor:{history:[{result:"failed",source:"weekly",step:"upload"}]}});
+    run("manual","uploaded");
+    const last=read()?.lastUploadAt;
+    expect(last).toBeGreaterThan(legacy);
+    run("update","skipped","no_remote");
+    run("manual","local-failure","verify");
+    expect(read()).toMatchObject({failed:true,lastUploadAt:last,snapshot:{drive:"skipped"}});
+    for(let i=0;i<12;i++) run("untrusted-source","local-failure","raw-path");
+    const late=read(Date.now()+8*86400000);
+    expect(late?.monitor?.history).toHaveLength(12);
+    expect(late?.monitor?.weekly?.result).toBe("failed");
+    expect(late?.weeklyOverdue).toBe(true);
+    expect(late?.lastUploadAt).toBe(last);
+    expect(readFileSync(file,"utf8")).not.toMatch(/raw-path|untrusted-source/);
+    expect(JSON.stringify(late)).not.toContain("db.gz");
+    const bad=JSON.parse(readFileSync(file,"utf8"));
+    bad.monitor.lastUploadAt=Date.now()+86400000;
+    writeFileSync(file,JSON.stringify(bad));
+    expect(read()).toBeNull();
   } finally {rmSync(root,{recursive:true,force:true});}
 });

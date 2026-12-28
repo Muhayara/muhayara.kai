@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Provider Monitor dan Backup Monitor, bukti verifikasi Drive opsional. 515 tes lulus | [2026-12.md](2026-12.md#pemantauan-provider-dan-backup) |
 | 2026-12-28 | Pusat insiden dengan filter, perbandingan dan hitungan lintas halaman. 512 tes lulus | [2026-12.md](2026-12.md#pusat-insiden-dashboard) |
 | 2026-12-28 | Login Owner via Cloudflare Access, tampilan HP, status tunnel dan panduan MySQL. 510 tes lulus | [2026-12.md](2026-12.md#login-owner-dashboard) |
 | 2026-12-28 | Update Bot 1 memakai paket laptop tanpa pnpm di VPS, 509 tes lulus | [2026-12.md](2026-12.md#update-tanpa-pnpm-di-vps) |

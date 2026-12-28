@@ -236,29 +236,112 @@ function summary() {
     ${panel("Insiden terbuka terbanyak",data.issues?issueRows(data.issues.rows,true):empty("Jurnal insiden belum tersedia."),link("insiden","Lihat semua"))}
     ${panel("Perintah teratas",ranking(),data.top.length?more("top","Lihat semua"):"")}</div>`;
 }
+const backupSources={manual:"Manual",weekly:"Mingguan",check:"Pemeriksaan",update:"Pra-update",unknown:"Sumber tidak tercatat"};
+const backupSteps={snapshot:"Pembuatan arsip",verify:"Verifikasi lokal",publish:"Penerbitan arsip",
+  no_rclone:"rclone tidak tersedia",config_read:"Akses baca konfigurasi",config_write:"Izin pembaruan konfigurasi",
+  list:"Daftar tujuan Drive",no_remote:"Tujuan belum terdaftar",upload:"Transfer ke Drive"};
+function backupResult(result,at) {
+  if (result==="pending" && data.now-at>120000) return chip("Hasil belum diterima","amber");
+  return chip(...({
+    "local-failure":["Lokal gagal","red"],failed:["Drive gagal","red"],uploaded:["Terunggah","teal"],
+    pending:["Menunggu Drive","amber"],skipped:["Drive dilewati","amber"],
+  }[result]??["Belum tercatat","muted"]));
+}
+function since(at) {
+  if (!at) return "Belum tercatat";
+  const min=Math.max(0,Math.floor((data.now-at)/60000));
+  const age=min<1?"Baru saja":min<60?min+" menit lalu":min<1440?Math.floor(min/60)+" jam lalu":Math.floor(min/1440)+" hari lalu";
+  return `${age}<small>${date(at)}</small>`;
+}
+function backupHistory(events) {
+  return events.map(e=>`<div class="backupEvent"><span><b>${backupSources[e.source]}</b><small>${date(e.at)}</small></span>
+    <span>${backupResult(e.result,e.at)}${e.step?`<small>${backupSteps[e.step]}</small>`:""}</span></div>`).join("");
+}
+function backupPanel(b) {
+  if (!b) return panel("Backup",empty("Belum ada laporan backup yang valid."));
+  const proof=ok=>ok==null?"Belum ada bukti":chip(ok?"Lulus":"Gagal",ok?"teal":"red");
+  const snap=b.snapshot, history=b.monitor?.history, weekly=b.monitor?.weekly, latest=history?.[0];
+  const result=b.failed?"local-failure":snap?.drive;
+  const stale=at=>at && data.now-at>7*86400000+3600000;
+  const schedule=!weekly?"Belum ada catatan mingguan":b.weeklyOverdue?chip("Terlambat","red"):backupResult(weekly.result,weekly.at);
+  const warning=b.weeklyOverdue?"Belum ada percobaan mingguan setelah 7 hari dan toleransi 1 jam.":
+    stale(b.lastUploadAt)?"Unggahan Drive terakhir lebih dari seminggu lalu.":
+    stale(snap?.verifiedAt)?"Verifikasi lokal terakhir lebih dari seminggu lalu.":"";
+  return panel("Backup",`<div class="backupMonitor">
+    ${warning?`<p class="note">${warning}</p>`:""}
+    ${row("Percobaan terakhir",(latest?backupSources[latest.source]+" · ":"")+date(b.updatedAt))}
+    ${latest?.step?row("Tahap bermasalah",backupSteps[latest.step]):""}
+    ${row("Lokal terverifikasi",since(snap?.verifiedAt)+(snap?`<small>${size(snap.size)}</small>`:""))}
+    ${row("Unggahan Drive terakhir yang berhasil",since(b.lastUploadAt))}
+    ${row("Jadwal mingguan",schedule+(weekly?`<small>${date(weekly.at)}</small>`:""))}
+    ${row("Salinan Drive cocok",proof(b.check?.matched))}
+    ${row("Uji pemulihan sementara",b.check?.matched===false?"Dilewati":proof(b.check?.restored))}
+    ${b.check?row("Pemeriksaan unggahan terakhir",date(b.check.checkedAt)):""}
+    ${row("Cermin Telegram",snap?.telegram?backupResult(snap.telegram,b.updatedAt):"Belum terhubung")}
+    <p class="muted">Laporan skrip lokal. Unggahan berhasil berarti rclone selesai. Pemeriksaan salinan dan pemulihan perlu bukti terpisah.</p>
+    ${history?more("history","Riwayat backup ("+history.length+")"):""}
+  </div>`,backupResult(result,b.updatedAt));
+}
 function servicePage() {
-  const s=data.service,b=s.backup,snap=b?.snapshot;
-  const delivery={pending:"Menunggu",uploaded:"Berhasil",skipped:"Dilewati",failed:"Gagal"};
-  const copy=value=>value?chip(delivery[value],value==="uploaded"?"teal":value==="failed"?"red":"amber"):"Belum terhubung";
+  const s=data.service;
   return `<div class="split">${panel("Koneksi WhatsApp",
     row("Status",chip(...state[s.status]))+
     row("Cloudflare Tunnel",location.hostname==="bot.muhayara.my.id" ? chip("Terhubung","teal") :
       s.tunnel==="active" ? chip("Proses aktif","teal") : s.tunnel==="inactive" ? chip("Tidak aktif","red") : "—")+row("Heartbeat terakhir",date(s.heartbeat))+row("Profil browser",esc(s.profile))+
     row("Restart otomatis (systemd)",fmt(s.restarts))+row("RAM proses bot",size(s.rss))+row("Catatan terlewat",fmt(s.missed)))}
-    ${resources()}${panel("Backup",row("Snapshot lokal",!b?"Belum ada laporan":b.failed?chip("Gagal","red"):snap?chip("Terverifikasi","teal"):"—")+
-      row("Verifikasi terakhir",date(snap?.verifiedAt))+row("Ukuran arsip",size(snap?.size))+row("Google Drive",copy(snap?.drive))+row("Cermin Telegram",copy(snap?.telegram))+
-      '<p class="muted">Menurut laporan backup terakhir. Arsip dan tujuan unggahan tidak diperiksa ulang.</p>')}
+    ${resources()}${backupPanel(s.backup)}
     ${panel("Penyimpanan sementara",row("File di folder utama",fmt(s.temp?.files)+(s.temp?.truncated?"+":""))+
       row("Ukuran terukur",size(s.temp?.bytes))+'<p class="muted">Pengukuran mencakup hingga 1.000 entri di tingkat teratas folder sementara bot.</p>')}</div>`;
 }
+const cooldown = r=>r.retryAt>data.now ? chip(Math.ceil((r.retryAt-data.now)/1000)+" dtk","amber") : chip("Tanpa jeda","teal");
+const metric = (label,value)=>`<span class="metric"><small>${label}</small><strong>${value}</strong></span>`;
+const latency = ms=>ms==null?"—":fmt(ms)+" ms";
+function providerPanel() {
+  if (!data.providers?.length) return panel("Provider downloader",empty(data.service.status==="stale"?
+    "Heartbeat kedaluwarsa. Menunggu pengukuran baru.":"Belum ada pengukuran dari heartbeat aktif."));
+  const groups=new Map();
+  data.providers.forEach((r,i)=>{
+    if (!groups.has(r.platform)) groups.set(r.platform,[]);
+    groups.get(r.platform).push(i);
+  });
+  const sections=[...groups].map(([platform,ids])=>{
+    const summary=data.providerRequests?.find(r=>r.platform===platform);
+    const metadata=platform==="YouTube metadata";
+    return `<section class="providerGroup"><div class="providerHeading"><h3>${esc(platform)}</h3>
+      ${summary?metric("Permintaan",fmt(summary.requests))+metric("Percobaan",fmt(summary.calls))+
+        metric("Pakai cadangan",fmt(summary.fallback))+(metadata?"":metric("Kiriman lengkap",fmt(summary.sent))+metric("File terkirim",fmt(summary.files))):""}</div>
+      ${ids.map(i=>{
+        const r=data.providers[i];
+        return `<button class="providerRow" data-provider="${i}"><span><b>${esc(r.provider)}</b>
+          <small>${fmt(r.calls)} percobaan · ${fmt(r.fallback)} sebagai cadangan</small></span>
+          ${metric("Gagal",fmt(r.failed))}${metric("Hasil",metadata?fmt(r.responses):fmt(r.results))}
+          ${metric("Kiriman lengkap",metadata?"—":fmt(r.sent))}${metric("P95",latency(r.p95))}
+          ${cooldown(r)}${icon("right",16)}</button>`;
+      }).join("")}</section>`;
+  }).join("");
+  return panel("Provider downloader",`<p class="muted">Pilih provider untuk melihat tahapan dan alasan gagal. Tiap platform mencakup hingga 100 permintaan terukur, tiap jalur hingga 100 percobaan sejak restart. Kedua rentang bisa berbeda.</p>${sections}`,
+    '<small>Heartbeat '+time(data.service.heartbeat)+' WIB</small>');
+}
+function providerDetail(r) {
+  const count=r.causes?.reduce((sum,c)=>sum+c.count,0)??0;
+  const causes=r.causes?.map(c=>row(esc(reasons[c.code]??c.code),fmt(c.count)+"×")).join("")??"";
+  show(r.provider+" · "+r.platform,
+    row("Percobaan",fmt(r.calls))+row("Sebagai cadangan",fmt(r.fallback))+
+    row("P50 / P95",latency(r.p50)+" / "+latency(r.p95))+row("Cooldown saat diperbarui",cooldown(r))+
+    '<p class="muted">Latensi API sampai respons JSON. Waktu yt-dlp termasuk transfer.</p>'+
+    '<h3>Hasil per tahap</h3>'+row("Respons OK",fmt(r.responses))+
+    (r.platform==="YouTube metadata"?"":row("URL atau file tersedia",fmt(r.results))+row("Format sesuai",fmt(r.formatted))+
+      row("Format tidak lengkap",fmt(r.formatIssues))+row("Kiriman lengkap",fmt(r.sent))+
+      row("Kiriman tidak lengkap",fmt(r.incomplete))+row("File terkonfirmasi",fmt(r.files)))+
+    '<p class="muted">Satu permintaan dapat menghasilkan beberapa file. Hanya konfirmasi yang terkait dengan jalur ini yang dihitung. Tanda — berarti data tidak tersedia.</p>'+
+    '<h3>Percobaan gagal · '+fmt(r.failed)+'</h3>'+causes+
+    (r.failed>count?row("Alasan lain atau tidak tercatat",fmt(r.failed-count)+"×"):"")+
+    (r.failed?"":'<p class="muted">Tidak ada kegagalan provider dalam sampel ini.</p>'));
+}
 function quotaPage() {
-  const wait = r=>r.retryAt>data.now ? chip(Math.ceil((r.retryAt-data.now)/1000)+" dtk","amber") : chip("Tanpa jeda","teal");
   return panel("Penggunaan API hari ini",data.quota?table(["Layanan","Permintaan","Batas harian","HTTP 429","Cooldown"],
-    data.quota.map(r=>tr([names[r.key],fmt(r.calls),r.limit===0?"Tanpa batas":fmt(r.limit),fmt(r.limited),wait(r)])).join("")):empty("Data kuota belum tersedia."),'<small>Reset pukul 00.00 WIB</small>')+
-    panel("Provider downloader",data.providers?.length?table(["Platform","Provider","Percobaan","Gagal","Cadangan","P95","Cooldown"],
-      data.providers.map(r=>tr([esc(r.platform),esc(r.provider),fmt(r.calls),fmt(r.failed),fmt(r.fallback),fmt(r.p95)+" ms",wait(r)])).join("")):
-      empty("Belum ada pengukuran dari heartbeat aktif."),'<small>Maksimal 100 percobaan per jalur sejak restart</small>')+
-    '<p class="muted sub">Penggunaan dihitung oleh bot. Saldo resmi tersedia di akun masing-masing penyedia.</p>';
+    data.quota.map(r=>tr([names[r.key],fmt(r.calls),r.limit===0?"Tanpa batas":fmt(r.limit),fmt(r.limited),cooldown(r)])).join("")):empty("Data kuota belum tersedia."),'<small>Reset pukul 00.00 WIB</small>')+
+    providerPanel()+'<p class="muted sub">Penggunaan dihitung oleh bot. Saldo resmi tersedia di akun masing-masing penyedia.</p>';
 }
 function indexRows() {
   const matches=data.index.filter(r=>[r.source,r.name,...r.tags].join(" ").toLowerCase().includes(query.toLowerCase().trim()));
@@ -340,6 +423,9 @@ main.onclick=e=>{
   if (action==="reset") { filters=initialFilters(); loadIssues(); }
   const step=e.target.closest("[data-step]")?.dataset.step;
   if (step) { filters.page+=Number(step); loadIssues(); $("#issues").scrollIntoView({block:"start"}); }
+  if (action==="history") show("Riwayat backup",'<p class="muted">Maksimal 12 percobaan terakhir · WIB. Drive gagal atau dilewati berarti arsip lokal sudah terverifikasi.</p>'+backupHistory(data.service.backup.monitor.history));
+  const provider=e.target.closest("[data-provider]")?.dataset.provider;
+  if (provider!==undefined) providerDetail(data.providers[Number(provider)]);
   if (action==="top") show("10 perintah teratas",table(["Perintah","Jumlah"],data.top.map(([cmd,n])=>tr(["."+esc(cmd),fmt(n)])).join("")));
   if (action==="series") show("Aktivitas perintah",`<p>Interval ${data.days===1?1:6} jam WIB. Gagal mencakup hasil parsial, antrean penuh dan kiriman tanpa konfirmasi. Total juga mencakup input keliru, pembatalan dan pembatasan.</p>`+
     table(["Mulai","Total","Berhasil","Gagal","Ditolak","P95"],data.series.map(p=>tr([date(p.at),fmt(p.total),fmt(p.ok),fmt(p.failed),fmt(p.denied),p.p95==null?"—":fmt(p.p95)+" ms"])).join("")));

@@ -93,7 +93,7 @@ export function dashboardSnapshot(root: string, production: boolean, days: numbe
   const points = journal ? series : audit?.fallback;
   if (audit) points?.forEach((p,i) => { p.p95 = p95(audit.durations[i]!); });
   const top = [...(journal ? journal.names : audit?.names ?? [])].sort((a,b) => b[1]-a[1]).slice(0,10);
-  return { scope, data: { now, days, category, service: status.service, providers: status.providers, index: status.index,
+  return { scope, data: { now, days, category, service: status.service, providers: status.providers, providerRequests: status.providerRequests, index: status.index,
     quota, alerts, top, series: points, issues: journal ? journal.issues : null, source: journal ? "journal" : audit ? "audit" : null,
     mean: audit?.mean, p95: audit?.p95, sampled: audit?.bounded } };
 }

@@ -1,3 +1,4 @@
+import { snapshot as dashboardSnapshot } from "../../src/dashboard/data.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 import { backupReport } from "../../src/services/health/backup-status.js";
 import { spawn, spawnSync } from "node:child_process";
@@ -6,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { expect, it, vi } from "vitest";
 
 it("reports missing heartbeat after startup and resolves state alongside the configured database", () => {
@@ -136,6 +137,10 @@ esac
     expect(partial.status, partial.stderr).toBe(0);
     expect(partial.stderr).toContain("Maintenance lanjut");
     expect(partial.stdout).toContain("ran-maintenance");
+    const monitor = dashboardSnapshot(root,false,1,"all").service.backup;
+    expect(monitor?.monitor?.weekly).toMatchObject({source:"weekly",result:"failed",step:"upload"});
+    expect(monitor?.weeklyOverdue).toBe(false);
+    expect(monitor?.monitor?.history.filter(e=>e.result==="pending")).toHaveLength(0);
     const report = await backupReport({ dbPath, backupDir });
     expect(report).toContain("ukuran sesuai catatan");
     expect(report).toContain("unggahan gagal");
@@ -364,6 +369,13 @@ esac`);
     expect(fs.existsSync(path.join(home, "upload.gz"))).toBe(false);
     const failed = JSON.parse(fs.readFileSync(dbPath + ".backup-status.json", "utf8"));
     expect(failed.snapshot.drive).toBe("failed");
+    expect(failed.monitor.history).toMatchObject([
+      {source:"check", result:"failed",step:"config_write"},
+      {source:"manual", result:"uploaded"},
+      {source:"check", result:"uploaded"},
+    ]);
+    expect(failed.monitor.lastUploadAt).toBe(failed.monitor.history[1].at);
+    expect(failed.monitor.weekly).toBeNull();
     fs.unlinkSync(path.join(backupDir, failed.snapshot.name));
     fs.chmodSync(config, 0o600);
     fs.chmodSync(folder, 0o500);
@@ -379,3 +391,49 @@ esac`);
     fs.rmSync(root, { recursive:true, force:true });
   }
 }, 15000);
+
+it("Bot 2 checks a simulated Drive copy, tests temporary restore only after a match and expires evidence on new uploads", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),"wa-drive-check-"));
+  const db = path.join(root,"bot.db");
+  try {
+    new BotDatabase(db).close();
+    const before = fs.readFileSync(db);
+    const name = "bot-20261228-111111.db.gz";
+    const local = path.join(root,name);
+    const remote = path.join(root,"remote.gz");
+    const tmp = path.join(root,"test-temp");
+    fs.mkdirSync(tmp);
+    fs.writeFileSync(path.join(root,"rclone"), `#!/bin/sh
+[ "$1" = cat ] && [ "$2" = --count ] && [ "$4" = -- ] && [ "$5" = gdrive:test/${name} ] || exit 9
+head -c "$3" "$REMOTE"
+`, {mode:0o700});
+    const env = {PATH:root+":"+process.env.PATH,DB_PATH:db,BACKUP_DIR:root,BACKUP_RCLONE_REMOTE:"gdrive:test",REMOTE:remote,TMPDIR:tmp};
+    const status = (at:number)=>{
+      fs.writeFileSync(db+".backup-status.json",JSON.stringify({
+        updatedAt:at,failed:false,snapshot:{name,verifiedAt:at,size:fs.statSync(local).size,drive:"uploaded"},
+      }));
+    };
+    const run = ()=>spawnSync(process.execPath,["scripts/check-drive-backup.mjs"],{env,encoding:"utf8"});
+    const view = ()=>dashboardSnapshot(root,false,1,"all").service.backup?.check;
+    fs.writeFileSync(local,gzipSync(before));
+    const at = Date.now()-30000;
+    status(at);
+    expect(view()).toBeNull();
+    fs.copyFileSync(local,remote);
+    const ok=run();
+    expect(ok.status,ok.stderr).toBe(0);
+    expect(view()).toMatchObject({matched:true,restored:true});
+    expect(fs.statSync(db+".backup-check.json").mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(db+".backup-check.json","utf8")).not.toMatch(/gdrive|\.gz|\.db/);
+    status(at+1000);
+    expect(view()).toBeNull();
+    fs.writeFileSync(remote,Buffer.alloc(fs.statSync(local).size,1));
+    expect(run().status).toBe(1);
+    expect(view()).toMatchObject({matched:false,restored:null});
+    fs.copyFileSync(remote,local);
+    expect(run().status).toBe(1);
+    expect(view()).toMatchObject({matched:true,restored:false});
+    expect(fs.readdirSync(tmp)).toEqual([]);
+    expect(fs.readFileSync(db).equals(before)).toBe(true);
+  } finally {fs.rmSync(root,{recursive:true,force:true});}
+});

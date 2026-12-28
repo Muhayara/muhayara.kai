@@ -7,6 +7,8 @@ const timestamp = z.number().int().positive();
 const record = z.object({
   updatedAt: timestamp,
   failed: z.boolean(),
+  // Optional dashboard history is never displayed by the DM report.
+  monitor: z.unknown().optional(),
   snapshot: z.object({
     name: z.string().regex(/^bot-\d{8}-\d{6}\.db\.gz$/),
     size: z.number().int().positive(),

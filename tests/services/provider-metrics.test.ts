@@ -21,6 +21,10 @@ it("counts real key attempts, redacts inputs and expires cooldown without probin
   await metrics.run("ig", () => pool.requestJson({ path: "/api/downloader/instagram", query: { url: "fixture" } }));
   expect(report()).toContain("2/1 (1× 429) · 1 · —");
   expect(report()).toContain("1 akun, terdekat 80 dtk");
+  expect(metrics.snapshot(pool.health, pool.cooldowns(), pool.size)[0]?.cooldown).toBe(0);
+  expect(metrics.snapshot(pool.health, [46000,65000], pool.size)[0]).toMatchObject({
+    cooldown:46000, causes:[{code:"http_429",count:1}],
+  });
   expect(report()).not.toMatch(/fixture|apikey|https/);
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 81000);
   expect(report()).not.toContain("Cooldown JereXD");

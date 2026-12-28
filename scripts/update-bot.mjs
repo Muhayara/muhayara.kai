@@ -81,7 +81,7 @@ async function backup() {
   // Only pass backup settings to the snapshot process. Never source .env as shell code.
   const { parse } = await import("dotenv");
   const config = parse(readFileSync(".env"));
-  const env = { ...process.env };
+  const env = { ...process.env, BACKUP_SOURCE: "update" };
   for (const key of ["DB_PATH", "BACKUP_DIR", "BACKUP_KEEP_COUNT", "BACKUP_RCLONE_REMOTE", "RCLONE_CONFIG"]) {
     if (config[key]) env[key] = config[key];
   }

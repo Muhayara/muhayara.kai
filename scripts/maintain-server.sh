@@ -17,6 +17,9 @@ if (( $# > 1 )) || [[ $# == 1 && $1 != --backup-only ]]; then
   exit 1
 fi
 
+backup_source=weekly
+if [[ ${1:-} == --backup-only ]]; then backup_source=check; fi
+
 # The root cron job owns package maintenance only. Resolve the actual service
 # identity before opening SQLite or starting any code from the checkout.
 backup_as_service() {
@@ -26,7 +29,7 @@ backup_as_service() {
   if [[ "$uid" != 0 ]]; then
     local dir
     dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
-    bash "$dir/backup-db.sh"
+    BACKUP_SOURCE="$backup_source" bash "$dir/backup-db.sh"
     return $?
   fi
 
@@ -45,7 +48,7 @@ backup_as_service() {
   done
   # runuser sets HOME for the target account. Do not inherit root's HOME,
   # OAuth credentials, shell startup files, or Node options.
-  (cd "$work" && /usr/bin/env -i PATH=/usr/bin:/bin:/usr/local/bin "${settings[@]}" \
+  (cd "$work" && /usr/bin/env -i PATH=/usr/bin:/bin:/usr/local/bin BACKUP_SOURCE="$backup_source" "${settings[@]}" \
     "$runner" -u "$account" -- /bin/bash "$work/scripts/backup-db.sh")
 }
 

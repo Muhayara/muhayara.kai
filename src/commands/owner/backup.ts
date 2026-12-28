@@ -21,6 +21,7 @@ function runBackupScript(
       env: {
         ...process.env,
         DB_PATH: path.resolve(dbPath),
+        BACKUP_SOURCE: "manual",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });

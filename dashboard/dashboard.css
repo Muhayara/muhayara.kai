@@ -234,3 +234,35 @@ body:has(dialog[open]){overflow:hidden}
   .issueRow small {margin:0}
   .pager button {padding:0 10px}
 }
+
+/* Pemantauan provider dan backup */
+.providerGroup {margin-top:20px}
+.providerHeading,.providerRow {display:grid;align-items:center;gap:10px 16px;padding:15px 12px;text-align:left}
+.providerHeading {background:var(--field);border-radius:10px;grid-template-columns:1.5fr repeat(5,1fr)}
+.providerHeading h3 {color:var(--teal);font-size:1.08rem}
+.providerRow {width:100%;grid-template-columns:2fr .65fr .65fr 1fr 1fr 116px 16px;border-bottom:1px solid var(--line)}
+.providerRow:hover {background:var(--field)}
+.providerRow svg {color:var(--muted)}
+.providerRow>span:first-child,.providerHeading h3 {overflow-wrap:anywhere}
+.providerRow small,.metric small,.backupMonitor small,.backupEvent small {display:block;font-size:.86rem;font-weight:400}
+.metric strong,.providerRow b,.backupEvent b {font-weight:600}
+.backupMonitor .row {padding:11px 0}
+.backupMonitor .textLink {margin-top:10px}
+.backupEvent {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:14px 0;border-top:1px solid var(--line)}
+.backupEvent span:last-child {text-align:right}
+.backupEvent .chip,.backupMonitor .chip {margin-left:auto}
+.backupEvent small {margin-top:4px}
+@media(max-width:990px) {
+  .providerHeading,.providerRow {grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+  .providerRow>span:first-child {grid-column:1/3}
+  .providerRow>.chip {grid-area:1/3;justify-self:end}
+  .providerRow>svg {grid-area:3/3;justify-self:end}
+}
+@media(max-width:600px) {
+  .providerHeading,.providerRow {grid-template-columns:repeat(2,minmax(0,1fr));padding:14px 10px}
+  .providerRow>span:first-child {grid-column:1/3}
+  .providerRow>.chip {grid-area:4/1;justify-self:start}
+  .providerRow>svg {grid-area:4/2}
+  .backupEvent span:last-child {text-align:left}
+  .backupEvent .chip {margin-left:0}
+}

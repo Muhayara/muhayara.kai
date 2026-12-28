@@ -10,17 +10,41 @@ export const categories = ["all", "general", "media", "downloader", "ai", "group
 export type Category = typeof categories[number];
 export const services = ["cloudconvert", "groq", "iloveapi", "gemini"] as const;
 const uint = z.int().check(z.minimum(0));
+const platform = z.enum([...Object.values(PLATFORM_LABELS), "Play", "MediaFire", "YouTube metadata"]);
+const providerCause = z.object({
+  code: z.string().check(z.regex(/^(timeout|http_[45]\d\d|format|empty|verification|connection|config|size|unknown)$/)),
+  count: uint,
+});
 const monitor = z.object({
   profile: z.enum(["web", "desktop", "android"]), uptime: uint, rss: uint, missed: z.optional(uint),
   categories: z.record(z.string(), z.enum(categories)),
   limits: z.optional(z.partialRecord(z.enum(services), uint)),
+  providerRequests: z.optional(z.array(z.object({
+    platform, requests: uint, calls: uint, fallback: uint, sent: uint, files: uint,
+  }))),
   providers: z.array(z.object({
-    platform: z.enum([...Object.values(PLATFORM_LABELS), "Play", "MediaFire", "YouTube metadata"]),
+    platform, p50: z.optional(uint), responses: z.optional(uint), results: z.optional(uint),
+    formatted: z.optional(uint), formatIssues: z.optional(uint), sent: z.optional(uint),
+    incomplete: z.optional(uint), files: z.optional(uint),
+    causes: z.optional(z.catch(z.array(providerCause).check(z.maxLength(5)), [])),
     provider: z.string(), calls: uint, failed: uint, fallback: uint, p95: z.number(), cooldown: z.number(),
   })),
 });
 const heartbeat = z.object({ updatedAtMs: uint, connected: z.boolean(), monitoring: z.catch(z.optional(monitor), undefined) });
+const backupEvent = z.object({
+  at: uint,
+  source: z.enum(["manual","weekly","update","check","unknown"]),
+  result: z.enum(["local-failure","pending","uploaded","skipped","failed"]),
+  step: z.optional(z.enum(["snapshot","verify","publish","no_rclone","config_read","config_write","list","no_remote","upload"])),
+});
+const evidence = z.object({
+  uploadAt:uint, checkedAt:uint, matched:z.boolean(), restored:z.nullable(z.boolean()),
+});
 const backup = z.object({
+  monitor: z.optional(z.object({
+    lastUploadAt: z.nullable(uint), weekly: z.nullable(backupEvent),
+    history: z.array(backupEvent).check(z.minLength(1), z.maxLength(12)),
+  })),
   updatedAt: uint, failed: z.boolean(),
   snapshot: z.nullable(z.object({
     size: uint, verifiedAt: uint, drive: z.enum(["pending", "uploaded", "skipped", "failed"]),
@@ -102,9 +126,20 @@ export function readStatus(root: string, production: boolean, now: number) {
   const diagnostics = join(root, "diagnostics");
   const hasDiagnostics = attempt(() => lstatSync(diagnostics).isDirectory());
   const record = sidecar(root, "bot.db.backup-status.json", backup);
-  const validBackup = record && record.updatedAt <= now && (record.snapshot
-    ? record.snapshot.verifiedAt <= record.updatedAt && record.snapshot.size > 0
+  const log = record?.monitor;
+  const latest = log?.history[0];
+  const validLog = !log || (latest && latest.at === record?.updatedAt &&
+    latest.result === (record.failed ? "local-failure" : record.snapshot?.drive) &&
+    log.history.every((e,i) => e.at > 0 && e.at <= (log.history[i-1]?.at ?? now)) &&
+    (!log.weekly || (log.weekly.source === "weekly" && log.weekly.at > 0 && log.weekly.at <= latest.at)) &&
+    (log.lastUploadAt === null || (log.lastUploadAt > 0 && log.lastUploadAt <= latest.at)));
+  const validBackup = record && validLog && record.updatedAt > 0 && record.updatedAt <= now && (record.snapshot
+    ? record.snapshot.verifiedAt > 0 && record.snapshot.verifiedAt <= record.updatedAt && record.snapshot.size > 0
     : record.failed);
+  const lastUploadAt = log?.lastUploadAt ?? (!record?.failed && record?.snapshot?.drive === "uploaded" ? record.updatedAt : null);
+  const check = lastUploadAt && sidecar(root, "bot.db.backup-check.json", evidence);
+  const verified = check && check.uploadAt === lastUploadAt && check.checkedAt >= check.uploadAt && check.checkedAt <= now &&
+    (check.matched ? check.restored !== null : check.restored === null);
   return {
     categories: info?.categories ?? {}, limits: info?.limits, hasDiagnostics,
     service: {
@@ -112,8 +147,13 @@ export function readStatus(root: string, production: boolean, now: number) {
       status: !beat ? "unknown" : !fresh ? "stale" : beat.connected ? "online" : "offline",
       uptime: fresh ? info?.uptime : null, profile: info?.profile, rss: fresh ? info?.rss : null,
       ram, swap, disk, temp: attempt(() => temp(root)), missed: info?.missed,
-      backup: validBackup ? record : null,
+      backup: validBackup ? {
+        ...record,
+        lastUploadAt, check: verified ? check : null,
+        weeklyOverdue: log?.weekly ? now - log.weekly.at > 7 * 86400000 + 3600000 : null,
+      } : null,
     },
+    providerRequests: fresh ? info?.providerRequests : undefined,
     providers: fresh ? info?.providers.map(p => ({
       ...p, provider: safeProvider(p.provider), retryAt: p.cooldown ? beat!.updatedAtMs + p.cooldown : 0,
     })) : undefined,
