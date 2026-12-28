@@ -6,7 +6,7 @@ interface ChatOptions extends QueueAddOptions {
 }
 
 type Run = () => Promise<unknown>;
-type Job = { id?: string; run: Run };
+type Job = { id?: string; run: Run; entered: number };
 
 // Map insertion order is the turn order. Move the last chat to the back
 // when selecting, so a new chat can go next even during a long burst.
@@ -48,6 +48,17 @@ export class ChatRotation {
   private readonly levels = new Map<number, Turns>();
   size = 0;
 
+  get oldestMs() {
+    if (!this.size) return 0;
+    const now = performance.now();
+    let since = now;
+    // FIFO within each priority and chat. Rotation order need not be age order.
+    for (const turns of this.levels.values()) {
+      for (const jobs of turns.chats.values()) since = Math.min(since, jobs[0]!.entered);
+    }
+    return Math.floor(now-since);
+  }
+
   enqueue(run: Run, options: Partial<ChatOptions> = {}): void {
     const { chatId = "", priority = 0, id, onPosition } = options;
     let turns = this.levels.get(priority);
@@ -55,7 +66,7 @@ export class ChatRotation {
       turns = new Turns();
       this.levels.set(priority, turns);
     }
-    const job = { run, id };
+    const job = { run, id, entered: performance.now() };
     const jobs = turns.chats.get(chatId);
     if (jobs) jobs.push(job);
     else turns.chats.set(chatId, [job]);
@@ -114,7 +125,15 @@ export class ChatRotation {
 }
 
 export class ChatQueue extends PQueue<ChatRotation, ChatOptions> {
+  private readonly current: () => ChatRotation;
+  get oldestMs() { return this.current().oldestMs; }
+
   constructor(options: { concurrency: number; interval?: number; intervalCap?: number }) {
-    super({ ...options, queueClass: ChatRotation });
+    // PQueue owns the rotation and replaces it on clear().
+    let current: ChatRotation;
+    super({ ...options, queueClass: class extends ChatRotation {
+      constructor() { super(); current = this; }
+    } });
+    this.current = () => current;
   }
 }

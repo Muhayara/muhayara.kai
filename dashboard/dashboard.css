@@ -288,3 +288,32 @@ body:has(dialog[open]){overflow:hidden}
   .trendChart small {font-size:.72rem}
 }
 .row>span>small {display:block;margin-top:3px}
+
+/* Live queue counts are per request. Slot counts below may overlap. */
+.queuePanel {position:relative}
+.queuePanel h3 {font-size:1rem}
+.queueStamp {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:20px 0 10px}
+.queueStamp:first-child {margin-top:0}
+.queueTotals,.queueRow,.queueLabels {display:grid;align-items:center;gap:14px;padding:12px 16px;font-variant-numeric:tabular-nums}
+.queueTotals {background:var(--field);grid-template-columns:repeat(3,1fr);border-radius:10px;margin-bottom:8px}
+.queueTotals strong {font-size:1.35rem}
+.queueTotals .metric:first-child {color:var(--teal)}
+.queueTotals .metric:nth-child(2) {color:var(--amber)}
+.queueRow,.queueLabels {grid-template-columns:1.6fr repeat(3,1fr)}
+.queueRow {border-top:1px solid var(--line)}
+.queueLabels {padding-block:8px}
+@media(min-width:621px){
+  .queueRow .metric small {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+}
+.queueRow>strong {font-size:.96rem;font-weight:550}
+#queueLive>small {display:block;margin-top:10px}
+@media(min-width:800px){
+  .queueStamp:first-child {position:absolute;right:24px;top:23px;gap:14px;flex-direction:row-reverse}
+}
+@media(max-width:620px){
+  .queueLabels {display:none}
+  .queueTotals,.queueRow {grid-template-columns:1fr 1fr 1fr;padding:12px 6px;gap:8px;align-items:end}
+  .queueTotals small,.queueRow small {font-size:.77rem}
+  .queueTotals strong {font-size:1.1rem}
+  .queueRow>strong {grid-column:1/-1}
+}

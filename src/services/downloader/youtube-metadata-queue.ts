@@ -29,7 +29,7 @@ export class YoutubeMetadataQueue {
   }
 
   stats() {
-    return { name: "Metadata YouTube", running: this.queue.pending, queued: this.queue.size };
+    return { name: "Metadata YouTube", running: this.queue.pending, queued: this.queue.size, oldestMs: this.queue.oldestMs };
   }
 
   lookup(url: string, fetch: FetchMetadata, onWaiting?: (id: string) => unknown, signal?: AbortSignal): Promise<Metadata> {

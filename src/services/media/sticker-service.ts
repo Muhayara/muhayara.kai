@@ -713,11 +713,11 @@ export class StickerService {
 
   public getQueueStats(): readonly QueueSnapshot[] {
     return [
-      { name: "Groq Whisper", running: this.speechQueue.pending, queued: this.speechQueue.size },
-      { name: "CloudConvert", running: this.compressionQueue.pending, queued: this.compressionQueue.size },
-      { name: "Analisis AI", running: this.analysisQueue.pending, queued: this.analysisQueue.size },
-      { name: "Sticker (ringan)", running: this.lightQueue.pending, queued: this.lightQueue.size },
-      { name: "Komputasi bersama", running: this.heavyQueue.pending, queued: this.heavyQueue.size },
+      { name: "Groq Whisper", running: this.speechQueue.pending, queued: this.speechQueue.size, oldestMs: this.speechQueue.oldestMs },
+      { name: "CloudConvert", running: this.compressionQueue.pending, queued: this.compressionQueue.size, oldestMs: this.compressionQueue.oldestMs },
+      { name: "Analisis AI", running: this.analysisQueue.pending, queued: this.analysisQueue.size, oldestMs: this.analysisQueue.oldestMs },
+      { name: "Sticker (ringan)", running: this.lightQueue.pending, queued: this.lightQueue.size, oldestMs: this.lightQueue.oldestMs },
+      { name: "Komputasi bersama", running: this.heavyQueue.pending, queued: this.heavyQueue.size, oldestMs: this.heavyQueue.oldestMs },
     ];
   }
 

@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as z from "zod/mini";
-import { categories } from "./status.js";
+import { categories, readQueues } from "./status.js";
 import { dashboardSnapshot, readIssues } from "./data.js";
 import type { IssueScope } from "./issues.js";
 import { safeProvider } from "../services/health/command-trace.js";
@@ -66,8 +66,12 @@ export function dashboard(options: { root: string; production?: boolean; token?:
         if (route === url) return reply(200, type, readFileSync(new URL("../../dashboard/" + file, import.meta.url)));
       }
       const [path, search, extra] = url.split("?");
-      if (path !== "/api/snapshot" && path !== "/api/issues" && path !== "/api/issue") return reply(404);
+      if (path !== "/api/queues" && path !== "/api/snapshot" && path !== "/api/issues" && path !== "/api/issue") return reply(404);
       if (!sso && auth && !timingSafeEqual(auth, digest(req.headers.authorization ?? ""))) return reply(401);
+      if (path === "/api/queues") {
+        if (search !== undefined) return reply(400);
+        return reply(200,"application/json",JSON.stringify(readQueues(options.root,now)));
+      }
       const query = new URLSearchParams(search);
       if (extra !== undefined || query.has("route") || query.size !== new Set(query.keys()).size) return reply(400);
       const input = { route: path, days:"1", category:"all", ...Object.fromEntries(query) };

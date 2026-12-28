@@ -111,6 +111,11 @@ it("serves only allowlisted GET routes on loopback with optional bearer authenti
     expect((await fetch(api)).status).toBe(401);
     expect((await fetch(api,{headers:{...headers,origin:"https://example.invalid"}})).status).toBe(403);
     expect((await fetch(api,{headers,method:"POST"})).status).toBe(405);
+    const queues=url+"/api/queues";
+    expect((await fetch(queues)).status).toBe(401);
+    expect((await fetch(queues+"?url=private",{headers})).status).toBe(400);
+    expect((await fetch(queues,{headers,method:"POST"})).status).toBe(405);
+    expect(await (await fetch(queues,{headers})).json()).toMatchObject({status:"missing"});
     expect((await fetch(api+"?history=30")).status).toBe(401);
     expect((await fetch(api+"?history=90",{headers})).status).toBe(400);
     expect(await (await fetch(api+"?history=30",{headers})).json()).toMatchObject({historyDays:30});
@@ -186,7 +191,7 @@ it("Bot 2 accepts signed Owner navigation from Access, isolates SSH and denies f
     const nav={...remote,"sec-fetch-site":"cross-site","sec-fetch-mode":"navigate","sec-fetch-dest":"document"};
     expect(await call("/",nav)).toBe(200);
     expect(await call(api,nav)).toBe(403);
-    for (const path of ["/api/issues","/api/issue?id=E001"]) {
+    for (const path of ["/api/issues","/api/issue?id=E001","/api/queues"]) {
       expect(await call(path,remote)).toBe(200);
       expect(await call(path,{})).toBe(401);
       expect(await call(path,{...remote,[field]:jwt({email:"other@example.invalid"})})).toBe(403);

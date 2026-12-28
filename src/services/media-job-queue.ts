@@ -45,6 +45,8 @@ export class MediaJobQueue {
     return this.queue.size;
   }
 
+  get oldestMs() { return this.queue.oldestMs; }
+
   get isFull(): boolean {
     if (this.pending < this.concurrency || this.maxWaiting === Infinity) return false;
     if (this.size >= this.maxWaiting) return true;

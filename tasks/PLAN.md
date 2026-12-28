@@ -2,7 +2,7 @@
 
 **Acuan perencanaan untuk semua agen AI.** Dokumen ini menggabungkan dua rancangan pada 27 Desember 2026. Lihat [progres](progress.md) untuk pekerjaan berjalan, [PRD](../PRD.md) untuk fitur aktif dan [backlog](backlog.md) untuk ide yang ditunda.
 
-Jejak eksekusi, kotak masuk insiden dan Downloader generasi kedua sudah diterapkan. Dashboard dasar Bot 1 sudah bisa diakses Owner lewat Cloudflare Access. [Pengembangan dashboard bagian C](#33-bagian-c-pengembangan-dashboard) sudah mencakup Pusat insiden, pemantauan provider dan backup, riwayat rilis serta grafik performa di Bot 2. Tahap berikutnya menunggu persetujuan. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum memilih pekerjaan.
+Jejak eksekusi, kotak masuk insiden dan Downloader generasi kedua sudah diterapkan. Dashboard dasar Bot 1 sudah bisa diakses Owner lewat Cloudflare Access. [Pengembangan dashboard bagian C](#33-bagian-c-pengembangan-dashboard) sudah mencakup Pusat insiden, pemantauan provider dan backup, riwayat rilis, grafik performa serta monitor antrean di Bot 2. Keempat tahap selesai lokal. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum memilih pekerjaan.
 
 ## 0. Keputusan dan batasan
 
@@ -103,7 +103,7 @@ Owner sudah mengonfirmasi [login tunggal](../DEPLOY.md#login-owner-melalui-cloud
 |---|---|
 | Ringkasan | Aktivitas, sukses, insiden, penolakan, alert, perintah teratas, rata-rata dan P95. Filter kategori dan periode 24 jam atau 7 hari. Grafik performa juga mendukung 30 hari |
 | Insiden | Pusat insiden di Bot 2 dengan filter, 20 kelompok per halaman, detail sesuai permintaan serta perbandingan periode dan versi |
-| Layanan | WhatsApp, tunnel, heartbeat, restart, RAM, swap, disk, file sementara, backup, versi aktif, riwayat rilis dan koneksi |
+| Layanan | WhatsApp, tunnel, heartbeat, restart, RAM, swap, disk, file sementara, backup, versi aktif, riwayat rilis, koneksi dan aktivitas antrean |
 | Kuota & API | Pemakaian API harian, HTTP 429, percobaan provider downloader, kegagalan, cadangan, P95 dan cooldown |
 | Indeks | Antarmuka pencarian tersedia. Isi Drive dan Vault masih menunggu sumber metadata |
 
@@ -111,7 +111,7 @@ Rencana awal memuat panel log mentah yang disensor otomatis. Di sini diganti pan
 
 ### 3.3 Bagian C. Pengembangan dashboard
 
-**Tiga tahap pertama diterapkan lokal, tahap lanjutan masih usulan.** Targetnya Owner bisa membuka dashboard di HP dan dalam dua menit mengetahui perintah mana yang paling sering bermasalah, tahap yang gagal, serta apakah hasilnya membaik setelah pembaruan. Manfaatkan lima tab yang ada. Dashboard tetap hanya baca dan tidak mengirim DM otomatis.
+**Keempat tahap diterapkan lokal di Bot 2.** Targetnya Owner bisa membuka dashboard di HP dan dalam dua menit mengetahui perintah mana yang paling sering bermasalah, tahap yang gagal, serta apakah hasilnya membaik setelah pembaruan. Manfaatkan lima tab yang ada. Dashboard tetap hanya baca dan tidak mengirim DM otomatis.
 
 #### Ketepatan angka dan Pusat insiden
 
@@ -145,9 +145,11 @@ Rencana awal memuat panel log mentah yang disensor otomatis. Di sini diganti pan
 
 **Lulus bila** restart tidak menambah rilis palsu, lonjakan RAM tetap terlihat setelah agregasi, dan interval tanpa data terlihat kosong. Kegagalan pencatatan metrik tidak boleh menghentikan bot.
 
-#### Terakhir, aktivitas antrean saat ini
+#### Aktivitas antrean saat ini
 
-Tampilkan jumlah pekerjaan berjalan, menunggu, umur tunggu terlama dan tahap per jenis pekerjaan yang sudah terpantau. Sertakan waktu sampel dan status kedaluwarsa. Jangan tampilkan isi pesan, URL media, nama grup atau identitas pengirim. Pertahankan pembaruan umum 30 detik. Jika perlu pembaruan 5–10 detik, gunakan ringkasan kecil terpisah ketika panel terlihat dan sumber cukup segar. Hindari membaca ulang seluruh audit tiap kali.
+**Diterapkan lokal di Bot 2.** Layanan memisahkan permintaan bertiket dan pemakaian sepuluh jalur. [Pengujian](../docs/history/2026-12.md#monitor-antrean-dashboard) mencakup pembatalan, metadata bersama, sampel terlambat, restart dan penghentian pengambilan data. [Panduan operator](../DEPLOY.md#dashboard-web-opsional).
+
+Tampilkan jumlah pekerjaan berjalan, menunggu, umur tunggu terlama dan tahap per jenis pekerjaan yang sudah terpantau. Sertakan waktu sampel dan status kedaluwarsa. Jangan tampilkan isi pesan, URL media, nama grup atau identitas pengirim. Pertahankan pembaruan umum 30 detik. Untuk pembaruan lima detik, gunakan ringkasan kecil terpisah ketika panel terlihat dan sumber cukup segar. Hindari membaca ulang seluruh audit tiap kali.
 
 **Lulus bila** pekerjaan selesai atau batal hilang dari hitungan, heartbeat lama tidak dianggap antrean kosong, dan pembaruan berhenti ketika tab tersembunyi atau dijeda.
 
@@ -384,7 +386,7 @@ Ini bukan jadwal. Gunakan untuk melihat apa yang ikut dikerjakan saat memilih sa
 
 ## 10. Yang belum diputuskan
 
-1. Persetujuan untuk melanjutkan [bagian C](#33-bagian-c-pengembangan-dashboard) ke aktivitas antrean saat ini.
+1. Pilihan pengembangan sesudah empat tahap [dashboard bagian C](#33-bagian-c-pengembangan-dashboard).
 2. Berapa `MAX_MEDIA_MB` di VPS, dan untuk file di atasnya: dibagi per bagian atau diberi tautan.
 3. `.vault` masih diperlukan, atau cukup cermin backup dan stiker. Channel privatnya sudah ada atau belum.
 4. Sumber Radar dan siapa yang boleh menyetujui publikasi.

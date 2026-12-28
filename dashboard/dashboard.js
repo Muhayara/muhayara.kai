@@ -172,14 +172,20 @@ function issuePage(list) {
     <span>${fmt(list.page)} / ${fmt(pages)}</span><button class="primary" data-step="1" ${list.page>=pages?"disabled":""}>Lanjut</button></div>`:""}`,
     '<button class="textLink" data-action="reset">Atur ulang</button>');
 }
-async function readIssueApi(path,params,controller) {
+async function readDetailApi(path,params,controller) {
   const q=new URLSearchParams({days:data.days,category:data.category,...params});
-  const response=await fetch("/api/"+path+"?"+q,{
+  const response=await fetch("/api/"+path+(path==="queues"?"":"?"+q),{
     signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]),
     headers:token?{Authorization:"Bearer "+token}:{},cache:"no-store",redirect:"error",
   });
   if (response.status===401 || response.status===403) {
     if (!controller.signal.aborted) {
+      loading?.abort();
+      loading=undefined;
+      $("#refresh").disabled=false;
+      main.removeAttribute("aria-busy");
+      stopQueues();
+      queueInfo=undefined;
       modal.close();
       data=null;
       main.replaceChildren();
@@ -200,7 +206,7 @@ async function loadIssues(focusName) {
   const request=listing=new AbortController(), box=$("#issues");
   box.setAttribute("aria-busy","true");
   try {
-    const list=await readIssueApi("issues",filters,request);
+    const list=await readDetailApi("issues",filters,request);
     if (request.signal.aborted || !box.isConnected) return;
     if (!list) { box.innerHTML=empty("Jurnal insiden belum tersedia."); return; }
     if (!list.rows.length && list.page>1) { filters.page=1; return loadIssues(); }
@@ -368,9 +374,90 @@ function backupPanel(b) {
     ${history?more("history","Riwayat backup ("+history.length+")"):""}
   </div>`,backupResult(result,b.updatedAt));
 }
+const jobTypes={general:"Umum",media:"Media",downloader:"Unduhan",ai:"AI",group:"Grup",owner:"Owner",tools:"Alat"};
+const laneLabels={Text:"Kirim teks",Media:"Kirim media","Sticker (ringan)":"Stiker ringan"};
+let queueObserver,queueRequest,queueTimer,queueExpiry,queueInfo,queueUntil=0,queueVisible=false;
+const waitAge=r=>!r.queued?"—":r.oldestMs<1000?"< 1 dtk":r.oldestMs<60000?fmt(Math.floor(r.oldestMs/1000))+" dtk":
+  r.oldestMs<3600000?fmt(Math.floor(r.oldestMs/60000))+" mnt":fmt(r.oldestMs/3600000,1)+" jam";
+function queueRows(rows,heading,label) {
+  if (!rows.length) return "";
+  return `<div class="queueLabels"><small>${heading}</small><small>Berjalan</small><small>Menunggu</small><small>Terlama</small></div>`+rows.map(r=>`<div class="queueRow"><strong>${esc(label(r))}</strong>
+    ${metric("Berjalan",fmt(r.running))}${metric("Menunggu",fmt(r.queued))}${metric("Terlama",esc(waitAge(r)))}</div>`).join("");
+}
+function queueBody() {
+  const q=queueInfo;
+  const stamp=q?.at?date(q.at,{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"})+" WIB":"";
+  if (!q) return empty(paused?"Pembaruan dijeda.":"Memuat antrean…");
+  if (q.status!=="fresh" || Date.now()>=queueUntil) {
+    const message=q.status==="missing"?"Sampel belum tersedia untuk proses ini.":q.status==="error"?"Antrean tidak dapat dimuat.":
+      "Sampel kedaluwarsa. Jumlah pekerjaan saat ini belum diketahui.";
+    return `<div class="queueStamp">${chip("Data tidak tersedia","amber")}<small>${stamp}</small></div><p class="muted">${message}</p>`;
+  }
+  const active=q.lanes.filter(r=>r.running || r.queued);
+  const sum=key=>q.jobs.reduce((n,r)=>n+r[key],0);
+  const oldest=Math.max(0,...q.jobs.map(r=>r.oldestMs));
+  const activity=active.length || q.jobs.length;
+  return `<div class="queueStamp">${chip(paused?"Dijeda":activity?"Ada aktivitas":"Lengang",paused?"amber":activity?"teal":"muted")}
+      <small>Sampel ${stamp}</small></div>
+    <div class="queueTotals">${metric("Berjalan",fmt(sum("running")))}${metric("Menunggu",fmt(sum("queued")))}
+      ${metric("Tunggu terlama",esc(waitAge({queued:sum("queued"),oldestMs:oldest})))}</div>
+    ${queueRows(q.jobs,"Permintaan · tahap",r=>jobTypes[r.category]+" · "+r.stage)}
+    <small>Setiap permintaan bertiket dihitung sekali. Giliran pengiriman teks dan media terlihat di jalur aktif.</small>
+    <div class="queueStamp"><h3>Jalur aktif</h3><small>${active.length} dari ${q.lanes.length} jalur</small></div>
+    ${queueRows(active,"Jalur",r=>laneLabels[r.name]??r.name)}
+    <small>${activity?"Satu permintaan dapat memakai beberapa jalur. Pencarian bersama memakai satu slot.":"Tidak ada pekerjaan terpantau saat sampel diambil."}</small>`;
+}
+function stopQueues() {
+  clearTimeout(queueTimer);
+  queueRequest?.abort();
+  queueRequest=undefined;
+}
+function mountQueues() {
+  queueObserver?.disconnect();
+  stopQueues();
+  clearTimeout(queueExpiry);
+  queueVisible=false;
+  const box=$("#queueLive");
+  if (!box) { queueInfo=undefined; return; }
+  queueObserver=new IntersectionObserver(entries=>{
+    if (!box.isConnected) return;
+    queueVisible=entries.at(-1).isIntersecting;
+    if (queueVisible) pollQueues();
+    else stopQueues();
+  });
+  queueObserver.observe(box);
+}
+async function pollQueues() {
+  const box=$("#queueLive");
+  if (!box || paused || document.hidden || !queueVisible || modal.open || !data || queueRequest) return;
+  const request=queueRequest=new AbortController();
+  clearTimeout(queueTimer);
+  const started=Date.now();
+  try {
+    const result=await readDetailApi("queues",{},request);
+    if (request.signal.aborted || !box.isConnected) return;
+    queueInfo=result;
+    queueUntil=result.status==="fresh" ? started+(result.expires-result.now) : 0;
+  } catch {
+    if (request.signal.aborted || !box.isConnected) return;
+    queueInfo={status:"error"};
+  } finally {
+    if (queueRequest===request) queueRequest=undefined;
+  }
+  clearTimeout(queueExpiry);
+  box.innerHTML=queueBody();
+  const remaining=queueUntil-Date.now();
+  if (queueInfo.status==="fresh" && remaining>0) {
+    queueExpiry=setTimeout(()=>{ if (box.isConnected && !paused) box.innerHTML=queueBody(); },remaining+1);
+    if (remaining>5000) queueTimer=setTimeout(pollQueues,5000);
+  }
+  // Stale or unavailable data waits for the normal 30 s refresh.
+}
+
 function servicePage() {
   const s=data.service;
-  return `<div class="split">${panel("Koneksi WhatsApp",
+  return panel("Antrean saat ini",`<div id="queueLive">${queueBody()}</div>`,"","queuePanel")+
+    `<div class="split">${panel("Koneksi WhatsApp",
     row("Status",chip(...state[s.status]))+
     row("Cloudflare Tunnel",location.hostname==="bot.muhayara.my.id" ? chip("Terhubung","teal") :
       s.tunnel==="active" ? chip("Proses aktif","teal") : s.tunnel==="inactive" ? chip("Tidak aktif","red") : "—")+row("Heartbeat terakhir",date(s.heartbeat))+row("Profil browser",esc(s.profile))+
@@ -468,7 +555,7 @@ async function inspectIssue(id) {
   const request=inspecting=new AbortController();
   show(id,empty("Memuat detail…"));
   try {
-    const r=await readIssueApi("issue",{id},request);
+    const r=await readDetailApi("issue",{id},request);
     if (!request.signal.aborted && modal.open) {
       if (r) incident(r);
       else $("#details").innerHTML=empty("Insiden tidak tersedia dalam periode ini. Perbarui daftar.");
@@ -479,7 +566,7 @@ async function inspectIssue(id) {
     }
   }
 }
-modal.onclose=()=>inspecting?.abort();
+modal.onclose=()=>{ inspecting?.abort(); if (route()==="layanan") pollQueues(); };
 $("#details").onclick=async e=>{
   const btn=e.target.closest("[data-copy]");
   if (!btn) return;
@@ -567,6 +654,7 @@ function render() {
       data.index?'<input type="search" placeholder="Cari nama, sumber, atau tag" aria-label="Cari metadata" id="search">':""),
   };
   main.innerHTML=notes.map(n=>`<p class="note">${n}</p>`).join("")+views[page]();
+  mountQueues();
   listing?.abort();
   if ($("#issues") && data.issues) {
     loadIssues();
@@ -592,6 +680,7 @@ async function update() {
     if (request!==loading) return;
     if (r.status===403 || (r.status===401 && location.hostname==="bot.muhayara.my.id")) throw new Error();
     if (r.status===401) {
+      stopQueues(); queueInfo=undefined;
       data=null; main.replaceChildren(); $("#auth").hidden=false;
       $("#stamp").textContent="Token diperlukan"; $("#status").replaceChildren();
       $("#error").hidden=!token; $("#error").textContent="Token tidak diterima.";
@@ -608,6 +697,7 @@ async function update() {
     if (request!==loading) return;
     const remote=location.hostname==="bot.muhayara.my.id";
     if (remote) {
+      stopQueues(); queueInfo=undefined;
       data=null; main.replaceChildren(); modal.close(); $("#details").replaceChildren();
       $("#auth").hidden=true;
     }
@@ -631,7 +721,7 @@ function setDays(n) {
   for (const b of document.querySelectorAll("[data-days]")) b.setAttribute("aria-pressed",String(Number(b.dataset.days)===days));
 }
 function live() {
-  const label=paused?"Lanjutkan pembaruan otomatis":"Jeda pembaruan otomatis setiap 30 detik";
+  const label=paused?"Lanjutkan pembaruan otomatis":"Jeda pembaruan otomatis dashboard dan antrean";
   $("#live").title=label;
   $("#live").setAttribute("aria-label",label);
   $("#live").innerHTML=`<span class="dot ${paused?"amber":"teal"}"></span>${paused?"Dijeda":"Otomatis"}<span>${icon(paused?"play":"pause",14)}</span>`;
@@ -655,7 +745,14 @@ $("#theme").onclick=()=>{
   try { localStorage.setItem("theme",light?"light":"dark"); } catch {}
 };
 try { theme(localStorage.getItem("theme")==="light"); } catch { theme(false); }
-$("#live").onclick=()=>{ paused=!paused; live(); if (!paused) update(); };
+$("#live").onclick=()=>{
+  paused=!paused;
+  live();
+  if (paused) {
+    stopQueues();
+    if ($("#queueLive")) $("#queueLive").innerHTML=queueBody();
+  } else update();
+};
 $("#category").onchange=update;
 $("#refresh").onclick=update;
 $(".segment").onclick=e=>{if(e.target.dataset.days){setDays(Number(e.target.dataset.days));update()}};
@@ -663,6 +760,10 @@ window.onhashchange=()=>{modal.close();navigate();if(data)render();window.scroll
 function auto() {
   if (!paused && !document.hidden && !modal.open && $("#auth").hidden && !main.contains(document.activeElement)) update();
 }
-document.addEventListener("visibilitychange",auto);
+document.addEventListener("visibilitychange",()=>{
+  if (document.hidden) stopQueues();
+  else if (main.contains(document.activeElement)) pollQueues();
+  else auto();
+});
 setInterval(auto,30000);
 navigate(); live(); update();

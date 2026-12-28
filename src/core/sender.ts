@@ -302,12 +302,12 @@ export class Sender implements MessageResponder {
       {
         name: "Text",
         running: this.textQueue.pending,
-        queued: this.textQueue.size,
+        queued: this.textQueue.size, oldestMs: this.textQueue.oldestMs,
       },
       {
         name: "Media",
         running: this.mediaQueue.pending,
-        queued: this.mediaQueue.size,
+        queued: this.mediaQueue.size, oldestMs: this.mediaQueue.oldestMs,
       },
     ];
   }

@@ -142,7 +142,7 @@ export class DownloaderService {
     return {
       name: "Downloader",
       running: this.queue.pending,
-      queued: this.queue.size,
+      queued: this.queue.size, oldestMs: this.queue.oldestMs,
     };
   }
 

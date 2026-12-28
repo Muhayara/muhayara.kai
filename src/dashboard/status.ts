@@ -1,3 +1,4 @@
+import { queueSample, hasActivity } from "../services/health/queue-monitor.js";
 import { execFileSync } from "node:child_process";
 import { lstatSync, opendirSync, readFileSync, statfsSync } from "node:fs";
 import { freemem, totalmem } from "node:os";
@@ -83,6 +84,20 @@ function sidecar<T>(root: string, file: string, schema: z.ZodMiniType<T>) {
     if (regular(path) > 65536) return null;
     return schema.parse(JSON.parse(readFileSync(path, "utf8")));
   });
+}
+
+// This route skips the full monitoring projection, SQLite and systemd entirely.
+const queueBeat = z.object({ updatedAtMs:uint, monitoring:z.object({queueEpoch:uint}) });
+export function readQueues(root:string, now=Date.now()) {
+  const beat = sidecar(root,"wa-health.json",queueBeat);
+  const sample = sidecar(root,"wa-queues.json",queueSample);
+  if (!beat || !sample || beat.monitoring.queueEpoch !== sample.epoch ||
+      beat.updatedAtMs < sample.epoch || beat.updatedAtMs > now || sample.at > now)
+    return {status:"missing",now} as const;
+  const {at,lanes,jobs} = sample;
+  const expires = Math.min(beat.updatedAtMs+180_000,at+(hasActivity(sample)?15_000:45_000));
+  if (now>=expires) return {status:"stale",at,now} as const;
+  return {status:"fresh",now,at,expires,lanes,jobs} as const;
 }
 
 function temp(root: string) {

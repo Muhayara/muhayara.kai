@@ -1,3 +1,5 @@
+import { QueueMonitor } from "../../src/services/health/queue-monitor.js";
+import { readQueues } from "../../src/dashboard/status.js";
 import { execFileSync } from "node:child_process";
 import { AiService } from "../../src/services/ai/ai-service.js";
 import { createAiCommand } from "../../src/commands/ai/ai.js";
@@ -586,6 +588,7 @@ describe("Chat isolation and temp cleanup", () => {
     const tasks = [submit(a, "A1"), submit(a, "A2"), submit(a, "A3", other), submit(b, "B1"), submit(user, "DM1")];
     try {
       await vi.waitFor(() => expect(queue.isFull).toBe(true));
+      expect(router.jobs.snapshot()).toMatchObject([{category:"media",stage:"proses",running:1,queued:4}]);
       const list = await request(a, ".antrean");
       expect(list).not.toContain("secret");
       expect(list.match(/#/g)).toHaveLength(2);
@@ -627,6 +630,13 @@ describe("Chat isolation and temp cleanup", () => {
     const log = pino({ level: "silent" });
     const service = new DownloaderService(env, store, log);
     const sticker = new StickerService(env, log);
+    const ai = new AiService(env,store,log);
+    const sender = new Sender(()=>null,new IntakeFilter({dmOnly:false}),log,path.join(root,"tmp"));
+    const epoch = Date.now();
+    const monitor = new QueueMonitor(root,epoch,router.jobs,()=>[
+      ...sender.getQueueStats(),service.getQueueStats(),service.getMetadataQueueStats(),...sticker.getQueueStats(),ai.getQueueStats(),
+    ]);
+    fs.writeFileSync(path.join(root,"wa-health.json"),JSON.stringify({updatedAtMs:epoch,monitoring:{queueEpoch:epoch}}));
     registry.register(createDlCommand(service));
     registry.register(createToImgCommand(sticker));
     registry.register(createAntreanCommand(router.jobs));
@@ -643,6 +653,8 @@ describe("Chat isolation and temp cleanup", () => {
       tasks.push(router.dispatch({ ...original, text: ".dl https://youtu.be/abcdef12345 https://youtu.be/abcdef12346" }));
       tasks.push(router.dispatch({ ...original, text: ".toimg", downloadMedia: async () => ({ filePath: "fixture", cleanup }) }));
       await vi.waitFor(() => expect(queues.map(queue => queue.size)).toEqual([1, 1]));
+      monitor.publish();
+      const live = readQueues(root);
       await router.dispatch({ ...chat(a), text: ".antrean", reply });
       const entries = reply.mock.calls[0]![0];
       for (const command of ["dl", "toimg"]) {
@@ -651,13 +663,21 @@ describe("Chat isolation and temp cleanup", () => {
         await router.dispatch({ ...chat(a), text: ".batal " + id, reply });
       }
       await Promise.all(tasks.slice(2));
+      if (live.status !== "fresh") throw Error("Missing queue data");
+      expect(live.lanes.filter(l=>l.queued)).toMatchObject([{name:"Downloader",queued:1},{name:"Komputasi bersama",queued:1}]);
+      expect(live.jobs.reduce((n,j)=>n+j.queued,0)).toBe(2);
+      expect(JSON.stringify(live)).not.toMatch(/https?:|@|abcdef|secret/i);
       expect(queues.map(queue => queue.size)).toEqual([0, 0]);
+      monitor.publish();
+      expect(readQueues(root)).toMatchObject({status:"fresh",jobs:[]});
       expect(cleanup).toHaveBeenCalledTimes(1);
       expect(original.sendMedia).not.toHaveBeenCalled();
       expect(original.react).not.toHaveBeenCalledWith("❌");
       expect(original.reply).toHaveBeenCalledTimes(2);
       expect(fs.readdirSync(path.join(root, "tmp"))).toEqual([]);
     } finally {
+      // Even if an assertion fails, never release a queued synthetic URL to a real provider.
+      store.removeWhitelistedGroup(a);
       release();
       await Promise.all(tasks);
       store.close();
@@ -769,6 +789,7 @@ describe("Chat isolation and temp cleanup", () => {
       const id = queue(first, "Abcdef12345");
       const peer = queue(second, "Abcdef12345");
       expect(service.getMetadataQueueStats()).toMatchObject({ running: 1, queued: 1 });
+      expect(router.jobs.snapshot()).toMatchObject([{category:"downloader",stage:"metadata",running:0,queued:2}]);
       expect(service.getQueueStats()).toMatchObject({ running: 0, queued: 0 });
       await router.dispatch({ ...chat(b), text: ".batal " + id });
       expect(first.reply).toHaveBeenCalledWith(expect.stringContaining(id));
@@ -776,6 +797,7 @@ describe("Chat isolation and temp cleanup", () => {
       expect(router.jobs.list(draftKey(first))).toHaveLength(1);
       await router.dispatch({ ...chat(a), text: ".batal " + id });
       expect(service.getMetadataQueueStats().queued).toBe(1);
+      expect(router.jobs.snapshot()).toMatchObject([{queued:1}]);
       const last = queue(first, "abcdefghijk");
       expect(service.getMetadataQueueStats().queued).toBe(2);
       await router.dispatch({ ...chat(a), text: ".batal " + last });

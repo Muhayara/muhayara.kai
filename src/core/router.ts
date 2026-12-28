@@ -289,6 +289,7 @@ export class CommandRouter {
             auditId = commandAuditId();
             return commandFailed();
           })),
+          command.category,
         ),
         ctx.receivedAtMonotonicMs, trace,
       );

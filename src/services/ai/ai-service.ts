@@ -527,7 +527,9 @@ export class AiService {
 
   public getQueueStats(): QueueSnapshot {
     const running = this.globalQueue.pending;
-    return { name: "AI", running, queued: this.admitted - running };
+    let oldestMs = this.globalQueue.oldestMs;
+    for (const {queue} of this.chatLocks.values()) oldestMs = Math.max(oldestMs,queue.oldestMs);
+    return { name: "AI", running, queued: this.admitted - running, oldestMs };
   }
 
   private async admit<T>(task: () => Promise<T>) {

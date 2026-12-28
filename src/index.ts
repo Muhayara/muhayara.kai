@@ -1,3 +1,4 @@
+import { QueueMonitor } from "./services/health/queue-monitor.js";
 import { PerformanceHistory } from "./services/health/history.js";
 import { ResourceMonitor } from "./services/health/resources.js";
 import { createPdfApi } from "./services/media/ilovepdf.js";
@@ -215,7 +216,7 @@ async function main(): Promise<void> {
       monitoring: isSelfMode ? undefined : connected => {
         history?.sample(connected);
         return {
-          build: runningBuild.slice(0,10), historyMissed: history?.missed,
+          queueEpoch: startedAtMs, build: runningBuild.slice(0,10), historyMissed: history?.missed,
           profile: env.waBrowserProfile, uptime: Math.floor(process.uptime()), rss: process.memoryUsage.rss(),
           limits: env.dailyLimits, providers: downloader.providerSnapshot(), providerRequests: downloader.providerRequests(),
           missed: incidents?.missed,
@@ -257,6 +258,15 @@ async function main(): Promise<void> {
       : store.isGroupWhitelisted(jid),
     sendReminder: params => connection.sender.sendReminder(params),
   });
+  const getQueues = () => [
+    ...connection.sender.getQueueStats(),
+    downloader.getQueueStats(),
+    downloader.getMetadataQueueStats(),
+    ...stickerService.getQueueStats(),
+    aiService.getQueueStats(),
+  ];
+  const queueMonitor = isSelfMode || env.dbPath === ":memory:" ? undefined :
+    new QueueMonitor(dataRoot,startedAtMs,router.jobs,getQueues);
   const healthService = new HealthService({
     resources,
     env,
@@ -266,13 +276,7 @@ async function main(): Promise<void> {
     getActiveAiModel: () => aiService.getActiveModel(),
     getDeliveryStats: () => connection.sender.getDeliveryStats(),
     downloadBudgetReport: () => downloader.tempBudget.report(),
-    getQueues: () => [
-      ...connection.sender.getQueueStats(),
-      downloader.getQueueStats(),
-      downloader.getMetadataQueueStats(),
-      ...stickerService.getQueueStats(),
-      aiService.getQueueStats(),
-    ],
+    getQueues,
   });
 
   const defaultPrefix = env.prefixes[0] ?? ".";
@@ -482,6 +486,7 @@ async function main(): Promise<void> {
       const drained = await connection.sender.drain(12_000, Promise.all([commands, reminders, goldClosed]));
       if (!drained) logger.warn("Tenggat shutdown tercapai. Pengiriman tanpa konfirmasi tidak diulang.");
       await connection.stop();
+      queueMonitor?.stop();
       history?.close();
       incidents?.close();
       store.checkpointAndClose();
@@ -493,6 +498,7 @@ async function main(): Promise<void> {
     }
   };
   triggerShutdown = shutdown;
+  queueMonitor?.start();
 
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));

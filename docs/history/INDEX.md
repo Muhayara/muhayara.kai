@@ -11,6 +11,7 @@ Format penambahan entri baru (urut terbaru di atas):
 
 | Tanggal | Ringkasan | File |
 | --- | --- | --- |
+| 2026-12-28 | Monitor antrean pada tab Layanan, sepuluh jalur dan permintaan unik. 524 tes lulus | [2026-12.md](2026-12.md#monitor-antrean-dashboard) |
 | 2026-12-28 | Riwayat rilis dan grafik performa 24 jam, 7 dan 30 hari. 520 tes lulus | [2026-12.md](2026-12.md#riwayat-rilis-dan-grafik-performa) |
 | 2026-12-28 | Provider Monitor dan Backup Monitor, bukti verifikasi Drive opsional. 515 tes lulus | [2026-12.md](2026-12.md#pemantauan-provider-dan-backup) |
 | 2026-12-28 | Pusat insiden dengan filter, perbandingan dan hitungan lintas halaman. 512 tes lulus | [2026-12.md](2026-12.md#pusat-insiden-dashboard) |

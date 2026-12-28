@@ -15,6 +15,7 @@ export interface QueueSnapshot {
   readonly name: string;
   readonly running: number;
   readonly queued: number;
+  readonly oldestMs?: number;
 }
 
 export interface BinaryProbeResult {
