@@ -113,6 +113,14 @@ Jika hasil kirim tidak pasti, pengingat tetap `unconfirmed` untuk mencegah kirim
 
 [active-temp.ts](src/services/active-temp.ts) melindungi file yang masih dipakai dari pembersihan. Gunakan nama acak di direktori instans dan bersihkan di `finally`. Saat draf dipindahkan ke pemrosesan, tandai sudah dikonsumsi sebelum menghapus entri LRU agar callback pembuangan tidak menghapus file aktif.
 
+### Privasi dokumen
+
+[Handler redact](src/commands/tools/redact.ts) menerima DM masuk yang cocok dengan PN atau LID di luar mode self. Pemeriksaan dan pemrosesan masuk antrean media berat sebelum unduh. Hanya metadata dan konfirmasi memakai kapasitas pengiriman dokumen. LRU di RAM memuat maksimal 64 draf selama lima menit sejak pemeriksaan, terikat pengguna dan chat. Draf berisi jenis, SHA-256 berkas, jumlah, indikator, koordinat dan kode acak sekali pakai. Pembatalan, penggantian, pencabutan akses dan restart menghapus draf. Saat konfirmasi, bot mengunduh ulang berkas, memeriksa kecocokan digest dan mengonsumsi draf sebelum memprosesnya. Berkas sementara dibersihkan juga bila pengiriman gagal.
+
+[Layanan](src/services/media/redact.ts) menjalankan [worker Python](scripts/redact-worker.py) dengan lingkungan terbatas, batas 50 detik, CPU 40 detik dan ruang alamat 560 MiB. Pada host kecil diperlukan ruang memori cgroup minimal 288 MiB termasuk cache berkas yang dapat diklaim. Worker memproses halaman satu per satu. Pillow menormalkan orientasi foto, pikepdf memeriksa struktur PDF, PDFium membaca teks dan merender halaman, OpenCV mencari QR tanpa mendekode serta memperkirakan wajah frontal. Tesseract lokal menerima piksel lewat pipa dengan batas enam detik per halaman. Kegagalan OCR ditandai. Tidak ada API eksternal. Zod membatasi masukan dan respons worker, tanpa nilai OCR atau isi QR.
+
+Mode metadata membangun ulang PNG atau menghapus Info dan referensi Metadata PDF. Mode penutupan menimpa piksel dan membangun PDF baru dari satu gambar RGB lossless per halaman hingga 2.100 piksel di sisi terpanjang. Worker membuka kembali hasil, memeriksa piksel hitam, memindai ulang temuan dan menolak PDF hasil penutupan bila masih ada teks, anotasi, lampiran atau metadata terdeteksi. Pemeriksaan struktur tidak menjamin kelengkapan deteksi visual. [Batas dan contoh](PRD.md#menyamarkan-data-pribadi).
+
 ### Struk di DM
 
 [Handler receipt](src/commands/tools/receipt.ts) tersedia di luar mode self. Hanya `.receipt api` dari DM pengirim yang diizinkan memakai jalur analisis. Periksa kuota Gemini sebelum unduh dan reservasi saat meminta API. Antrean analisis memakai satu slot. Slot komputasi hanya dipakai saat Sharp memvalidasi dan mengubah gambar menjadi JPEG tanpa metadata hingga 1600 × 2400 dan 3 MiB. Bersihkan berkas sumber sebelum menunggu Gemini. Teks caption dan pesan kutipan tidak masuk prompt.

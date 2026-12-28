@@ -34,7 +34,7 @@ Pengguna ingin menyelesaikan pekerjaan singkat langsung di WhatsApp. Satu grup b
 
 ## 3. Katalog fitur
 
-Ada **81 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode self serta `.errors`, `.wrapped` dan `.receipt` di luar mode self. Alias seperti `.sac` dihitung bersama nama utamanya. Gunakan `.help <nama>` untuk sintaks lengkap pada instans yang sedang dipakai.
+Ada **82 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode self serta `.errors`, `.wrapped`, `.receipt` dan `.redact` di luar mode self. Alias seperti `.sac` dihitung bersama nama utamanya. Gunakan `.help <nama>` untuk sintaks lengkap pada instans yang sedang dipakai.
 
 ### Bantuan dan alat sehari-hari
 
@@ -48,6 +48,8 @@ Ada **81 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 | `.remind` | Pengingat sekali jalan, mendukung jeda atau waktu WIB, `list` dan `del <id>`. Rentang 10 detik hingga 365 hari, maksimal 10 aktif per pengguna. |
 | `.calc`, `.tr` | Hitung ekspresi atau terjemahkan teks langsung maupun pesan kutipan. |
 | `.qr`, `.scanqr` | Buat atau baca QR secara lokal. Hasil pemindaian berupa teks tanpa membuka tautan. |
+| `.redact cek`, `.redact metadata` | Di DM, periksa JPEG, PNG atau PDF secara lokal atau buat salinan tanpa metadata utama. |
+| `.redact pilih`, `.redact konfirmasi <kode>`, `.redact batal` | Tentukan kotak pada salinan, konfirmasi dengan membalas berkas asli atau hapus pilihan. |
 | `.receipt`, `.receipt bantuan` | Di DM, tampilkan panduan dan peringatan privasi tanpa mengunggah foto. |
 | `.receipt api` | Balas atau beri caption pada satu foto struk rupiah biasa. Bot mengirim foto ke Gemini, menampilkan toko, tanggal, rincian, diskon, pajak, layanan dan total tercetak. |
 | `.receipt lihat`, `.receipt batal` | Baca atau hapus draf pribadi. Draf berlaku 10 menit sejak pemindaian. |
@@ -55,6 +57,16 @@ Ada **81 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode sel
 | `.pdf`, `.mergepdf`, `.compresspdf` | Ubah foto menjadi PDF, gabungkan PDF atau kompres PDF. Pemrosesan lokal menjadi pilihan awal. Opsi `api` mengizinkan pengiriman ke iLoveAPI. |
 
 **Contoh dokumen.** Balas satu foto dengan `.pdf`. Untuk beberapa halaman, mulai dengan `.pdf mulai`, balas setiap foto dengan `.pdf tambah`, cek `.pdf status`, lalu `.pdf selesai` atau `.pdf selesai api`. Alur `.mergepdf` memakai berkas PDF sebagai masukan. Gunakan `batal` pada perintah yang sama untuk menghapus draf. Draf bersifat sementara dan terpisah per pengirim serta chat.
+
+### Menyamarkan data pribadi
+
+Gunakan di DM dengan akses aktif. Grup, media sekali lihat dan mode self tidak didukung. Bot memeriksa salinan yang diterima lewat WhatsApp. Untuk menilai metadata foto asli, kirim sebagai dokumen. Batas masukan 15 MiB, JPEG atau PNG statis hingga 12 megapiksel dan 16.000 piksel per sisi, PDF tanpa enkripsi 1–6 halaman. Keluaran maksimal 30 MiB.
+
+1. Balas berkas dengan `.redact cek`. Bot melaporkan jumlah indikasi GPS, metadata, email, nomor identitas, QR dan wajah tanpa mengutip nilainya. Untuk PDF, bot juga menghitung halaman berteks, anotasi dan lampiran serta memperingatkan bila ada tanda tangan atau kolom tanda tangan. PDF tersebut hanya bisa diperiksa.
+2. Untuk menghapus metadata saja, balas berkas dengan `.redact metadata`. Salinan PNG mempertahankan transparansi. PDF kehilangan Info dan XMP yang terdeteksi. Isi yang terlihat, teks, anotasi dan metadata foto tertanam bisa tetap ada. Bot menolak mode ini pada PDF dengan lampiran atau fitur interaktif yang dikenali.
+3. Untuk menutup isi, gunakan `.redact pilih 1,2` atau `.redact pilih semua` untuk kotak bernomor yang terdaftar, hingga 24. Untuk posisi manual, `.redact pilih 1 10 20 90 40` berarti halaman 1, kiri 10%, atas 20%, kanan 90%, bawah 40%, dari sudut kiri atas. Pisahkan kotak dengan titik koma. Nomor halaman boleh dihilangkan untuk berkas satu halaman.
+4. Periksa posisi lalu balas **berkas asli yang sama** dengan `.redact konfirmasi <kode>` dalam lima menit sejak pemeriksaan. Kode berlaku sekali. Gunakan `.redact batal` untuk menghapus pilihan. Kotak diganti piksel hitam pada salinan. PNG memakai latar putih untuk area transparan. Seluruh halaman PDF menjadi gambar sehingga pencarian teks, tautan, formulir, anotasi dan lampiran asli hilang. Elemen yang terlihat di luar kotak tetap bisa terbaca.
+5. Bot membuka ulang hasil dan memeriksa kotak, teks serta QR. Periksa secara visual sebelum membagikan. Temuan tanpa kotak perlu ditutup manual. Deteksi dapat melewatkan informasi, termasuk bila OCR lokal gagal. Isi anotasi, lampiran dan metadata gambar di dalam PDF tidak diperiksa. Dokumen asli dan pesan di WhatsApp tetap ada.
 
 ### Membaca struk
 
@@ -171,6 +183,7 @@ Gunakan Bot 2, identitas uji, data sementara dan media sintetis. Tabel ini mengh
 |---|---|---|---|
 | AK-01 | Pengguna tak terdaftar, anggota, admin dan Owner mencoba aksi terbatas | Tidak ada aksi tanpa izin. Grup di luar daftar tetap senyap kecuali pendaftaran yang sah. | [Router](tests/core/router.test.ts), [grup](tests/commands/group.test.ts) |
 | AK-02 | Akses grup dicabut saat ada draf, AI atau pengingat | Pekerjaan lama tidak aktif kembali saat akses diberikan ulang. Tidak ada pengingat baru ke grup yang dicabut. | [Akses grup](tests/core/group-access.test.ts), [scheduler](tests/services/tools-scheduler-auth.test.ts) |
+| RD-01 | Foto GPS, QR, wajah, PDF berlapis dan pilihan lintas akun | Periksa lokal, tolak akses yang tidak sesuai, verifikasi piksel dan struktur hasil sebelum kirim, hapus berkas sementara. | [Privasi](tests/commands/redact.test.ts) |
 | RC-01 | Struk buram, selisih, koreksi, batas DM dan kuota | Tolak unggahan tanpa opsi api, jangan bagi atau ekspor saat selisih, hapus berkas sementara dan pisahkan draf. | [Struk](tests/commands/receipt.test.ts) |
 | WR-01 | DM, tiga grup, jeda, penghapusan dan pergantian PN/LID | Pisahkan rekap, batasi akses grup, hitung unduhan lengkap sekali, hapus kontribusi dan sembunyikan identitas dari Analitik. | [Wrapped](tests/services/wrapped.test.ts) |
 | AN-01 | Dua grup mengantrekan pekerjaan berat dan satu chat mengirim teks | Teks tetap diproses, giliran tersedia bagi kedua grup, antrean penuh memberi pesan. Pembatalan lintas pengguna atau chat ditolak. | [Antrean](tests/commands/media-queue.test.ts), [sumber daya](tests/services/resources.test.ts) |
@@ -196,6 +209,6 @@ Pembukaan akses publik tanpa kontrol, broadcast massal, eksekusi shell dari chat
 
 Muhayara Radar ditunda dan masuk [backlog](tasks/backlog.md#muhayara-radar).
 
-`.redact` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
+Pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
 
 Penyusunan tujuan, pengguna, ukuran keberhasilan dan batas lingkup mengacu pada [panduan PRD Atlassian](https://www.atlassian.com/agile/product-management/requirements). Rincian fitur mengikuti repositori ini.

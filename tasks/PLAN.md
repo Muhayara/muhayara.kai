@@ -18,21 +18,7 @@ Ikuti [aturan proyek](../AGENTS.md), termasuk izin untuk dependensi atau perubah
 
 | Kelompok | Fitur |
 |---|---|
-| Dokumen dan pribadi | `.redact` |
 | Infrastruktur | VPS kedua |
-
-## Privasi dokumen
-
-### `.redact`
-
-Gambar JPEG/PNG dan PDF di DM. Bot hanya memeriksa salinan yang diterima.
-
-1. `.redact cek`: kategori dan jumlah temuan (GPS, email, identitas, QR, wajah) tanpa mengulang nilainya.
-2. `.redact metadata`: salinan tanpa metadata terpilih. Isi piksel dan teks tetap terlihat.
-3. `.redact pilih`: pilih area, konfirmasi bila ragu. Gambar diganti pikselnya permanen. PDF harus membuang isi di bawah area dan memeriksa komentar, lampiran, metadata, lapisan teks.
-4. Buka ulang hasil, uji ekstraksi teks dan QR, jelaskan yang belum diperiksa, minta tinjauan visual.
-
-Beri peringatan untuk dokumen bertanda tangan digital. OCR eksternal hanya dengan persetujuan. Referensi: [metadata lokasi foto](https://support.apple.com/guide/personal-safety/manage-location-metadata-in-photos-ips0d7a5df82/web), [konten tersembunyi PDF](https://helpx.adobe.com/uk/acrobat/desktop/protect-documents/redact-pdfs/sanitize.html).
 
 ## VPS kedua
 
@@ -55,7 +41,6 @@ Ini bukan jadwal. Gunakan untuk melihat apa yang ikut dikerjakan saat memilih sa
 
 | Fitur | Butuh lebih dulu | Bisa berdiri sendiri |
 |---|---|---|
-| `.redact` | Pemeriksaan hasil dan persetujuan untuk OCR eksternal | Ya |
 | VPS kedua | Data beban nyata | Tidak |
 
 **Sebelum fitur mana pun jalan di VPS:** ukur RAM, puncak swap, dan disk kosong saat beban ramai. Batas `MemoryMax` (768M bot utama, 512M Bot #3 di berkas unit repo, ditambah 96M dashboard) melebihi RAM fisik. Itu batas atas, bukan pemakaian, tetapi tetap perlu diawasi.

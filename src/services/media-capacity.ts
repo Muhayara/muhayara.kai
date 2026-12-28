@@ -6,6 +6,7 @@ import { formatQueueWait, MediaJobQueue, MediaQueueFullError } from "./media-job
 // A metadata query, draft control or text-only command must not wait for an upload.
 export function producesMedia(command: Command, args: string[]): boolean {
   const first = args[0]?.toLowerCase();
+  if (command.name === "redact") return first === "metadata" || first === "konfirmasi";
   if (command.name === "receipt") return first === "simpan";
   if (command.name === "errors") return first === "export";
   if (command.name === "yt") return false; // Claims its menu version before waiting.

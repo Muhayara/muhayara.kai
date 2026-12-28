@@ -118,6 +118,16 @@ Uji parser hasil build tanpa membuka sesi. Ini memeriksa format konfigurasi, bel
 /usr/bin/node --input-type=module -e "import {parseEnv} from './dist/config/env.js'; parseEnv(); console.log('Konfigurasi valid')"
 ```
 
+**Privasi dokumen.** `.redact` memakai [worker lokal](scripts/redact-worker.py) dan [paket tambahan](requirements-redact.txt). Setelah `update wa-bot`, gunakan lingkungan Python PDF yang sama. Untuk Ubuntu, jalankan tiap baris berikut sekali di host yang menjalankan fitur. Gunakan akun pemilik lingkungan virtual untuk pip. Pada laptop pengujian, gunakan direktori proyek lokal dan paket Tesseract beserta data bahasa Inggris dari sistem setempat.
+
+```bash
+cd /opt/wa-bot && .venv/bin/python -m pip install --only-binary=:all: -r requirements-pdf.txt -r requirements-redact.txt
+sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-eng
+cd /opt/wa-bot && .venv/bin/python -I -c "import cv2, pypdfium2, pikepdf, PIL" && tesseract --list-langs
+```
+
+Pastikan `eng` tersedia. Jika OCR gagal, bot memperingatkan bahwa pemeriksaan tidak lengkap. Jika modul Python belum tersedia, perintah memberi pesan ke pengguna dan tidak mengunggah berkas ke penyedia lain. Tidak perlu API key atau migrasi. Sertakan `redact` bila `ENABLED_COMMANDS` membatasi daftar perintah. Uji lewat DM dengan foto sintetis dan `.redact cek`, lalu verifikasi hasil [penutupan area](PRD.md#menyamarkan-data-pribadi). Untuk menonaktifkan, keluarkan `redact` dari daftar izin yang sudah digunakan dan mulai ulang layanan. Pertahankan paket PDF yang dipakai bersama.
+
 **Pemindaian struk.** `.receipt api` menggunakan `GEMINI_API_KEY` dan kuota `GEMINI_DAILY_LIMIT` yang sama dengan analisis Gemini. Bila memakai daftar `ENABLED_COMMANDS`, sertakan `receipt` di Bot 1 dan Bot 2. Mode self tidak mendaftarkannya. Gunakan paket rilis laptop dan prosedur update biasa. Tidak ada OCR lokal, paket tambahan atau migrasi. Uji panduan lewat `.receipt` tanpa biaya. Untuk uji API yang disetujui, gunakan satu foto sintetis di DM dan periksa `.health quota`. [Cara membaca struk](PRD.md#membaca-struk).
 
 ### Penautan pertama dan aktivasi unit
@@ -188,7 +198,7 @@ git status --short
 cd /opt/wa-bot && git fetch origin && git rev-parse HEAD origin/main
 git log --oneline HEAD..origin/main
 git diff --stat HEAD..origin/main
-git diff HEAD..origin/main -- .env.example requirements-pdf.txt package.json deploy/systemd/wa-bot.service
+git diff HEAD..origin/main -- .env.example requirements-pdf.txt requirements-redact.txt package.json deploy/systemd/wa-bot.service
 ```
 
 ### Jalur manual
@@ -200,7 +210,7 @@ read -r -p 'SHA penuh yang disetujui: ' RELEASE && test "$RELEASE" = "$(git rev-
 test "$(git branch --show-current)" = main && test -z "$(git status --porcelain)" && git merge --ff-only "$RELEASE" && test "$(git rev-parse HEAD)" = "$RELEASE"
 ```
 
-Jika `requirements-pdf.txt` berubah, ulangi langkah Python di bagian 2. Jika unit berubah, tinjau unit terpasang, pertahankan akun dan override host, lalu verifikasi dan jalankan `sudo systemctl daemon-reload`. Perubahan `.env` aplikasi cukup dimuat ulang saat proses dimulai kembali.
+Jika `requirements-redact.txt` berubah, perbarui paket privasi dokumen bila dipakai. Jika `requirements-pdf.txt` berubah, ulangi langkah Python di bagian 2. Jika unit berubah, tinjau unit terpasang, pertahankan akun dan override host, lalu verifikasi dan jalankan `sudo systemctl daemon-reload`. Perubahan `.env` aplikasi cukup dimuat ulang saat proses dimulai kembali.
 
 ```bash
 ~/update-wa
