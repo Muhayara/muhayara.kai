@@ -2,26 +2,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { PLATFORM_LABELS, type DownloadPlatform } from "./types.js";
 import type { ProviderHealth } from "./provider-health.js";
 import { runYtDlp } from "./ytdlp-runner.js";
+import { routes } from "./provider-labels.js";
+import { currentTrace } from "../health/command-perf.js";
+import { failureCode, type Attempt } from "../health/command-trace.js";
 
 const platforms = { ...PLATFORM_LABELS, play: "Play", metadata: "YouTube metadata" };
 type Platform = keyof typeof platforms;
-
-// Only fixed labels enter the rolling history. Never retain arguments, errors or payloads.
-const routes = new Map<string, string>([
-  ["fx", "FxTwitter"], ["vx", "VxTwitter"], ["tikwm", "TikWM"],
-  ["reddit", "Reddit JSON"], ["reddit-auth", "Reddit login"], ["reddit-proxy", "Proxy"],
-  ["ig-v1", "Instagram V1"],
-  ["instagram-looter2.p.rapidapi.com", "RapidAPI Looter2"],
-  ["instagram-downloader-download-instagram-stories-videos4.p.rapidapi.com", "RapidAPI Stories"],
-  ["instagram-post-reels-stories-downloader-api.p.rapidapi.com", "RapidAPI Reels"],
-  ["yt-public", "yt-dlp publik"], ["yt-alt", "yt-dlp alternatif"], ["yt-auth", "yt-dlp login"],
-  ["fb", "yt-dlp"], ["capcut", "yt-dlp"], ["yt-dlp", "yt-dlp"], ["cookies", "yt-dlp login"],
-  ["compatible", "yt-dlp H.264"], ["attachment", "yt-dlp lampiran"],
-]);
-for (const path of ["instagram", "savefromins", "tiktok", "facebook", "pin", "pinterest-downloader",
-  "threadsv2", "sssthreads", "threads", "capcut", "spotify", "play", "ytmp4"]) {
-  routes.set(`/api/downloader/${path}`, `JereXD ${path}`);
-}
 
 function reason(error: unknown): string {
   const text = error instanceof Error ? error.name + " " + error.message : typeof error === "string" ? error : "";
@@ -36,7 +22,7 @@ function reason(error: unknown): string {
 
 interface Sample { ms: number; fallback: boolean; failure?: string }
 interface Row { platform: Platform; route: string; samples: Sample[] }
-interface Lookup { metrics: ProviderMetrics; platform: Platform; tried: boolean; last?: Sample; supplement?: boolean }
+interface Lookup { metrics: ProviderMetrics; platform: Platform; tried: boolean; last?: Sample; attempt?: Attempt; supplement?: boolean }
 const current = new AsyncLocalStorage<Lookup>();
 
 export function providerSkipped(): void {
@@ -52,7 +38,10 @@ export function supplementOnly(): void {
 
 export function noProviderResult(): void {
   const lookup = current.getStore();
-  if (lookup?.last && !lookup.supplement) lookup.last.failure ??= "tanpa hasil";
+  if (lookup?.last && !lookup.supplement && !lookup.last.failure) {
+    lookup.last.failure = "tanpa hasil";
+    if (lookup.attempt) lookup.attempt.code = "empty";
+  }
 }
 
 export function beginProvider(route: string) {
@@ -65,13 +54,18 @@ export function beginProvider(route: string) {
     noProviderResult();
     lookup.tried = true;
   }
+  const trace = currentTrace();
   const start = performance.now();
   return (error?: unknown) => {
     const sample = {
       ms: Math.round(performance.now() - start), fallback,
       failure: error === undefined ? undefined : reason(error),
     };
-    if (!extra) lookup.last = sample;
+    const attempt = trace?.attempt(routes.get(route)!, sample.ms, error === undefined ? "ok" : failureCode(error), fallback);
+    if (!extra) {
+      lookup.last = sample;
+      lookup.attempt = attempt;
+    }
     lookup.metrics.record(lookup.platform, route, sample);
   };
 }

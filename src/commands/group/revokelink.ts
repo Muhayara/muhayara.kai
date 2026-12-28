@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 
@@ -22,6 +23,7 @@ export function createRevokeLinkCommand(audit?: AuditService): Command {
 
       const newCode = (await ctx.group?.revokeInviteCode?.()) ?? null;
       if (!newCode) {
+        markCommandFailure();
         await ctx.reply("⚠️ Gagal mereset tautan undangan grup.");
         return;
       }

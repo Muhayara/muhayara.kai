@@ -1,5 +1,5 @@
 import { JobCancelledError } from "../../services/command-jobs.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markInvalidInput, currentTrace, markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import { AiResetError, type AiService } from "../../services/ai/ai-service.js";
 
@@ -42,6 +42,7 @@ export function createAiCommand(ai: AiService, defaultPrefix: string = "."): Com
       const cleanedPrompt = rawArgs.trim();
 
       if (!cleanedPrompt && !visionMedia) {
+        markInvalidInput();
         await ctx.reply(
           [
             `*AI Assistant & Vision (${ai.getActiveModel()} • think: ${ai.getEffectiveThinkingLevel()})*`,
@@ -56,6 +57,7 @@ export function createAiCommand(ai: AiService, defaultPrefix: string = "."): Com
       }
 
       if (!ai.isConfigured) {
+        markCommandFailure("belum dikonfigurasi");
         await ctx.reply(
           "⚠️ *AI Assistant Belum Aktif*\n`GEMINI_API_KEY` belum diisi di file `.env`. Dapatkan API key gratis/berbayar di https://aistudio.google.com/apikey lalu isi ke `.env`.",
         );
@@ -84,9 +86,14 @@ export function createAiCommand(ai: AiService, defaultPrefix: string = "."): Com
         await ctx.reply(res.answer);
         await ctx.react("✅").catch(() => {});
       } catch (err) {
-        if (err instanceof AiResetError) { markCommandFailure(); return; }
+        if (err instanceof AiResetError) {
+          const trace = currentTrace();
+          if (trace) trace.outcome = "cancelled";
+          markCommandFailure();
+          return;
+        }
         if (err instanceof JobCancelledError) throw err;
-        markCommandFailure();
+        markCommandFailure(err);
         void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *AI Error:* ${msg}`);

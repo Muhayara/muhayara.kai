@@ -1,6 +1,6 @@
 import type { MediaCapacity } from "../../services/media-capacity.js";
 import { JobCancelledError, replyGuard } from "../../services/command-jobs.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markInvalidInput, markCommandFailure } from "../../services/health/command-perf.js";
 import { MEDIA_QUEUE_FULL_MESSAGE, MediaQueueFullError } from "../../services/media-job-queue.js";
 import { draftKey } from "../../core/draft-key.js";
 import type { Command } from "../../core/types.js";
@@ -61,6 +61,7 @@ export function createYtCommand(
           return;
         }
         if (!pending) {
+          markInvalidInput();
           await ctx.reply(
             `Tidak ada pilihan kualitas YouTube yang aktif (atau sudah lewat 10 menit). Kirim ulang \`${defaultPrefix}yt <link>\`.`,
           );
@@ -69,6 +70,7 @@ export function createYtCommand(
 
         const chosen = pending.options[choiceNum - 1];
         if (!chosen) {
+          markInvalidInput();
           await ctx.reply(
             `⚠️ Pilihan nomor tidak valid. Ketik \`${defaultPrefix}yt 1\` s/d \`${defaultPrefix}yt ${pending.options.length}\`, atau \`${defaultPrefix}yt 0\` untuk batal.`,
           );
@@ -91,7 +93,7 @@ export function createYtCommand(
             return;
           }
           if (downloader.isQueueFull) {
-            markCommandFailure();
+            markCommandFailure(new MediaQueueFullError());
             await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
             return;
           }
@@ -110,6 +112,7 @@ export function createYtCommand(
       const urls = extractTargetUrls(ctx, rawArgs);
 
       if (urls.length === 0) {
+        markInvalidInput();
         await ctx.reply(
           [
             "🎬 *YouTube Downloader*",
@@ -174,7 +177,7 @@ export function createYtCommand(
         } catch (err) {
           if (err instanceof JobCancelledError) throw err;
           if (!current()) return;
-          markCommandFailure();
+          markCommandFailure(err);
           void ctx.react("❌").catch(() => {});
           const msg = err instanceof Error ? err.message : String(err);
           await ctx.reply(err instanceof MediaQueueFullError ? MEDIA_QUEUE_FULL_MESSAGE : `❌ *YouTube:* ${msg}`);

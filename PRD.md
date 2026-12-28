@@ -34,7 +34,7 @@ Pengguna ingin menyelesaikan pekerjaan singkat langsung di WhatsApp. Satu grup b
 
 ## 3. Katalog fitur
 
-Ada **78 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode self. Alias seperti `.sac` dihitung bersama nama utamanya. Gunakan `.help <nama>` untuk sintaks lengkap pada instans yang sedang dipakai.
+Ada **79 nama utama** dalam registrasi kode, termasuk `.bl` yang khusus mode self dan `.errors` yang hanya ada di luar mode self. Alias seperti `.sac` dihitung bersama nama utamanya. Gunakan `.help <nama>` untuk sintaks lengkap pada instans yang sedang dipakai.
 
 ### Bantuan dan alat sehari-hari
 
@@ -105,6 +105,8 @@ Batas acuan stiker animasi bisu 180 detik dan stiker bersuara 30 detik, dengan t
 | Perintah | Lingkup |
 |---|---|
 | `.add`, `.wl` (alias `.whitelist`) | Kirim `.add` tanpa argumen atau kutipan untuk mendaftarkan grup tempat Owner mengetik. Gunakan `.wl add`, `.wl del` dan `.wl list` melalui DM Owner. |
+| `.errors` | DM Owner, di luar mode self. Lihat 24 jam, `.errors 7d` untuk tren atau `.errors mediafire` untuk satu command selama tujuh hari. Ringkasan menampilkan hingga 10 kelompok dengan yang terbuka lebih dulu. |
+| `.errors E001`, `.errors selesai E001`, `.errors export 7d` | Ganti E001 dengan ID laporan. Periksa detail, tandai selesai atau ambil CSV hingga 5.000 kelompok. Masalah yang terulang terbuka kembali. Tidak ada DM otomatis per insiden. |
 | `.logs`, `.logexport`, `.backup` | Audit, ekspor dan backup manual hanya lewat DM Owner. Lindungi hasil ekspor seperti data pribadi. |
 | `.health` | Diagnostik Owner. Gunakan DM untuk `perf`, `provider`, `resources`, `quota`, `backup` dan `clean`. Izin Owner pada perintah ini sendiri tidak memaksa DM. |
 | `.bl` | Kelola daftar grup yang diabaikan dalam mode self. |
@@ -115,6 +117,7 @@ Batas acuan stiker animasi bisu 180 detik dan stiker bersuara 30 detik, dengan t
 
 - **Layanan pihak ketiga.** Teks, konteks terkait atau gambar dapat diproses Gemini untuk fitur AI dan terjemahan. Groq memproses audio pada transkripsi dan jalur audio YouTube. CloudConvert menerima media `.compress`. iLoveAPI menerima dokumen atau foto saat opsi PDF `api` dipilih. Provider unduhan dapat menerima tautan atau identitas sumber. Hindari input pribadi tanpa izin.
 - **Batas penggunaan.** Kunci yang tidak tersedia, batas harian lokal, kuota penyedia atau waktu tunggu habis dapat membuat suatu fitur gagal. `.health quota` mencatat penggunaan yang diukur bot. Saldo resmi mengikuti dashboard penyedia. `.health provider` hanya mencakup jalur dengan pengukuran.
+- **Insiden.** Jurnal lokal menyimpan penghitung dan jejak teknis tersaring hingga 30 hari, lebih singkat saat ruang jurnal menipis. Tanpa isi chat, identitas, URL, nama file atau respons mentah. Ekspor hanya berisi statistik kelompok.
 - **Penyimpanan.** Whitelist, pengaturan, audit dan pengingat dapat bertahan setelah restart serta masuk arsip. Draf dan tiket antrean dapat hilang. Jangan memasukkan kredensial atau isi percakapan asli ke laporan pengujian. Lihat [siklus hidup data](ARCHITECTURE.md#4-data-dan-siklus-hidup).
 
 ## 5. Kriteria penerimaan rilis
@@ -130,6 +133,7 @@ Gunakan Bot 2, identitas uji, data sementara dan media sintetis. Tabel ini mengh
 | DL-02 | Provider lambat, album gagal sebagian atau pengiriman tidak terkonfirmasi | Gunakan cadangan bila diizinkan. Jangan menggandakan statistik atau melaporkan hasil lengkap secara keliru. | [Provider](tests/services/provider-health.test.ts), [album](tests/services/album-retries.test.ts), [kiriman](tests/services/health-delivery.test.ts) |
 | MD-01 | Berkas rusak, terlalu besar, atau draf PDF di dua grup | Tolak input tidak valid dengan aman, pisahkan draf dan bersihkan file setelah pekerjaan selesai. | [Media](tests/commands/local-media.test.ts), [PDF](tests/commands/pdf.test.ts), [tautan](tests/commands/public-links.test.ts) |
 | OP-01 | Arsip rusak atau tujuan Drive gagal | Verifikasi menolak arsip rusak. Backup lokal valid dipertahankan jika upload gagal dan status ditandai parsial. | [Verifikasi](tests/deploy/verify-backup.test.ts), [operasi](tests/deploy/operations.test.ts) |
+| OP-02 | 100 command gagal di tiga grup, masing-masing mencoba empat provider | Satu kelompok dengan 100 insiden dan nol DM otomatis. Hanya DM Owner dapat membuka laporan. Kegagalan jurnal terlihat di `.health`. | [Jurnal](tests/services/incidents.test.ts) |
 
 Untuk perubahan berat, simulasikan beberapa grup pada batas **768 MiB dan dua CPU** di Bot 2. Laporkan puncak memori, antrean, kegagalan serta median/P95 sebelum dan sesudah. Gunakan hanya tujuan dan kuota uji yang disetujui. Ikuti [prosedur rilis](DEPLOY.md#4-memperbarui-bot-1).
 
@@ -137,6 +141,6 @@ Untuk perubahan berat, simulasikan beberapa grup pada batas **768 MiB dan dua CP
 
 Pembukaan akses publik tanpa kontrol, broadcast massal, eksekusi shell dari chat dan pengelakan verifikasi layanan tidak termasuk tujuan produk. Bot tidak menjamin ketersediaan semua URL, ketepatan semua jawaban AI atau pemulihan setiap pekerjaan setelah restart.
 
-Kotak masuk kegagalan `.errors`, dashboard, `.drive`, `.vault`, Muhayara Radar, Downloader generasi berikutnya, Sticker Universe, `.receipt`, `.redact`, `.wrapped` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
+Dashboard, `.drive`, `.vault`, Muhayara Radar, Downloader generasi berikutnya, Sticker Universe, `.receipt`, `.redact`, `.wrapped` serta pemisahan pekerja ke VPS kedua adalah bahan evaluasi. Konfirmasi keputusan di [rencana aktif](tasks/PLAN.md) sebelum mengubahnya menjadi persyaratan rilis.
 
 Penyusunan tujuan, pengguna, ukuran keberhasilan dan batas lingkup mengacu pada [panduan PRD Atlassian](https://www.atlassian.com/agile/product-management/requirements). Rincian fitur mengikuti repositori ini.

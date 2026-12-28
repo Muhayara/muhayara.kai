@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import { makeBrat } from "../../services/media/brat.js";
 import { runLocalJob, type LocalMedia } from "./local-job.js";
@@ -11,6 +12,7 @@ export function bratCommand(service: LocalMedia, prefix: string, animated: boole
     async run(ctx, _args, raw) {
       const text = raw.trim() || ctx.quoted?.text?.trim();
       if (!text) {
+        markInvalidInput();
         await ctx.reply(`Gunakan ${prefix}${name} halo bro atau balas pesan teks.`);
         return;
       }

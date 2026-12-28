@@ -59,6 +59,7 @@ export function createToImgCommand(
       }
 
       if (!ctx.downloadMedia) {
+        markCommandFailure("belum dikonfigurasi");
         await ctx.reply("⚠️ Pengunduh media belum siap.");
         return;
       }
@@ -70,7 +71,7 @@ export function createToImgCommand(
       }
 
       if (stickerService.isQueueFull) {
-        markCommandFailure();
+        markCommandFailure(new MediaQueueFullError());
         await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
         return;
       }
@@ -176,7 +177,7 @@ export function createToImgCommand(
         await ctx.react("✅").catch(() => {});
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        markCommandFailure();
+        markCommandFailure(err);
         if (err instanceof MediaQueueFullError) {
           await ctx.reply(err.message);
           return;

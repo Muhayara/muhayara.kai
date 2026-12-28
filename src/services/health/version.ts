@@ -24,6 +24,7 @@ function readHead(): Promise<string | undefined> {
 // Capture once at module load. A rebuild can replace the file under a running process.
 const loaded = dev ? undefined : readBuild();
 const startupHead = readHead();
+export const runningBuild = dev ? "dev" : loaded?.commit ?? "unknown";
 const short = (id?: string | null) => id?.slice(0, 10) ?? "n/a";
 
 export function describeVersion(head?: string, disk?: Build, running?: Build, start?: string, development = false) {

@@ -58,7 +58,7 @@ export async function runLocalJob(
     return true;
   } catch (error) {
     if (error instanceof JobCancelledError) throw error;
-    markCommandFailure();
+    markCommandFailure(error);
     const message = error instanceof MediaQueueFullError || error instanceof LocalMediaError || error instanceof DeliveryError
       ? error.message : sending ? "Hasil gagal dikirim ke WhatsApp." : "Gagal memproses media. Periksa format dan isi berkas.";
     await ctx.reply(message);

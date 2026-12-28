@@ -122,7 +122,8 @@ export async function deliverFiles(
   }
   if (confirmed === requested && !partial && !failure) return true;
 
-  markCommandFailure();
+  markCommandFailure(failure === "Antrean penuh" ? new MediaQueueFullError()
+    : failure ? new DeliveryError(definiteFailure ? "rejected" : "unconfirmed") : undefined);
   void ctx.react("❌").catch(() => {});
   const lines = [`WhatsApp mengonfirmasi ${confirmed} dari ${requested + skipped} media.`];
   if (missing.length) lines.push("Gagal diunduh atau diproses • nomor " + missing.join(", "));
@@ -160,7 +161,7 @@ export async function runAndDeliverDownload(params: {
   const label = PLATFORM_LABELS[platform];
 
   if (downloader.isQueueFull) {
-    markCommandFailure();
+    markCommandFailure(new MediaQueueFullError());
     await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
     return false;
   }
@@ -177,7 +178,7 @@ export async function runAndDeliverDownload(params: {
 
   try {
     if (outcome.queueFull) {
-      markCommandFailure();
+      markCommandFailure(new MediaQueueFullError());
       await ctx.reply(MEDIA_QUEUE_FULL_MESSAGE);
       return false;
     }
@@ -201,7 +202,7 @@ export async function runAndDeliverDownload(params: {
       return false;
     }
     if (outcome.files.length === 0 && !outcome.album) {
-      markCommandFailure();
+      markCommandFailure(outcome.errors[0]);
       void ctx.react("❌").catch(() => {});
       const errDetail = outcome.errors[0] ?? `Gagal mengunduh media dari ${label}.`;
       await ctx.reply(`❌ *${label}:* ${errDetail}`);

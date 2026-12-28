@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import { createQr } from "../../services/media/qr.js";
 import { runLocalJob, type LocalMedia } from "../media/local-job.js";
@@ -9,6 +10,7 @@ export function createQrCommand(service: LocalMedia, prefix = "."): Command {
     async run(ctx, _args, raw) {
       const text = raw.trim() || ctx.quoted?.text?.trim();
       if (!text) {
+        markInvalidInput();
         await ctx.reply(`Gunakan ${prefix}qr halo atau balas pesan teks.`);
         return;
       }

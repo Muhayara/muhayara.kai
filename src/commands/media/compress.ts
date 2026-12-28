@@ -1,4 +1,4 @@
-import { preparationNotice } from "../../services/health/command-perf.js";
+import { markInvalidInput, markCommandFailure, preparationNotice } from "../../services/health/command-perf.js";
 import { z } from "zod";
 import { DEFAULT_MAX_INBOUND_MEDIA_BYTES, type Command } from "../../core/types.js";
 import { LocalMediaError } from "../../services/media/local-media.js";
@@ -20,20 +20,24 @@ export function createCompressCommand(service: LocalMedia, prefix = ".", apiKey?
       if (!media || (kind !== "image" && kind !== "video") ||
           !parsed.success || args.length !== flags.size ||
           (kind !== "video" && flags.has("24fps"))) {
+        markInvalidInput();
         await ctx.reply(`Balas foto atau video dengan ${prefix}compress. File dikirim ke CloudConvert. Tambahkan 24fps untuk video atau doc untuk hasil dokumen.`);
         return;
       }
       const video = kind === "video";
       const key = apiKey?.trim();
       if (!key) {
+        markCommandFailure("belum dikonfigurasi");
         await ctx.reply("CloudConvert belum dikonfigurasi. Owner perlu mengisi CLOUDCONVERT_API_KEY.");
         return;
       }
       if ((media.fileLengthBytes ?? 0) > DEFAULT_MAX_INBOUND_MEDIA_BYTES) {
+        markInvalidInput();
         await ctx.reply("Batas media 35 MB.");
         return;
       }
       if (video && (media.seconds ?? 0) > 600) {
+        markInvalidInput();
         await ctx.reply("Gunakan video maksimal 10 menit.");
         return;
       }

@@ -101,7 +101,7 @@ export function createRemoveBgCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        markCommandFailure();
+        markCommandFailure(err);
         void ctx.react("❌").catch(() => {});
         await ctx.reply(`❌ *RemoveBG:* ${err instanceof Error ? err.message : String(err)}`);
       } finally {

@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { extractTargetUrls, runAndDeliverDownload } from "./shared.js";
@@ -14,6 +15,7 @@ export function createYtaCommand(downloader: DownloaderService): Command {
     async run(ctx, _args, rawArgs) {
       const urls = extractTargetUrls(ctx, rawArgs);
       if (urls.length === 0) {
+        markInvalidInput();
         await ctx.reply("⚠️ Masukkan link YouTube. Contoh: `.yta https://youtu.be/xxx`");
         return;
       }

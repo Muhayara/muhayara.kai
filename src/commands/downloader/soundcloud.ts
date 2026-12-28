@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { isAllowedPlatformUrl } from "../../services/downloader/url-guard.js";
@@ -17,6 +18,7 @@ export function createSoundCloudCommand(downloader: DownloaderService): Command 
         isAllowedPlatformUrl(u, "soundcloud"),
       );
       if (urls.length === 0) {
+        markInvalidInput();
         await ctx.reply("Kirim atau reply link trek SoundCloud.\nContoh: `.sc https://soundcloud.com/...`");
         return;
       }

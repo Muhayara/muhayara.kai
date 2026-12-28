@@ -14,7 +14,7 @@ import { mediaFirePart, prepareMediaFire, sharedFile, teraBox } from "../../serv
 import { fetchSticker, renderSticker, stickerType, telegramPack, tikTokPack,
   type Pack, type StickerSource } from "../../services/downloader/sticker-packs.js";
 import { FileTooLargeError } from "../../services/downloader/url-guard.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandFailure, markInvalidInput } from "../../services/health/command-perf.js";
 import { LocalMediaError } from "../../services/media/local-media.js";
 import { readMediaInfo } from "../../services/media/media-info.js";
 import type { StickerService } from "../../services/media/sticker-service.js";
@@ -31,7 +31,8 @@ function wait(ctx: BotContext) {
 
 async function failure(ctx: BotContext, err: unknown, limit: number, progress = "") {
   if (err instanceof JobCancelledError) throw err;
-  markCommandFailure();
+  if (err instanceof LocalMediaError && /^(Tautan tidak valid|Gunakan tautan)/.test(err.message)) markInvalidInput();
+  else markCommandFailure(err);
   const message = err instanceof TempLimitError || err instanceof DeliveryError || err instanceof LocalMediaError || err instanceof MediaQueueFullError ? err.message :
     err instanceof FileTooLargeError ? `File melebihi batas ${limit} MB.` :
     "Sumber tidak dapat diakses atau format tidak cocok. Coba tautan publik lain atau ulangi nanti.";
@@ -57,7 +58,7 @@ export function fileCommand(name: FileCmd, dl: PublicDownloads, prefix: string):
     async run(ctx, args) {
       const api = name === "terabox" && args[0] === "api";
       const link = args[api ? 1 : 0];
-      if (args.length !== (api ? 2 : 1) || !link) { await ctx.reply("Gunakan " + prefix + usage); return; }
+      if (args.length !== (api ? 2 : 1) || !link) { markInvalidInput(); await ctx.reply("Gunakan " + prefix + usage); return; }
       const max = dl.maxWhatsappMb * 1024 * 1024;
       let confirmed = 0;
       let total = 1;
@@ -160,13 +161,14 @@ export function packCommand(name: PackCmd, dl: PublicDownloads, tools: StickerTo
       if (busy.has(key)) { await ctx.reply("Permintaan paket sebelumnya masih berjalan."); return; }
       const api = tg && args[0] === "api";
       const raw = args[api ? 1 : 0];
-      if (!raw) { await ctx.reply("Gunakan " + prefix + usage); return; }
+      if (!raw) { markInvalidInput(); await ctx.reply("Gunakan " + prefix + usage); return; }
       let confirmed = 0;
       busy.add(key);
       try {
         if (/^https?:\/\//i.test(raw) && args.length === (api ? 2 : 1)) {
           packs.delete(key);
           if (tg && !api && !token) {
+            markCommandFailure("belum dikonfigurasi");
             await ctx.reply(`Token Telegram belum disetel. Untuk memakai JereXD, gunakan ${prefix}telesticker api <URL>.`);
             return;
           }
@@ -181,11 +183,12 @@ export function packCommand(name: PackCmd, dl: PublicDownloads, tools: StickerTo
           return;
         }
         const parsed = indexes.safeParse(args);
-        if (!parsed.success) { await ctx.reply("Gunakan " + prefix + usage + ". Maksimal 5 nomor berbeda."); return; }
+        if (!parsed.success) { markInvalidInput(); await ctx.reply("Gunakan " + prefix + usage + ". Maksimal 5 nomor berbeda."); return; }
         const pack = packs.get(key)?.pack;
-        if (!pack) { await ctx.reply(`Belum ada paket aktif di chat ini. Gunakan ${prefix}${name} <URL>.`); return; }
+        if (!pack) { markInvalidInput(); await ctx.reply(`Belum ada paket aktif di chat ini. Gunakan ${prefix}${name} <URL>.`); return; }
         const ids = parsed.data;
         if (new Set(ids).size !== ids.length || ids.some(n => n > pack.items.length)) {
+          markInvalidInput();
           await ctx.reply(`Pilih nomor berbeda dalam rentang 1–${pack.items.length}.`); return;
         }
         try {

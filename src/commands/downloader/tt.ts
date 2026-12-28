@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { isAllowedPlatformUrl } from "../../services/downloader/url-guard.js";
@@ -18,6 +19,7 @@ export function createTikTokCommand(downloader: DownloaderService, defaultPrefix
       const urls = extractTargetUrls(ctx, rawArgs);
 
       if (urls.length === 0) {
+        markInvalidInput();
         await ctx.reply(
           [
             "🎵 *TikTok Downloader Tanpa Watermark*",
@@ -31,6 +33,7 @@ export function createTikTokCommand(downloader: DownloaderService, defaultPrefix
 
       for (const url of urls) {
         if (!isAllowedPlatformUrl(url, "tiktok")) {
+          markInvalidInput();
           await ctx.reply(`⚠️ Bukan link resmi TikTok: ${url}`);
           continue;
         }

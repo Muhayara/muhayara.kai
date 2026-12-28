@@ -82,7 +82,7 @@ export function createHdCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        markCommandFailure();
+        markCommandFailure(err);
         void ctx.react("❌").catch(() => {});
         await ctx.reply(`❌ *AI HD:* ${err instanceof Error ? err.message : String(err)}`);
       } finally {

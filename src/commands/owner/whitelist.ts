@@ -1,3 +1,4 @@
+import { markCommandDenied } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 import type { BotDatabase } from "../../services/db/store.js";
@@ -27,6 +28,7 @@ export function createWhitelistCommand(
     cooldownMs: 0,
     async run(ctx, args) {
       if (ctx.isGroup) {
+        markCommandDenied();
         if (store.isGroupWhitelisted(ctx.chatId)) await ctx.reply("Kelola whitelist melalui DM Owner.");
         return;
       }

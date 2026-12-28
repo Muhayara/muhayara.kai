@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 
@@ -14,6 +15,7 @@ export function createHidetagCommand(audit?: AuditService): Command {
     async run(ctx, _args, rawArgs) {
       const meta = await ctx.group?.getMetadata();
       if (!meta || meta.participants.length === 0) {
+        markCommandFailure();
         await ctx.reply("⚠️ Gagal memuat daftar anggota grup.");
         return;
       }

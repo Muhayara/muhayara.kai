@@ -1,4 +1,4 @@
-import { preparationNotice } from "../../services/health/command-perf.js";
+import { markInvalidInput, markCommandFailure, preparationNotice } from "../../services/health/command-perf.js";
 import { z } from "zod";
 import { DEFAULT_MAX_INBOUND_MEDIA_BYTES, type Command } from "../../core/types.js";
 import { LocalMediaError } from "../../services/media/local-media.js";
@@ -15,15 +15,17 @@ export function createTranscribeCommand(service: LocalMedia, speech: Speech | un
       const media = ctx.media ?? ctx.quoted?.media;
       if (!lang.success || !media || !(media.kind === "audio" || mediaKind(media) === "video" ||
           (media.kind === "document" && /^audio\//i.test(media.mimetype)))) {
+        markInvalidInput();
         await ctx.reply(`Balas VN, audio atau video dengan ${prefix}transcribe [id|en|auto]. Hanya audio yang dikirim ke Groq Whisper.`);
         return;
       }
-      if ((media.seconds ?? 0) > 300) { await ctx.reply(durationError); return; }
+      if ((media.seconds ?? 0) > 300) { markInvalidInput(); await ctx.reply(durationError); return; }
       if ((media.fileLengthBytes ?? 0) > DEFAULT_MAX_INBOUND_MEDIA_BYTES) {
+        markInvalidInput();
         await ctx.reply("Batas media 35 MB.");
         return;
       }
-      if (!speech) { await ctx.reply(speechSetup); return; }
+      if (!speech) { markCommandFailure("belum dikonfigurasi"); await ctx.reply(speechSetup); return; }
       await runLocalJob(ctx, service, "speech", async output => {
         speech.checkAvailability?.();
         const notice = preparationNotice(() => ctx.reply("Menyiapkan audio untuk transkripsi lewat Groq Whisper…")).catch(() => undefined);

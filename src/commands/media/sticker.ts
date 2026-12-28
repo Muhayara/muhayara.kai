@@ -1,6 +1,6 @@
 import { sendConfirmed } from "../../core/delivery.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markInvalidInput, markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command, InboundMediaDescriptor } from "../../core/types.js";
 import {
   extractStickerMediaOverrides,
@@ -45,6 +45,7 @@ export function createStickerCommand(
     async run(ctx, _args, rawArgs) {
       const target = pickStickerSourceMedia(ctx.media, ctx.quoted?.media);
       if (!target) {
+        markInvalidInput();
         await ctx.reply(
           [
             "*Sticker Maker (Default Utuh / Full Tanpa Crop)*",
@@ -59,6 +60,7 @@ export function createStickerCommand(
       }
 
       if (!ctx.downloadMedia) {
+        markCommandFailure("belum dikonfigurasi");
         await ctx.reply("⚠️ Pengunduh media belum siap.");
         return;
       }
@@ -107,7 +109,7 @@ export function createStickerCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        markCommandFailure();
+        markCommandFailure(err);
         void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Sticker Maker:* ${msg}`);

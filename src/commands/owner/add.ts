@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { ParticipatingGroupSummary } from "../../core/connection.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
@@ -335,6 +336,7 @@ export function createAddCommand(
         try {
           groups = await groupProviders.listParticipatingGroups();
         } catch {
+          markCommandFailure();
           await ctx.reply(
             "⚠️ Gagal mengambil daftar grup dari WhatsApp. Pastikan koneksi bot stabil atau ketik `.add` langsung di dalam grup.",
           );

@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 
 type CalcToken =
@@ -308,6 +309,7 @@ export function createCalcCommand(defaultPrefix: string = "."): Command {
           ].join("\n"),
         );
       } catch (err) {
+        markInvalidInput();
         await ctx.reply(`⚠️ *Kalkulator:* ${err instanceof Error ? err.message : String(err)}`);
       }
     },

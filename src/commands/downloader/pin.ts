@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { isAllowedPlatformUrl } from "../../services/downloader/url-guard.js";
@@ -15,6 +16,7 @@ export function createPinCommand(downloader: DownloaderService): Command {
     async run(ctx, _args, rawArgs) {
       const urls = extractTargetUrls(ctx, rawArgs).filter((u) => isAllowedPlatformUrl(u, "pin"));
       if (urls.length === 0) {
+        markInvalidInput();
         await ctx.reply("Kirim atau reply link Pinterest (`pinterest.com` / `pin.it`).\nContoh: `.pin https://pin.it/...`");
         return;
       }

@@ -1,3 +1,4 @@
+import { markInvalidInput, markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { isAllowedPlatformUrl } from "../../services/downloader/url-guard.js";
@@ -26,6 +27,7 @@ export function createSpotifyCommand(
 
       const query = rawArgs.trim() || ctx.quoted?.text?.trim() || "";
       if (!query) {
+        markInvalidInput();
         await ctx.reply(
           `🎵 *Spotify Downloader*\nKirim link track Spotify atau judul lagu:\n• \`${defaultPrefix}spotify https://open.spotify.com/track/...\`\n• \`${defaultPrefix}spotify Tulus Monokrom\``,
         );
@@ -36,6 +38,7 @@ export function createSpotifyCommand(
       const outcome = await downloader.playSong({ userId: ctx.senderId, query });
       try {
         if (outcome.files.length === 0) {
+          markCommandFailure(outcome.errors[0]);
           void ctx.react("❌").catch(() => {});
           await ctx.reply(`❌ *Spotify/Play:* ${outcome.errors[0] ?? "Lagu tidak ditemukan."}`);
           return;

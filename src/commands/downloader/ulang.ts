@@ -6,7 +6,7 @@ import type { Command } from "../../core/types.js";
 import { JobCancelledError } from "../../services/command-jobs.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { requireAccess } from "../../services/group-access.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { currentTrace, markCommandFailure, markInvalidInput } from "../../services/health/command-perf.js";
 import { formatQueueWait, MediaQueueFullError } from "../../services/media-job-queue.js";
 import { sendSingleDownloadedFile } from "./shared.js";
 
@@ -21,13 +21,14 @@ export function createUlangCommand(dl: DownloaderService): Command {
     async run(ctx, args) {
       const parsed = input.safeParse(args);
       if (!parsed.success) {
+        markInvalidInput();
         await ctx.reply("Gunakan `.ulang <kode>` dari laporan album atau `.ulang <kode> 2` untuk nomor 2.");
         return;
       }
       const [id, index] = parsed.data;
       const claim = dl.retries.claim(draftKey(ctx), id, index ? Number(index) : undefined);
       if (!claim) {
-        markCommandFailure();
+        markInvalidInput();
         await ctx.reply("Tiket atau nomor item tidak tersedia untukmu di chat ini.");
         return;
       }
@@ -59,7 +60,7 @@ export function createUlangCommand(dl: DownloaderService): Command {
         } finally { await result.cleanup(); }
       } catch (err) {
         if (err instanceof JobCancelledError || err instanceof MediaQueueFullError) throw err;
-        markCommandFailure();
+        markCommandFailure(err);
         await ctx.reply("Gagal memproses ulang album.");
         return;
       } finally {
@@ -71,7 +72,15 @@ export function createUlangCommand(dl: DownloaderService): Command {
       const numbers = (status?: RetryResult) => claim.sources.map(s => s.sourceIndex)
         .filter(i => results.get(i) === status);
       const sent = numbers("sent").length;
-      if (sent !== claim.sources.length) markCommandFailure();
+      if (sent !== claim.sources.length) {
+        const trace = currentTrace();
+        if (trace) {
+          trace.confirmed = sent;
+          trace.expected = claim.sources.length;
+        }
+        markCommandFailure(full ? new MediaQueueFullError() : numbers("uncertain").length
+          ? new DeliveryError("unconfirmed") : numbers("rejected").length ? new DeliveryError("rejected") : undefined);
+      }
       const lines = [`WhatsApp mengonfirmasi ${sent} dari ${claim.sources.length} item yang diulang.`];
       const detail = (label: string, ids: number[]) => {
         if (ids.length) lines.push(label + " • nomor " + ids.join(", "));

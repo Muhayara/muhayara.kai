@@ -1,4 +1,4 @@
-import { preparationNotice } from "../../services/health/command-perf.js";
+import { markInvalidInput, markCommandFailure, preparationNotice } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import { videoUrl, youtubeText } from "../../services/ai/youtube-text.js";
 import { speechSetup, transcript, type Speech } from "../../services/ai/transcribe.js";
@@ -19,12 +19,13 @@ export function createYtSummaryCommand(service: LocalMedia, ai: Analyzer, speech
       const audio = options[0]?.toLowerCase() === "audio";
       if (audio) options.shift();
       const url = options.length === 1 && videoUrl(options[0]!);
-      if (!url) { await ctx.reply(`Gunakan ${prefix}ytsummary [transcript] [audio] <URL video YouTube>.`); return; }
+      if (!url) { markInvalidInput(); await ctx.reply(`Gunakan ${prefix}ytsummary [transcript] [audio] <URL video YouTube>.`); return; }
       if (!plain && !ai.isConfigured) {
+        markCommandFailure("belum dikonfigurasi");
         await ctx.reply(`Gemini belum dikonfigurasi. Gunakan ${prefix}ytsummary transcript <URL>.`);
         return;
       }
-      if (audio && !speech) { await ctx.reply(speechSetup); return; }
+      if (audio && !speech) { markCommandFailure("belum dikonfigurasi"); await ctx.reply(speechSetup); return; }
       await runLocalJob(ctx, service, audio ? "speech" : "analysis", async output => {
         let text: string;
         if (audio && speech) {
@@ -37,7 +38,10 @@ export function createYtSummaryCommand(service: LocalMedia, ai: Analyzer, speech
         } else {
           text = await fetchText(url, undefined);
         }
-        if (!text) return `Subtitle tidak tersedia. Untuk video maksimal 5 menit, kirim audio ke Groq dengan ${prefix}ytsummary ${plain ? "transcript " : ""}audio ${url}`;
+        if (!text) {
+          markCommandFailure("empty_result");
+          return `Subtitle tidak tersedia. Untuk video maksimal 5 menit, kirim audio ke Groq dengan ${prefix}ytsummary ${plain ? "transcript " : ""}audio ${url}`;
+        }
         if (plain) return transcript(text, output);
         if (text.length > 24000) throw new LocalMediaError(`Teks terlalu panjang untuk diringkas. Gunakan ${prefix}ytsummary transcript <URL>.`);
         return analyze(ai, "summary", text);

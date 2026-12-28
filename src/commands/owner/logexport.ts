@@ -1,3 +1,4 @@
+import { markCommandDenied } from "../../services/health/command-perf.js";
 import { sendConfirmed } from "../../core/delivery.js";
 import { tempPath } from "../../services/active-temp.js";
 import crypto from "node:crypto";
@@ -23,6 +24,7 @@ export function createLogExportCommand(
     cooldownMs: 3_000,
     async run(ctx, args) {
       if (ctx.isGroup) {
+        markCommandDenied();
         await ctx.reply("Laporan audit hanya tersedia lewat DM Owner. Kirim perintah ini di chat pribadi dengan bot.");
         return;
       }

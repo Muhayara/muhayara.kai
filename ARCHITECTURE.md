@@ -103,10 +103,19 @@ Jika hasil kirim tidak pasti, pengingat tetap `unconfirmed` untuk mencegah kirim
 |---|---|---|
 | `DB_PATH` | [BotDatabase](src/services/db/store.ts), SQLite WAL. Identitas, whitelist/blacklist, pengaturan grup, statistik, kuota, audit, referensi sesi AI dan pengingat. | Bertahan. Snapshot terverifikasi mencakup database aplikasi ini. |
 | `AUTH_DB_PATH` atau `AUTH_DIR` | [Penyedia autentikasi](src/core/auth) menyimpan kredensial dan kunci sesi. Driver dipilih oleh `AUTH_STORAGE`. | Bertahan terpisah dari backup aplikasi. Jangan bagikan ke instans lain. |
+| `diagnostics/incidents.db` di direktori induk `DB_PATH` | Penghitung dan insiden tersaring per instans di luar mode self. | Bertahan hingga 30 hari sesuai ruang jurnal. Di luar snapshot aplikasi. |
 | Folder induk `DB_PATH` | `tmp/`, `wa-health.json` serta status `<DB_PATH>.backup-status.json`. Direktori arsip dikendalikan oleh `BACKUP_DIR`. | Status ditulis ulang. Startup menyapu entri temp berumur lebih dari sepuluh menit. |
 | Memori proses | Antrean, tiket, draf, cache media, riwayat performa dan kesehatan provider. | Mulai kosong. Pengguna mungkin perlu mengulang pilihan atau mengirim ulang sumber. |
 
 [active-temp.ts](src/services/active-temp.ts) melindungi file yang masih dipakai dari pembersihan. Gunakan nama acak di direktori instans dan bersihkan di `finally`. Saat draf dipindahkan ke pemrosesan, tandai sudah dikonsumsi sebelum menghapus entri LRU agar callback pembuangan tidak menghapus file aktif.
+
+### Diagnostik perintah
+
+**Jejak perintah.** Di luar mode self, router membuat [ID eksekusi](src/services/health/command-trace.ts) setelah filter awal. Konteks asinkron menghubungkan tahap kerja, percobaan provider, pengiriman dan konfirmasi dengan audit `COMMAND`. Antrean penuh serta pembatalan saat eksekusi juga diaudit. Blok `finally` menulis satu hasil ke [jurnal](src/services/health/incidents.ts). Handler yang menangani sendiri kegagalan harus menandainya secara eksplisit. Bot tidak membaca teks balasan untuk menyimpulkan hasil.
+
+**Jurnal lokal.** SQLite WAL di `diagnostics/incidents.db` di sebelah `bot.db` menghitung hasil per menit, command dan build. Sukses, sukses lewat cadangan, input keliru, penolakan, pembatasan dan pembatalan hanya menambah penghitung. Gagal, parsial, belum terkonfirmasi dan antrean penuh menyimpan jejak individual. Kunci kelompok terdiri dari command, tahap, provider dan kode. Hanya label yang diizinkan, tanpa muatan pesan atau identitas pengguna. [Laporan DM Owner](src/commands/owner/errors.ts) membandingkan periode bergulir dalam WIB, menampilkan tiga kejadian terakhir dan hingga 20 percobaan pada kejadian terbaru. Durasi tahap bisa tumpang tindih. Bukti terbatas pada jalur yang diukur.
+
+**Retensi dan kegagalan.** Pembersihan saat dibuka dan digunakan membuang data di atas 30 hari atau yang tertua saat ruang menipis. Anggaran 32 MiB mencakup WAL, dengan batas basis data 24 MiB dan upaya checkpoint saat WAL mencapai 5 MiB. Ini target operasional, bukan kuota sistem berkas. Gagal tulis membatalkan transaksi jurnal dan menaikkan penghitung terlewat di `.health`. Jika gagal dibuka, percobaan berikutnya paling cepat 60 detik kemudian. Riwayat dimulai saat fitur aktif, tanpa impor audit lama.
 
 ## 5. Integrasi dan batas kepercayaan
 
@@ -118,12 +127,10 @@ Jika hasil kirim tidak pasti, pengingat tetap `unconfirmed` untuk mencegah kirim
 | Gold | [Pemantau Python](gold/README.md) dimulai manual. [Jembatan lokal](src/services/gold.ts) memakai Unix socket dan memeriksa tujuan grup serta komunitas. Mode self tidak membuka jembatan ini. |
 | Audit dan kesehatan | [AuditService](src/services/audit/audit-service.ts) menyimpan peristiwa SQLite. [CommandPerf](src/services/health/command-perf.ts) menyimpan sampel proses. [ProviderMetrics](src/services/downloader/provider-metrics.ts) mencakup jalur yang diinstrumentasi. Jangan menafsirkan statistik sebagai rekaman lengkap semua percobaan. |
 
-**Kesenjangan yang diketahui.** Di router, jalur antrean penuh dan pembatalan dapat keluar sebelum audit akhir. Sebagian handler menangani kesalahan sendiri. Satu baris audit command belum menjelaskan seluruh rantai kegagalan. Kotak masuk `.errors` masih usulan.
-
 ## 6. Startup, penghentian dan perubahan kode
 
 - Saat startup, [parser konfigurasi](src/config/env.ts) memuat dotenv dan memvalidasi nilai. Aplikasi menyiapkan direktori, store, audit, registry, layanan, Gold bila aktif, scheduler dan koneksi. Sesi yang sudah tertaut dikenali lewat `hasEstablishedWaSession`. Nilai `registered` saja tidak cukup.
-- Pada SIGINT atau SIGTERM, aplikasi berhenti menerima pesan, menghentikan scheduler, menutup Gold dan memberi waktu hingga 12 detik untuk menuntaskan pekerjaan dan pengiriman. Selanjutnya koneksi ditutup dan WAL aplikasi di-checkpoint. Kedua unit memberi 15 detik sebelum penghentian paksa.
+- Pada SIGINT atau SIGTERM, aplikasi berhenti menerima pesan, menghentikan scheduler, menutup Gold dan memberi waktu hingga 12 detik untuk menuntaskan pekerjaan dan pengiriman. Selanjutnya koneksi dan jurnal insiden ditutup, lalu WAL aplikasi di-checkpoint. Kedua unit memberi 15 detik sebelum penghentian paksa.
 - Koneksi sementara dapat disambungkan ulang. Logout sesi tertaut (401) dan penggantian koneksi (440) dapat mengakhiri proses dengan kode 42. Unit mencegah restart otomatis untuk kode ini. Lihat [penanganan gangguan](DEPLOY.md#7-penanganan-gangguan).
 
 ### Saat menambah command

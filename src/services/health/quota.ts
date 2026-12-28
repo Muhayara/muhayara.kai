@@ -1,3 +1,4 @@
+import { currentTrace } from "./command-perf.js";
 import { requireAccess } from "../group-access.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -19,12 +20,16 @@ const scope = new AsyncLocalStorage<{ quota: ApiQuota; id: string }>();
 
 export function reserveRequest(service: Service, step = "main") {
   requireAccess();
+  const trace = currentTrace();
+  if (trace) trace.api = names[service];
   const current = scope.getStore();
   if (current) current.quota.reserve(service, current.id, step);
 }
 
 export function rateLimited(service: Service, retry?: string | null) {
   const now = Date.now();
+  const trace = currentTrace();
+  if (trace) trace.code = "http_429";
   const seconds = Number(retry);
   const after = seconds > 0 ? seconds * 1000 : retry ? Date.parse(retry) - now : NaN;
   const delay = Number.isFinite(after) && after > 0 ? Math.min(after, 86400_000) : 60_000;

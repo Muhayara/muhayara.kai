@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import { onAccessRevoked, requireAccess } from "../../services/group-access.js";
 import type { PdfApi } from "../../services/media/ilovepdf.js";
 import { z } from "zod";
@@ -97,6 +98,7 @@ export class PdfBatches {
     const remote = text === "selesai api" || (photo && text === "api");
     const arg = remote ? (text === "api" ? "" : "selesai") : text;
     if (remote && !this.api) {
+      markCommandFailure("belum dikonfigurasi");
       await ctx.reply("iLoveAPI belum dikonfigurasi. Gunakan perintah tanpa api.");
       return;
     }

@@ -1,3 +1,5 @@
+import { currentTrace, measure } from "../health/command-perf.js";
+import { failureCode } from "../health/command-trace.js";
 import { createHash } from "node:crypto";
 import { open, stat, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -86,7 +88,9 @@ async function verifiedInfo(key: string, partBytes: number) {
   return { key, name: info.filename, bytes: info.size, sha256: info.hash.toLowerCase() };
 }
 
-async function resolvePublicLink(endpoint: string, page: string) {
+async function resolvePublicLink(provider: string, endpoint: string, page: string, schema: z.ZodType) {
+  const started = performance.now();
+  let code = "unknown";
   requireAccess();
   const api = new URL(endpoint);
   api.searchParams.set("url", page);
@@ -95,37 +99,49 @@ async function resolvePublicLink(endpoint: string, page: string) {
       allowedRedirectDomains: [api.hostname], maxRedirects: 0, timeoutMs: 5000,
     });
     if (!response.ok) {
+      code = "http_" + response.status;
       await response.body?.cancel();
       return null;
     }
-    return await readProviderJson(response, 128 * 1024);
-  } catch {
+    const payload = await readProviderJson(response, 128 * 1024);
+    code = schema.safeParse(payload).success ? "ok" : "empty";
+    return payload;
+  } catch (error) {
     requireAccess();
+    code = failureCode(error);
     return null;
+  } finally {
+    currentTrace()?.attempt(provider, performance.now() - started, code, true);
   }
 }
 
 async function resolveMediaFireCdn(key: string, backup?: MediaFireBackup) {
   const page = "https://www.mediafire.com/file/" + key + "/";
-  const first = prexzyFile.safeParse(await resolvePublicLink("https://prexzyapis.com/download/mediafire", page));
+  const first = prexzyFile.safeParse(await resolvePublicLink("Prexzy", "https://prexzyapis.com/download/mediafire", page, prexzyFile));
   if (first.success) {
     if (first.data.file_key !== key) throw new LocalMediaError("ID cadangan tidak cocok dengan file MediaFire.");
     return mediaFireCdn(first.data.download_url);
   }
-  const david = davidFile.safeParse(await resolvePublicLink("https://apis.davidcyriltech.my.id/mediafire", page));
+  const david = davidFile.safeParse(await resolvePublicLink("DavidCyrilTech", "https://apis.davidcyriltech.my.id/mediafire", page, davidFile));
   if (david.success) return mediaFireCdn(david.data.downloadLink);
   // BTCH can return HTTP 200 and { status: true } without a download URL.
-  const next = btchFile.safeParse(await resolvePublicLink("https://backend1.tioo.eu.org/api/downloader/mediafire", page));
+  const next = btchFile.safeParse(await resolvePublicLink("BTCH", "https://backend1.tioo.eu.org/api/downloader/mediafire", page, btchFile));
   if (next.success) return mediaFireCdn(next.data.url);
   if (!backup) return;
   requireAccess();
-  const last = jereFile.safeParse(await backup("mediafire", page).catch(() => null));
+  const started = performance.now();
+  let code = "empty";
+  const last = jereFile.safeParse(await backup("mediafire", page).catch(error => {
+    code = failureCode(error);
+    return null;
+  }));
+  currentTrace()?.attempt("JereXD", performance.now() - started, last.success ? "ok" : code, true);
   requireAccess();
   if (last.success) return mediaFireCdn(last.data.data.link);
 }
 
 async function mediaFireBackup(key: string, partBytes: number, backup?: MediaFireBackup): Promise<MediaFireSource> {
-  const info = await verifiedInfo(key, partBytes);
+  const info = await measure("metadata", () => verifiedInfo(key, partBytes));
   safeFileName(info);
   const url = await resolveMediaFireCdn(key, backup);
   if (!url)
@@ -147,12 +163,15 @@ async function mediaFire(raw: string, partBytes: number, backup?: MediaFireBacku
     link.host = "www.mediafire.com";
     link.pathname = "/file/" + key + "/";
   }
+  const started = performance.now();
   const { response } = await safeFetchFollowingRedirects(link.href, { allowedRedirectDomains: mf, timeoutMs: 15000 });
   if (response.status !== 429 && response.headers.get("cf-mitigated") === "challenge") {
     await response.body?.cancel().catch(() => {});
+    currentTrace()?.attempt("MediaFire", performance.now() - started, "verification", false);
     return mediaFireBackup(key, partBytes, backup);
   }
   if (!response.ok || !response.body) {
+    currentTrace()?.attempt("MediaFire", performance.now() - started, "http_" + response.status, false);
     await response.body?.cancel();
     if (response.status === 429) throw new LocalMediaError("MediaFire membatasi permintaan. Coba lagi nanti.");
     if (response.status === 403) throw new LocalMediaError("MediaFire menolak akses. Periksa izin berbagi file.");

@@ -1,4 +1,4 @@
-import { preparationNotice } from "../../services/health/command-perf.js";
+import { markInvalidInput, markCommandFailure, preparationNotice } from "../../services/health/command-perf.js";
 import { computeQueue } from "../../services/media/resources.js";
 import type { Command } from "../../core/types.js";
 import { analyze, type Analyzer } from "../../services/ai/analyze.js";
@@ -13,10 +13,11 @@ export function createImgPromptCommand(service: LocalMedia, ai: Analyzer, prefix
     async run(ctx) {
       const media = ctx.media ?? ctx.quoted?.media;
       if (!media || mediaKind(media) !== "image") {
+        markInvalidInput();
         await ctx.reply(`Balas foto dengan ${prefix}imgprompt. Foto akan dikirim ke Gemini.`);
         return;
       }
-      if (!ai.isConfigured) { await ctx.reply("Gemini belum dikonfigurasi."); return; }
+      if (!ai.isConfigured) { markCommandFailure("belum dikonfigurasi"); await ctx.reply("Gemini belum dikonfigurasi."); return; }
       await runLocalJob(ctx, service, "analysis", () => withInput(ctx, media, async file => {
         const { photo, info: meta } = await readPhoto(file);
         const render = () => photo.resize({ width: 1280, height: 1280, fit: "inside", withoutEnlargement: true })

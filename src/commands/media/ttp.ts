@@ -49,7 +49,7 @@ export function createTtpCommand(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        markCommandFailure();
+        markCommandFailure(err);
         void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Stiker Teks:* ${msg}`);

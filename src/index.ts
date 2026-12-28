@@ -83,6 +83,9 @@ import { createWmCommand } from "./commands/media/wm.js";
 import { createAddCommand } from "./commands/owner/add.js";
 import { createBackupCommand } from "./commands/owner/backup.js";
 import { createBlacklistCommand } from "./commands/owner/blacklist.js";
+import { createErrorsCommand } from "./commands/owner/errors.js";
+import { runningBuild } from "./services/health/version.js";
+import { IncidentJournal } from "./services/health/incidents.js";
 import { createHealthCommand } from "./commands/owner/health.js";
 import { createLogExportCommand } from "./commands/owner/logexport.js";
 import { createLogsCommand } from "./commands/owner/logs.js";
@@ -175,7 +178,10 @@ async function main(): Promise<void> {
   const registry = new CommandRegistry({ enabledCommands: env.enabledCommands });
   const resources = new ResourceMonitor(env);
   const mediaCapacity = new MediaCapacity(256 * 1024 * 1024, 6, env.maxMediaMb * 1024 * 1024);
+  const incidents = isSelfMode ? undefined : new IncidentJournal(
+    env.dbPath === ":memory:" ? ":memory:" : path.join(dataRoot, "diagnostics", "incidents.db"), runningBuild);
   const router = new CommandRouter({
+    incidents,
     mediaCapacity,
     dailyLimits: env.dailyLimits,
     preflight: (name, args, ctx) => resources.check(name, args, ctx.media ?? ctx.quoted?.media ?? undefined),
@@ -292,10 +298,12 @@ async function main(): Promise<void> {
       }),
     );
   }
+  if (incidents) registry.register(createErrorsCommand(incidents, tmpRoot, trigger => registry.get(trigger)?.name));
   registry.register(createLogsCommand(audit, defaultPrefix));
   registry.register(createLogExportCommand(audit, tmpRoot, defaultPrefix));
   registry.register(createHealthCommand(healthService, audit, defaultPrefix, router.perf,
-    trigger => registry.get(trigger)?.name, () => downloader.providerReport(), () => router.quota.report()));
+    trigger => registry.get(trigger)?.name, () => downloader.providerReport(), () => router.quota.report(),
+    incidents && (() => incidents.health())));
 
   // 2. Multi-Platform Downloader Commands (11 Platforms + Instant Song Play)
   registry.register(createDlCommand(downloader));
@@ -462,6 +470,7 @@ async function main(): Promise<void> {
       const drained = await connection.sender.drain(12_000, Promise.all([commands, reminders, goldClosed]));
       if (!drained) logger.warn("Tenggat shutdown tercapai. Pengiriman tanpa konfirmasi tidak diulang.");
       await connection.stop();
+      incidents?.close();
       store.checkpointAndClose();
       logger.info({ exitCode, drained }, "Shutdown selesai.");
       process.exit(exitCode);

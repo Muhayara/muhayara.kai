@@ -213,6 +213,12 @@ git rev-parse HEAD && /usr/bin/node -p "require('./dist/build-info.json').commit
 
 ## 5. Backup dan pemantauan
 
+### Jurnal insiden Bot 1 dan Bot 2
+
+Tidak ada dependensi, kunci atau migrasi `bot.db` tambahan. Bila memakai daftar `ENABLED_COMMANDS`, sertakan `errors` untuk mengakses laporan. Di luar mode self, proses membuat `diagnostics/incidents.db` di direktori induk `DB_PATH` (umumnya `data/` atau `data/dev/`). Pastikan akun layanan dapat menulis direktori ini. Sediakan sekitar 32 MiB termasuk WAL, ditambah ruang kerja ekspor. Jurnal terpisah dari snapshot `bot.db` dan tidak dipulihkan oleh prosedur backup biasa.
+
+Setelah rilis, periksa `.health` dan `.errors` lewat DM Owner. Jurnal baru dapat kosong. Jika catatan terlewat bertambah, periksa izin direktori, ruang disk dan proses yang menahan SQLite. Jangan hapus berkas WAL atau SHM saat aktif. Jumlah terlewat dimulai ulang saat restart. Tidak ada notifikasi otomatis per insiden.
+
 ### Snapshot lokal dan Google Drive
 
 [backup-db.sh](scripts/backup-db.sh) mengambil snapshot SQLite dengan `VACUUM INTO` saat bot aktif, mengompres lalu [memverifikasi](scripts/verify-backup.mjs) hasil sebelum memublikasikan arsip, merotasi salinan lokal dan mengunggahnya. Bawaan menyimpan empat arsip lokal. Setelah upload berhasil, skrip mencoba membersihkan arsip `bot-*.db.gz` berusia lebih dari 35 hari di tujuan.

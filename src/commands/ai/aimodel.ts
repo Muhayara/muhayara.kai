@@ -1,3 +1,4 @@
+import { markCommandFailure, markCommandDenied } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import {
   GEMINI_THINKING_LEVELS,
@@ -51,6 +52,7 @@ export function createAiModelCommand(ai: AiService, defaultPrefix: string = ".")
       }
 
       if (!ctx.isOwner) {
+        markCommandDenied();
         await ctx.reply("⛔ Hanya *Owner* yang dapat mengganti model atau thinking level AI bot.");
         return;
       }
@@ -92,6 +94,7 @@ export function createAiModelCommand(ai: AiService, defaultPrefix: string = ".")
             `✅ Level thinking AI diatur ke: *\`${res.level}\`* _(efektif pada \`${ai.getActiveModel()}\`: \`${res.effectiveForActiveModel}\`)_${adjustedNote}`,
           );
         } catch (err) {
+          markCommandFailure(err);
           const msg = err instanceof Error ? err.message : String(err);
           await ctx.reply(`⚠️ ${msg}`);
         }
@@ -108,6 +111,7 @@ export function createAiModelCommand(ai: AiService, defaultPrefix: string = ".")
           `✅ Model AI aktif berhasil diubah ke: *\`${updated.model}\`* _(think: \`${effectiveThink}\`)_${note}`,
         );
       } catch (err) {
+        markCommandFailure(err);
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(
           `⚠️ ${msg}\nKetik \`${defaultPrefix}aimodel\` untuk melihat ID model yang valid.`,

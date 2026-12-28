@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
 import { isAllowedPlatformUrl } from "../../services/downloader/url-guard.js";
@@ -15,6 +16,7 @@ export function createCapcutCommand(downloader: DownloaderService): Command {
     async run(ctx, _args, rawArgs) {
       const urls = extractTargetUrls(ctx, rawArgs).filter((u) => isAllowedPlatformUrl(u, "capcut"));
       if (urls.length === 0) {
+        markInvalidInput();
         await ctx.reply("Kirim atau reply link template CapCut.\nContoh: `.capcut https://www.capcut.com/t/...`");
         return;
       }

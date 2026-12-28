@@ -1,4 +1,6 @@
 import { accessRevoked, groupAccess, requireAccess } from "../services/group-access.js";
+import type { IncidentJournal } from "../services/health/incidents.js";
+import { CommandTrace } from "../services/health/command-trace.js";
 import { ApiQuota } from "../services/health/quota.js";
 import { CommandPerf, commandAuditId, commandFailed, markCommandFailure } from "../services/health/command-perf.js";
 import { withTempFiles } from "../services/active-temp.js";
@@ -16,6 +18,7 @@ import type { CommandRegistry } from "./registry.js";
 import type { BotContext, Command } from "./types.js";
 
 export interface CommandRouterOptions {
+  readonly incidents?: IncidentJournal;
   readonly mediaCapacity?: MediaCapacity;
   readonly prefixes: readonly string[];
   readonly accessMode: AccessMode;
@@ -30,6 +33,7 @@ export interface CommandRouterOptions {
 }
 
 export class CommandRouter {
+  private readonly incidents?: IncidentJournal;
   readonly quota: ApiQuota;
   readonly jobs = new CommandJobs();
   readonly perf = new CommandPerf();
@@ -54,6 +58,7 @@ export class CommandRouter {
     this.registry = options.registry;
     this.store = options.store;
     this.quota = new ApiQuota(options.store, options.dailyLimits);
+    this.incidents = options.incidents;
     this.audit = options.audit;
     this.preflight = options.preflight;
     this.mediaCapacity = options.mediaCapacity;
@@ -89,10 +94,22 @@ export class CommandRouter {
     const grant = managedDm ? this.store.grants.capture(ctx.senderId)
       : ctx.isGroup && !control ? this.store.grants.capture(ctx.chatId) : undefined;
     const rawArgs = withoutPrefix.slice(parts[0]!.length).trim();
-    return groupAccess.run(grant, () => this.execute(ctx, command, matchedPrefix, parts, rawArgs));
+    return groupAccess.run(grant, async () => {
+      const trace = this.incidents ? new CommandTrace(command.name) : undefined;
+      // The gate stays closed until all access and throttle checks pass.
+      if (trace) trace.outcome = "denied";
+      try {
+        await this.execute(ctx, command, matchedPrefix, parts, rawArgs, trace);
+      } finally {
+        if (trace) {
+          if (accessRevoked()) trace.outcome = "denied";
+          this.incidents?.record(trace);
+        }
+      }
+    });
   }
 
-  private async execute(ctx: BotContext, command: Command, matchedPrefix: string, parts: string[], rawArgs: string): Promise<void> {
+  private async execute(ctx: BotContext, command: Command, matchedPrefix: string, parts: string[], rawArgs: string, trace?: CommandTrace): Promise<void> {
     const cmdLabel = matchedPrefix + command.name;
 
     // 1. Access Mode Gate (strangers are ignored silently on WA, logged in AAA audit + triggers owner alert on 5x/10m)
@@ -147,6 +164,7 @@ export class CommandRouter {
         (ts) => now - ts < this.antiSpamWindowMs,
       );
       if (timestamps.length >= this.antiSpamMax) {
+        if (trace) trace.outcome = "limited";
         this.logger?.warn({ cmd: command.name }, "Rate-limited oleh anti-spam.");
         this.audit?.record({
           actorId: ctx.senderId,
@@ -214,6 +232,7 @@ export class CommandRouter {
       const cdKey = `${ctx.senderId}:${command.name}`;
       const expiresAt = this.cooldownMap.get(cdKey) ?? 0;
       if (now < expiresAt) {
+        if (trace) trace.outcome = "limited";
         const waitSec = Math.ceil((expiresAt - now) / 1000);
         await ctx.reply(`⏳ Tunggu ${waitSec} detik sebelum memakai perintah ini lagi.`);
         return;
@@ -222,6 +241,7 @@ export class CommandRouter {
     }
 
     // 5. Safe Execution
+    if (trace) trace.outcome = "ok";
     const args = parts.slice(1);
     const trigger = parts[0]!.toLowerCase();
     const startedAt = Date.now();
@@ -242,11 +262,15 @@ export class CommandRouter {
             try {
               issue = this.quota.check(command.name, args, !!(ctx.media ?? ctx.quoted?.media), ctx)
                 ?? (this.preflight && await this.preflight(command.name, args, ctx));
-              if (token && this.checkingYoutube.get(owner) !== token) return true;
+              if (token && this.checkingYoutube.get(owner) !== token) {
+                if (trace) trace.outcome = "cancelled";
+                return true;
+              }
             } finally {
               if (token && this.checkingYoutube.get(owner) === token) this.checkingYoutube.delete(owner);
             }
             if (issue) {
+              if (trace) trace.code = "preflight";
               markCommandFailure();
               await ctx.reply(issue);
               return true;
@@ -261,7 +285,7 @@ export class CommandRouter {
             return commandFailed();
           })),
         ),
-        ctx.receivedAtMonotonicMs,
+        ctx.receivedAtMonotonicMs, trace,
       );
       const durationMs = Date.now() - startedAt;
       if (!failed) this.store.incrementCommandStat(command.name);
@@ -272,7 +296,7 @@ export class CommandRouter {
         target: cmdLabel,
         status: failed ? "failed" : "ok",
         severity: failed ? "warning" : "info",
-        detail: { durationMs, category: command.category, ...(auditId ? { auditId } : {}) },
+        detail: { durationMs, category: command.category, ...(trace && { execution: trace.id, outcome: trace.result().outcome }), ...(auditId ? { auditId } : {}) },
       });
       this.logger?.info(
         { cmd: command.name, durationMs },
@@ -280,6 +304,16 @@ export class CommandRouter {
       );
     } catch (err) {
       if (accessRevoked()) return;
+      trace?.fail(err);
+      if (err instanceof MediaQueueFullError || err instanceof JobCancelledError) {
+        this.audit?.record({
+          actorId: ctx.senderId, actorName: ctx.pushName, action: "COMMAND", target: cmdLabel,
+          status: err instanceof MediaQueueFullError ? "limited" : "blocked",
+          severity: err instanceof MediaQueueFullError ? "warning" : "info",
+          detail: { durationMs: Date.now() - startedAt, category: command.category, execution: trace?.id,
+            outcome: err instanceof MediaQueueFullError ? "full" : "cancelled" },
+        });
+      }
       if (err instanceof MediaQueueFullError) {
         await ctx.reply(err.message).catch(() => {});
         return;
@@ -297,7 +331,7 @@ export class CommandRouter {
         target: cmdLabel,
         status: "failed",
         severity: "error",
-        detail: { durationMs, category: command.category, err: message },
+        detail: { durationMs, category: command.category, execution: trace?.id, outcome: trace?.result().outcome, err: message },
       });
       this.logger?.error({ cmd: command.name, err: message }, "Command gagal");
       await ctx.reply(err instanceof DeliveryError ? err.message : "⚠️ Terjadi kesalahan saat menjalankan perintah.").catch(() => {});

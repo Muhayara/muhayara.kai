@@ -1,5 +1,5 @@
 import { JobCancelledError } from "../../services/command-jobs.js";
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markInvalidInput, markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AiService } from "../../services/ai/ai-service.js";
 
@@ -46,6 +46,7 @@ export function createTranslateCommand(aiService: AiService, defaultPrefix: stri
     async run(ctx, args, rawArgs) {
       const firstToken = (args[0] ?? "").trim();
       if (!firstToken) {
+        markInvalidInput();
         await ctx.reply(
           [
             "🌐 *Penerjemah Multibahasa Instan*",
@@ -78,6 +79,7 @@ export function createTranslateCommand(aiService: AiService, defaultPrefix: stri
       }
 
       if (!sourceText) {
+        markInvalidInput();
         await ctx.reply(
           `⚠️ Masukkan teks atau *reply* pesan yang ingin diterjemahkan. Contoh: \`${defaultPrefix}tr id Good morning\``,
         );
@@ -95,7 +97,7 @@ export function createTranslateCommand(aiService: AiService, defaultPrefix: stri
         await ctx.reply(`🌐 *Terjemahan (${targetLang}):*\n${translated}`);
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        markCommandFailure();
+        markCommandFailure(err);
         void ctx.react("❌").catch(() => {});
         await ctx.reply(`❌ *Translate:* ${err instanceof Error ? err.message : String(err)}`);
       }

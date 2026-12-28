@@ -1,3 +1,4 @@
+import { markCommandDenied } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import {
   formatJakartaTimestamp,
@@ -59,6 +60,7 @@ export function createLogsCommand(audit: AuditService, defaultPrefix: string = "
     cooldownMs: 0,
     async run(ctx, args) {
       if (ctx.isGroup) {
+        markCommandDenied();
         await ctx.reply("Laporan audit hanya tersedia lewat DM Owner. Kirim perintah ini di chat pribadi dengan bot.");
         return;
       }

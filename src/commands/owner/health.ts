@@ -15,6 +15,7 @@ export function createHealthCommand(
   resolveCommand?: (trigger: string) => string | undefined,
   providerReport?: () => string,
   quotaReport?: () => string,
+  journalReport?: () => string,
 ): Command {
   return {
     name: "health",
@@ -88,6 +89,7 @@ export function createHealthCommand(
       const lines: string[] = [
         "🩺 *HEALTH CHECK OPERASIONAL BOT*",
         verdictHeader,
+        ...(journalReport ? [journalReport()] : []),
       ];
 
       if (r.reasons.length > 0) {

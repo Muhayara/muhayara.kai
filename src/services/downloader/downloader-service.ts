@@ -4,7 +4,7 @@ import { DownloadBudget, workspace, TempLimitError } from "./temp-budget.js";
 import { computeQueue } from "../media/resources.js";
 import { ProviderMetrics, noProviderResult } from "./provider-metrics.js";
 import { JobCancelledError } from "../command-jobs.js";
-import { measure } from "../health/command-perf.js";
+import { currentTrace, measure } from "../health/command-perf.js";
 import { protectDraft, releaseDraft, tempPath } from "../active-temp.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -203,6 +203,11 @@ export class DownloaderService {
   }
 
   public recordDelivery(userId: string, platform: DownloadPlatform | "mediafire" | "terabox" | "ttsticker" | "telesticker", confirmed: number, total: number, partial: boolean): void {
+    const trace = currentTrace();
+    if (trace) {
+      trace.confirmed += confirmed;
+      trace.expected += total;
+    }
     const complete = total > 0 && confirmed === total && !partial;
     if (complete) this.store.incrementDownloadStat(userId, platform);
     this.audit?.record({
@@ -211,7 +216,7 @@ export class DownloaderService {
       target: platform,
       status: complete ? "ok" : "failed",
       severity: complete ? "info" : "warning",
-      detail: { platform, confirmed, total, delivery: complete ? "confirmed" : confirmed ? "partial" : "unconfirmed" },
+      detail: { platform, confirmed, total, execution: trace?.id, delivery: complete ? "confirmed" : confirmed ? "partial" : "unconfirmed" },
     });
   }
 
@@ -225,14 +230,14 @@ export class DownloaderService {
 
   public async analyzeYoutube(url: string, onWaiting?: (id: string) => unknown, signal?: AbortSignal) {
     const canonical = canonicalYoutubeUrl(url);
-    const info = await this.metadata.lookup(canonical, sharedSignal => this.metrics.run("metadata", () => analyzeYoutubeVideo({
+    const info = await measure("metadata", () => this.metadata.lookup(canonical, sharedSignal => this.metrics.run("metadata", () => analyzeYoutubeVideo({
       signal: sharedSignal,
       hasBackup: this.jerexdPool.hasKeys,
       logger: this.logger,
       health: this.jerexdPool.health,
       url: canonical,
       cookiesDir: this.env.cookiesDir,
-    })), onWaiting, signal);
+    })), onWaiting, signal));
     return { ...info, url };
   }
 

@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { BotDatabase } from "../../services/db/store.js";
 
@@ -14,6 +15,7 @@ export function createGroupInfoCommand(store: BotDatabase, defaultPrefix: string
     async run(ctx) {
       const meta = await ctx.group?.getMetadata();
       if (!meta) {
+        markCommandFailure();
         await ctx.reply("⚠️ Gagal memuat informasi grup dari WhatsApp.");
         return;
       }

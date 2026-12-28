@@ -1,3 +1,4 @@
+import { markInvalidInput, markCommandFailure } from "../../services/health/command-perf.js";
 import { deliverFiles } from "./shared.js";
 import type { Command } from "../../core/types.js";
 import type { DownloaderService } from "../../services/downloader/downloader-service.js";
@@ -17,6 +18,7 @@ export function createPlayCommand(
     async run(ctx, _args, rawArgs) {
       const query = rawArgs.trim() || ctx.quoted?.text?.trim() || "";
       if (!query) {
+        markInvalidInput();
         await ctx.reply(
           [
             "🎵 *Pencarian & Pengunduh Lagu Instan*",
@@ -35,6 +37,7 @@ export function createPlayCommand(
 
       try {
         if (outcome.files.length === 0) {
+          markCommandFailure(outcome.errors[0]);
           void ctx.react("❌").catch(() => {});
           await ctx.reply(`❌ *Play:* ${outcome.errors[0] ?? "Gagal mengunduh lagu."}`);
           return;

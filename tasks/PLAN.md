@@ -2,7 +2,7 @@
 
 **Acuan perencanaan untuk semua agen AI.** Dokumen ini menggabungkan dua rancangan pada 27 Desember 2026. Lihat [progres](progress.md) untuk pekerjaan berjalan, [PRD](../PRD.md) untuk fitur aktif dan [backlog](backlog.md) untuk ide yang ditunda.
 
-Semua fitur baru di sini masih berupa usulan. Implementasi menunggu persetujuan pengguna. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum menentukan prioritas.
+Prioritas 53 (ID eksekusi dan status hasil) serta 54 (kotak masuk insiden) sudah diterapkan lokal untuk uji Bot 2. Fitur baru lainnya menunggu persetujuan pengguna. Nomor bab hanya untuk navigasi. Lihat [ketergantungan](#9-ketergantungan) dan [keputusan yang masih terbuka](#10-yang-belum-diputuskan) sebelum menentukan prioritas.
 
 ## 0. Keputusan dan batasan
 
@@ -39,21 +39,21 @@ Empat hal ini dipakai lebih dari satu fitur, jadi cukup dibuat sekali.
 
 | Fondasi | Dipakai oleh | Sudah ada | Yang kurang |
 |---|---|---|---|
-| ID eksekusi dan status hasil | `.errors`, dashboard, downloader, `.wrapped` | Audit `COMMAND`, `markCommandFailure`, `.health perf` (100 sampel per command, di RAM) | ID yang menyambungkan provider dan pengiriman, status yang lebih rinci, simpanan lintas restart |
+| 53 · ID eksekusi dan status hasil | `.errors`, dashboard, downloader, `.wrapped` | ID eksekusi, hasil akhir, audit, tahapan, jurnal SQLite dan `.health perf` | Setiap handler baru perlu menandai kegagalan yang ditangani sendiri |
 | Antrean dan batas sumber daya | `.drive`, `.vault`, downloader, `.redact` | `MediaCapacity`, `DownloadBudget` (256 MiB), giliran per chat | Aturan untuk transfer besar dan proses `rclone` |
 | Konfirmasi dua langkah | Hapus dan bagikan Drive, hapus Vault, kirim Radar | Belum ada yang umum | Kode 60 detik, terikat pengirim dan chat, sekali pakai |
 | Indeks pencarian | Drive, Vault, stiker | SQLite bawaan Node | Tabel FTS5 beserta pengisiannya |
 
 Dua hal dari kode yang perlu diperhatikan:
 
-- Saat antrean media penuh, router membalas pengguna tetapi tidak mencatat audit. Kegagalan jenis ini belum akan terlihat di laporan.
+- Antrean penuh masuk audit dan jurnal. Pembatalan dihitung terpisah dari kegagalan.
 - `permission: "owner"` tidak membatasi ke DM. Semua command sensitif (`.errors`, `.drive`, `.vault`) harus menolak grup sendiri, seperti `.backup`.
 
 ## 3. Pemantauan
 
 ### 3.1 `.errors`, kotak masuk insiden
 
-Tujuan: dalam dua menit terlihat apa yang paling sering gagal, penyebab yang sudah terbukti, dan perbaikan berikutnya.
+**Prioritas 54, diterapkan lokal.** Dalam dua menit Owner perlu bisa melihat apa yang paling sering gagal, penyebab yang sudah terbukti, dan perbaikan berikutnya.
 
 | Perintah di DM Owner | Hasil |
 |---|---|
@@ -66,7 +66,7 @@ Tujuan: dalam dua menit terlihat apa yang paling sering gagal, penyebab yang sud
 
 Tidak ada DM otomatis per error atau ringkasan terjadwal secara default. Peringatan keamanan yang sudah ada tetap jalan. Laporan hanya ke DM Owner (PN maupun LID).
 
-**Penyimpanan.** Usulan `data/diagnostics/incidents.db`: satu baris per eksekusi bermasalah, beberapa baris tahapan, dan penghitung permintaan per command per hari. Batas awal 30 hari atau 32 MiB (ukur juga WAL). Alternatif lebih sederhana: pakai tabel audit yang ada (retensi 90 hari) dan buat ekspor terfilter.
+**Penyimpanan.** Jurnal SQLite terpisah di `diagnostics/incidents.db` di samping database aplikasi. Satu baris per eksekusi bermasalah, penghitung per menit dan retensi hingga 30 hari dengan anggaran 32 MiB termasuk WAL. Lihat [arsitektur](../ARCHITECTURE.md) dan [uji penerimaan](../tests/services/incidents.test.ts).
 
 **Aturan hitung**
 
@@ -319,7 +319,7 @@ Ini bukan jadwal. Gunakan untuk melihat apa yang ikut dikerjakan saat memilih sa
 
 | Fitur | Butuh lebih dulu | Bisa berdiri sendiri |
 |---|---|---|
-| `.errors` | ID eksekusi dan status hasil | Ya |
+| `.errors` | 53 · ID eksekusi dan status hasil | Ya |
 | Dashboard | Sumber datanya (`.errors`, indeks) | Versi dasar bisa dari audit yang ada |
 | `.drive` | Prasyarat bab 1, konfirmasi dua langkah | Ya |
 | `.vault` | Channel privat, konfirmasi dua langkah | Ya |
@@ -334,9 +334,8 @@ Ini bukan jadwal. Gunakan untuk melihat apa yang ikut dikerjakan saat memilih sa
 
 ## 10. Yang belum diputuskan
 
-1. Fitur mana yang dikerjakan lebih dulu.
+1. Fitur berikutnya setelah prioritas 53 dan 54.
 2. Berapa `MAX_MEDIA_MB` di VPS, dan untuk file di atasnya: dibagi per bagian atau diberi tautan.
 3. `.vault` masih diperlukan, atau cukup cermin backup dan stiker. Channel privatnya sudah ada atau belum.
-4. Insiden disimpan di file terpisah (preferensi awal) atau cukup ekspor dari audit.
-5. Sumber Radar dan siapa yang boleh menyetujui publikasi.
-6. VPS kedua untuk kapasitas, pemulihan, atau nomor lain.
+4. Sumber Radar dan siapa yang boleh menyetujui publikasi.
+5. VPS kedua untuk kapasitas, pemulihan, atau nomor lain.

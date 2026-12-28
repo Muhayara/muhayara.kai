@@ -1,3 +1,5 @@
+import { CommandTrace } from "../../src/services/health/command-trace.js";
+import { CommandPerf } from "../../src/services/health/command-perf.js";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -96,7 +98,13 @@ const backup = (overrides = {}) => Response.json({
 it("falls back on a Cloudflare challenge using only the verified public key", async () => {
   const f = fixture();
   incoming(challenge(), info(), backup(), new Response("test"));
-  await run(createMediaFireCommand(dl), f.ctx, "https://www.mediafire.com/download_repair.php?qkey=" + key + "&dkey=private");
+  const trace = new CommandTrace("mediafire");
+  await new CommandPerf().track("mediafire", () => run(createMediaFireCommand(dl), f.ctx,
+    "https://www.mediafire.com/download_repair.php?qkey=" + key + "&dkey=private"), undefined, trace);
+  expect(trace.result().outcome).toBe("fallback");
+  expect(trace.attempts.map(a => a.provider)).toEqual(["MediaFire","Prexzy"]);
+  expect(trace.confirmed).toBe(1);
+  expect(JSON.stringify(trace)).not.toMatch(/private|demo\.txt|https:/);
   const requests = fetcher.mock.calls.map(([url]) => String(url));
   expect(requests[0]).toBe("https://www.mediafire.com/file/" + key + "/");
   expect(requests.join(" ")).not.toMatch(/private|jerexd/i);

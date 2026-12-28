@@ -1,8 +1,11 @@
+import type { CommandTrace } from "./command-trace.js";
 import { JobCancelledError } from "../command-jobs.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 const labels = {
   queue: "Antrean",
+  metadata: "Metadata",
+  ack: "Tunggu konfirmasi",
   provider: "Provider termasuk transfer",
   transfer: "Transfer HTTP / media masuk",
   media: "Proses media / normalisasi",
@@ -10,7 +13,7 @@ const labels = {
 };
 type Phase = keyof typeof labels;
 type Result = { confirmed?: number };
-type Sample = { auditId?: number; received: number; notice?: number; first?: number; result?: Result; total: number; failed: boolean; stages: Partial<Record<Phase, number>> };
+type Sample = { trace?: CommandTrace; auditId?: number; received: number; notice?: number; first?: number; result?: Result; total: number; failed: boolean; stages: Partial<Record<Phase, number>> };
 const current = new AsyncLocalStorage<Sample>();
 const LIMIT = 100;
 const preparing = new AsyncLocalStorage<boolean>();
@@ -64,9 +67,26 @@ export function commandFailed() {
   return current.getStore()?.failed ?? false;
 }
 
-export function markCommandFailure(): void {
+export function currentTrace() { return current.getStore()?.trace; }
+
+export function markCommandDenied() {
+  const trace = currentTrace();
+  if (trace) trace.outcome = "denied";
+  markCommandFailure();
+}
+
+export function markInvalidInput() {
+  const trace = currentTrace();
+  if (trace?.outcome === "ok") trace.outcome = "invalid";
+  markCommandFailure();
+}
+
+export function markCommandFailure(error?: unknown): void {
   const sample = current.getStore();
-  if (sample) sample.failed = true;
+  if (sample) {
+    sample.failed = true;
+    sample.trace?.fail(error);
+  }
 }
 
 function record(sample: Sample, phase: Phase, started: number): void {
@@ -79,6 +99,9 @@ export async function measure<T>(phase: Phase, task: () => Promise<T>): Promise<
   const started = performance.now();
   try {
     return await task();
+  } catch (error) {
+    sample.trace?.phaseFailed(phase);
+    throw error;
   } finally {
     record(sample, phase, started);
   }
@@ -107,10 +130,10 @@ export class CommandPerf {
   // Only registered command names are keys. No user, chat, URL or payload.
   private readonly history = new Map<string, Sample[]>();
 
-  async track<T>(name: string, task: () => Promise<T>, receivedAt?: number): Promise<T> {
+  async track<T>(name: string, task: () => Promise<T>, receivedAt?: number, trace?: CommandTrace): Promise<T> {
     let cancelled = false;
     const started = performance.now();
-    const sample: Sample = { received: receivedAt ?? started, total: 0, failed: false, stages: {} };
+    const sample: Sample = { trace, received: receivedAt ?? started, total: 0, failed: false, stages: {} };
     try {
       return await current.run(sample, task);
     } catch (err) {
@@ -118,10 +141,11 @@ export class CommandPerf {
       sample.failed = true;
       throw err;
     } finally {
+      if (trace) Object.assign(trace.stages, sample.stages);
       if (!cancelled) {
         const rows = this.history.get(name) ?? [];
         // Detach any late, fire-and-forget notifications.
-        rows.push({ ...sample, total: performance.now() - started, stages: { ...sample.stages } });
+        rows.push({ ...sample, trace: undefined, total: performance.now() - started, stages: { ...sample.stages } });
         if (rows.length > LIMIT) rows.shift();
         this.history.set(name, rows);
       }

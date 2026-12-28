@@ -1,4 +1,4 @@
-import { markCommandFailure } from "../../services/health/command-perf.js";
+import { markCommandDenied, currentTrace, markCommandFailure } from "../../services/health/command-perf.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -74,11 +74,13 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
     cooldownMs: 10_000,
     async run(ctx) {
       if (ctx.isGroup) {
+        markCommandDenied();
         await ctx.reply("🔒 Demi keamanan, jalankan `.backup` langsung di DM pribadi Owner.");
         return;
       }
 
       if (!fs.existsSync(scriptPath)) {
+        markCommandFailure();
         await ctx.reply("⚠️ Skrip `scripts/backup-db.sh` tidak ditemukan di server.");
         return;
       }
@@ -90,7 +92,17 @@ export function createBackupCommand(deps: BackupCommandDeps): Command {
         const res = await runBackupScript(scriptPath, deps.dbPath);
         const durationSec = ((Date.now() - startedAt) / 1000).toFixed(1);
 
-        if (res.code !== 0) markCommandFailure();
+        if (res.code !== 0) {
+          const trace = currentTrace();
+          if (trace) {
+            if (res.code === 75) trace.outcome = "limited";
+            else {
+              trace.code = res.code === 2 ? "backup_drive" : "backup_local";
+              if (res.code === 2) trace.outcome = "partial";
+            }
+          }
+          markCommandFailure();
+        }
         if (res.code === 75) {
           await ctx.reply("Backup database ini masih berjalan. Periksa `.health backup` setelah selesai.");
           return;

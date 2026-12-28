@@ -3,7 +3,7 @@ import { replyGuard } from "../services/command-jobs.js";
 import { MediaCapacity } from "../services/media-capacity.js";
 import { InFlight, withinDeadline } from "../services/in-flight.js";
 import { queueNotice } from "../services/media-job-queue.js";
-import { markCommandFailure, markFirstResponse, measuringResult, recordResultAck, queuedTask } from "../services/health/command-perf.js";
+import { measure, markCommandFailure, markFirstResponse, measuringResult, recordResultAck, queuedTask } from "../services/health/command-perf.js";
 import type { ReminderDelivery, ReminderResult } from "../services/scheduler/scheduler-service.js";
 import { tempPath } from "../services/active-temp.js";
 import crypto from "node:crypto";
@@ -653,10 +653,10 @@ export class Sender implements MessageResponder {
 
   private async confirmMedia(submitted: { id: string; accepted?: Promise<MessageAck> } | void) {
     if (submitted) markFirstResponse();
-    const result = await submitted?.accepted;
+    const result = submitted?.accepted ? await measure("ack", () => submitted.accepted!) : undefined;
     if (!submitted || (result && result !== "accepted")) {
       if (result === "rejected") throw new DeliveryError("rejected");
-      markCommandFailure();
+      markCommandFailure(new DeliveryError("unconfirmed"));
       return undefined;
     }
     return submitted.id;

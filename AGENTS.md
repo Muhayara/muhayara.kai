@@ -93,7 +93,7 @@ Gunakan bagian ini sebagai peta singkat. Rujuk [katalog fitur](PRD.md#3-katalog-
 3. **Media & Stiker (`src/services/media/`, `src/commands/media/`):** `.s` (default `full`), `.ssound`/`.sa`/`.sac` (batas default `30s`, `950 KB`, `24 FPS`; animasi bisu `180s`, `950 KB`, `24 FPS`), `.wm`, `.smeme`, `.ttp`, `.brat`, `.bratvid`, `.qc`/`.qct`, `.toimg`, `.tovn`, `.tomp3`, `.compress` (CloudConvert), `.hd`, `.removebg`, `.mediainfo`, `.rvo` (View-Once).
 4. **AI, Tools & Grup:** `.ai`/`.aimodel` (Interactions API + IPv4 keep-alive), `.transcribe`/`.ytsummary` (Groq Whisper), `.imgprompt`, `.pdf`/`.mergepdf`/`.compresspdf` (lokal + iLoveAPI), `.qr`/`.scanqr`, `.remind`, `.calc`, `.tr`, `.antrean`, `.batal`, serta 15 command moderasi grup whitelist.
 5. **Observabilitas & Operasional Azure VM:**
-   - `.health` (perf, provider, resources, quota, backup, clean), `.logs`, `.logexport`, `.backup`, `.bl` (Bot #3).
+   - `.health` (perf, provider, resources, quota, backup, clean), `.errors` (DM Owner di luar mode self, jurnal terpisah di `diagnostics/incidents.db`), `.logs`, `.logexport`, `.backup`, `.bl` (Bot #3).
    - Unit systemd & skrip nyata: `deploy/systemd/wa-bot.service`, `deploy/systemd/wa-bot-self.service`, `deploy/journald/wa-bot-journal.conf`, `scripts/update-bot.sh`, `scripts/backup-db.sh`, `scripts/verify-backup.mjs`, `scripts/heartbeat.sh`, `scripts/maintain-server.sh`, `scripts/check-secrets.mjs`. *(File `deploy/chroot/run-wabot.sh` dipertahankan hanya sebagai arsip.)*
 
 ---

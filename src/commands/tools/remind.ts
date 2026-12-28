@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import { formatJakartaTimestamp } from "../../services/audit/audit-service.js";
 import type { BotDatabase } from "../../services/db/store.js";
@@ -88,6 +89,7 @@ export function createRemindCommand(store: BotDatabase, defaultPrefix: string = 
       try {
         parsed = parseReminderCommandInput(rawArgs);
       } catch (err) {
+        markInvalidInput();
         await ctx.reply(`⚠️ ${err instanceof Error ? err.message : String(err)}`);
         return;
       }

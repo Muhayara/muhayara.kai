@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createImgPromptCommand } from "../../src/commands/ai/imgprompt.js";
 import { createTranscribeCommand } from "../../src/commands/ai/transcribe.js";
 import { createYtSummaryCommand } from "../../src/commands/ai/ytsummary.js";
+import { CommandPerf } from "../../src/services/health/command-perf.js";
+import { CommandTrace } from "../../src/services/health/command-trace.js";
 import type { LocalMedia } from "../../src/commands/media/local-job.js";
 import { parseEnv } from "../../src/config/env.js";
 import type { BotContext, OutboundMediaPayload } from "../../src/core/types.js";
@@ -71,7 +73,9 @@ it("keeps transcript-only requests local to the subtitle path and removes long T
 it("offers an explicit audio step, never downloads audio automatically", async () => {
   const f = fixture();
   f.get.mockResolvedValue("");
-  await f.yt.run(f.ctx, [url], "");
+  const trace = new CommandTrace("ytsummary");
+  await new CommandPerf().track("ytsummary", async () => f.yt.run(f.ctx, [url], ""), undefined, trace);
+  expect(trace.result()).toMatchObject({ outcome: "failed", code: "empty" });
   expect(f.get).toHaveBeenCalledWith(canonical, undefined);
   expect(f.reply.mock.calls[0]?.[0]).toContain(".ytsummary audio");
   expect(f.speech).not.toHaveBeenCalled();

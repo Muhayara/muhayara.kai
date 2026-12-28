@@ -62,6 +62,7 @@ export function createToMp3Command(
       }
 
       if (!ctx.downloadMedia) {
+        markCommandFailure("belum dikonfigurasi");
         await ctx.reply("⚠️ Pengunduh media belum siap.");
         return;
       }
@@ -89,7 +90,7 @@ export function createToMp3Command(
         }
       } catch (err) {
         if (err instanceof JobCancelledError) throw err;
-        markCommandFailure();
+        markCommandFailure(err);
         void ctx.react("❌").catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ *Konversi MP3:* ${msg}`);

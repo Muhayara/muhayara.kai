@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 
@@ -22,6 +23,7 @@ export function createLinkGrupCommand(audit?: AuditService): Command {
 
       const code = (await ctx.group?.getInviteCode?.()) ?? null;
       if (!code) {
+        markCommandFailure();
         await ctx.reply("⚠️ Gagal mengambil tautan undangan grup dari WhatsApp.");
         return;
       }

@@ -1,3 +1,4 @@
+import { markInvalidInput } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import { scanQr } from "../../services/media/qr.js";
 import { mediaKind, runLocalJob, withInput, type LocalMedia } from "../media/local-job.js";
@@ -9,6 +10,7 @@ export function createScanQrCommand(service: LocalMedia, prefix = "."): Command 
     async run(ctx) {
       const media = ctx.media ?? ctx.quoted?.media;
       if (!media || mediaKind(media) !== "image") {
+        markInvalidInput();
         await ctx.reply(`Balas gambar QR dengan ${prefix}scanqr.`);
         return;
       }

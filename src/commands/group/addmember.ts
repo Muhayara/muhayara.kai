@@ -1,3 +1,4 @@
+import { markCommandFailure } from "../../services/health/command-perf.js";
 import type { Command } from "../../core/types.js";
 import type { AuditService } from "../../services/audit/audit-service.js";
 import type { BotDatabase } from "../../services/db/store.js";
@@ -106,6 +107,7 @@ export function createAddMemberCommand(
         return;
       }
 
+      markCommandFailure();
       if (status === "403") {
         const code = (await ctx.group.getInviteCode?.().catch(() => null)) ?? null;
         const lines = [
