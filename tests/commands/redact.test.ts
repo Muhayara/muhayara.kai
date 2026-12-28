@@ -12,7 +12,7 @@ import { CommandRegistry } from "../../src/core/registry.js";
 import { CommandRouter } from "../../src/core/router.js";
 import { BotDatabase } from "../../src/services/db/store.js";
 import { pdfPython } from "../../src/services/media/pdf.js";
-import { computeQueue } from "../../src/services/media/resources.js";
+import * as resources from "../../src/services/media/resources.js";
 import { scanQr } from "../../src/services/media/qr.js";
 import { activeTempPaths } from "../../src/services/active-temp.js";
 
@@ -39,7 +39,7 @@ function setup() {
     defaultPackMeta: { packName: "test", publisher: "test" },
     queueLocalMedia: (lane, task, wait) => {
       expect(lane).toBe("heavy");
-      return computeQueue.add(() => task(root), wait);
+      return resources.computeQueue.add(() => task(root), wait);
     },
   });
   registry.register({ ...command, cooldownMs: 0 });
@@ -99,6 +99,24 @@ it("Bot 2 denies three groups, view-once messages, oversize files and unbound co
   expect(sent).not.toHaveBeenCalled();
 });
 
+it("refuses work with 287 MiB available and recovers without a stale selection", async () => {
+  const { run, sent } = setup();
+  const MiB = 1024 * 1024;
+  try {
+    vi.spyOn(resources, "smallHost", "get").mockReturnValue(true);
+    vi.spyOn(resources, "serviceMemory").mockReturnValue({
+      limit: 768 * MiB, current: 500 * MiB, inactive: 19 * MiB,
+      peak: undefined, swap: 0, oom: "0",
+    });
+    expect(await run("cek", "alpha.png")).toContain("Memori sedang terbatas");
+    expect(await run("pilih 0 0 50 50")).toContain("Balas file asli");
+    expect(sent).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+  }
+  expect(await run("cek", "alpha.png")).toContain("Pemeriksaan salinan");
+});
+
 it("checks real OCR, GPS and QR, strips photograph metadata and keeps visible pixels", async () => {
   const { run, sent } = setup();
   const jpeg = path("gps.jpg");
@@ -114,7 +132,7 @@ it("checks real OCR, GPS and QR, strips photograph metadata and keeps visible pi
   expect((await sharp(output).metadata()).exif).toBeUndefined();
   expect(await scanQr(output)).toContain("private-qr");
   expect(readFileSync(jpeg).equals(original)).toBe(true);
-  await run("metadata", "alpha.png");
+  expect(await run("metadata", "alpha.png")).toContain("Metadata gambar dihapus");
   expect((await sharp(output).metadata()).hasAlpha).toBe(true);
   expect(readFileSync(output).includes("private-test")).toBe(false);
 }, 20000);
@@ -187,7 +205,7 @@ it("refuses signed, malformed, encrypted, oversized and animated inputs", async 
 
 it("rejects reversed and off-page coordinates, binds consent to bytes and clears drafts after revocation", async () => {
   const { run, select, sent } = setup();
-  await run("cek", "alpha.png");
+  expect(await run("cek", "alpha.png")).toContain("Pemeriksaan salinan");
   for (const invalid of ["1 0 0 100 101", "2 0 0 100 100", "90 0 50 30", "0 0 0 0", "1,2", "semua"]) {
     expect(await run("pilih " + invalid)).toContain("tidak valid");
   }
@@ -207,7 +225,7 @@ it("respects EXIF rotation, handles a missing ACK and cleans output after cancel
   sent.mockImplementationOnce(async file => { copyFileSync(file, path("result")); return undefined; });
   expect(await run(code, "rotated.jpg")).toContain("belum dikonfirmasi");
   expect(await sharp(path("result")).metadata()).toMatchObject({ width: 700, height: 960 });
-  await run("cek", "alpha.png");
+  expect(await run("cek", "alpha.png")).toContain("Pemeriksaan salinan");
   await run("batal");
   expect(await run("pilih 0 0 25 25")).toContain("Balas file");
 }, 15000);
@@ -226,7 +244,7 @@ it("expires a selection after five minutes even if the user has its code", async
   const { run, select, sent } = setup();
   const now = performance.now(), clock = vi.spyOn(performance, "now").mockReturnValue(now);
   try {
-    await run("cek", "alpha.png");
+    expect(await run("cek", "alpha.png")).toContain("Pemeriksaan salinan");
     const code = await select("0 0 50 50");
     await new Promise(resolve => setTimeout(resolve, 10));
     clock.mockReturnValue(now + 301000);

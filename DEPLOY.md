@@ -188,6 +188,12 @@ git status --short
 3. Jalankan `pnpm dev` pada Bot 2. Pilih mode biasa bila [menu lokal](scripts/dev.sh) muncul. Uji fitur yang berubah dengan [skenario penerimaan](PRD.md#5-kriteria-penerimaan-rilis). Hentikan proses uji setelah selesai.
 4. Tinjau perubahan, cek indeks dengan `node scripts/check-secrets.mjs --staged` sebelum commit dan catat SHA yang disetujui setelah tersedia di remote. Jangan sertakan `.env`, data, sesi, cookie atau skrip privat.
 
+**Simulasi RAM kecil di laptop Linux.** Tiap worker Vitest memiliki antrean komputasi sendiri, tetapi batas RAM berlaku untuk semua proses dalam satu cgroup. [Konfigurasi tes](vitest.config.ts) menjalankan OCR `.redact` bersama tes skrip deploy lokal terlebih dahulu. Tes stiker dan media lain dimulai setelah fase tersebut selesai. Pengaman 288 MiB tetap aktif. Untuk mengulang pengujian dua worker dengan systemd pengguna, jalankan dari root proyek di laptop.
+
+```bash
+systemd-run --user --scope -p MemoryMax=768M -p MemorySwapMax=0 -p CPUQuota=200% taskset -c 0,1 pnpm test --no-cache --maxWorkers=2
+```
+
 ### Pemeriksaan untuk rilis manual
 
 - Periksa bagian 1. Gunakan branch `main` bersih dan pastikan koneksi sehat. Jika sudah berada pada SHA tujuan, lewati penarikan ulang tetapi tetap periksa dependensi dan kecocokan build.
